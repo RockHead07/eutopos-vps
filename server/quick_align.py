@@ -65,14 +65,27 @@ def read_frames(path: Path) -> list[dict]:
 
 
 def from_arcore(centers, frames, height_m=1.3, ransac_m=0.5) -> dict:
-    matched = {}
+    matches = {}
     for frame in frames:
         name = _basename(frame["file"])
         if name not in centers:
             continue
-        if name in matched:
+        if name in matches:
             raise ValueError(f"nama dasar frame ARCore kembar: {name}")
-        matched[name] = frame["position"]
+        matches[name] = frame
+
+    segment = None
+    if any("pose_segment" in frame or "pose_trusted" in frame for frame in matches.values()):
+        segments = {}
+        for name, frame in matches.items():
+            key = frame.get("pose_segment")
+            if type(key) is int and key >= 0 and frame.get("pose_trusted") is True:
+                segments.setdefault(key, {})[name] = frame
+        if segments:
+            segment = max(segments, key=lambda key: (len(segments[key]), -key))
+        matches = segments.get(segment, {})
+
+    matched = {name: frame["position"] for name, frame in matches.items()}
     if len(matched) < MIN_ARCORE_FRAMES:
         raise ValueError(f"butuh >= {MIN_ARCORE_FRAMES} foto ARCore cocok, ada {len(matched)}")
 
@@ -96,6 +109,7 @@ def from_arcore(centers, frames, height_m=1.3, ransac_m=0.5) -> dict:
             },
             "phone_height_m": height_m,
             "matched_frames": len(matched),
+            **({"pose_segment": segment} if segment is not None else {}),
             "residual_median_m": round(float(np.median(errors)), 3),
             "residual_max_m": round(float(errors.max()), 3),
         }

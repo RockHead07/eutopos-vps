@@ -213,6 +213,8 @@ def align_capture(map_dir: Path) -> dict:
             "residual_max_m": result["residual_max_m"],
             "warnings": quick_align.warnings(result),
         }
+        if "pose_segment" in result:
+            summary["pose_segment"] = result["pose_segment"]
         if median > quick_align.MAX_ARCORE_MEDIAN_RESIDUAL_M:
             return {**summary, "status": "skipped", "reason": "residual_too_high"}
         with TemporaryDirectory() as temporary:

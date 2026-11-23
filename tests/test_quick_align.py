@@ -162,3 +162,38 @@ def test_known_distance_rejects_scale_that_underflows_to_zero(tilted_track):
         quick_align.from_known_distance(
             centers, ups, [("a.jpg", "b.jpg", 5e-324), ("c.jpg", "d.jpg", 5e-324)]
         )
+
+
+def test_arcore_uses_only_trusted_poses_from_one_segment():
+    src = np.random.default_rng(41).normal(size=(21, 3))
+    centers = {f"{i}.jpg": p for i, p in enumerate(src)}
+    frames = []
+    for i, (name, p) in enumerate(centers.items()):
+        unity = (2 * p)[[0, 2, 1]]
+        if i >= 12:
+            unity += 30
+        frames.append(
+            dict(
+                file=name, position=unity.tolist(), pose_segment=int(i >= 12), pose_trusted=i != 11
+            )
+        )
+
+    result = quick_align.from_arcore(centers, frames)
+
+    assert result["matched_frames"] == 11
+    assert result["pose_segment"] == 0
+    assert result["residual_max_m"] == 0
+    assert result["meter_from_model"]["scale"] == pytest.approx(2)
+
+
+def test_arcore_does_not_pool_small_segments_or_unassessed_poses():
+    centers = {f"{i}.jpg": np.zeros(3) for i in range(20)}
+    frames = [
+        dict(file=name, position=[0, 0, 0], pose_segment=i // 6, pose_trusted=True)
+        if i < 12
+        else dict(file=name, position=[0, 0, 0])
+        for i, name in enumerate(centers)
+    ]
+
+    with pytest.raises(ValueError, match=r">= 10.*ada 6"):
+        quick_align.from_arcore(centers, frames)
