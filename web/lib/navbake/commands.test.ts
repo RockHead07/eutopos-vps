@@ -6,37 +6,154 @@ import {
   addObjectCmd,
   deleteObjectCmd,
   editObjectCmd,
+  addRoomCmd,
+  deleteRoomCmd,
   moveRoomCmd,
+  renameRoomCmd,
   type Command,
   type NavObjectInput,
   type NavObjectsApi,
   type NavStore,
+  type RoomRef,
+  type RoomSink,
+  type RoomsApi,
 } from "./commands.ts";
+import type { Room } from "../api.ts";
 
-test("move room applies and reverts coordinates without a revision", async () => {
+function fakeRooms(start: Room[] = [], firstId = 1) {
+  let next = firstId;
+  const rooms = new Map(start.map((r) => [r.id, { ...r }]));
   const calls: unknown[] = [];
-  const changes: unknown[] = [];
-  const stack = new CommandStack();
-  const command = moveRoomCmd({
-    async editRoom(areaId, roomId, patch) {
-      calls.push([areaId, roomId, patch]);
-      return { id: roomId, name: "Lab", ...patch };
+  const api: RoomsApi = {
+    async addRoom(areaId, room) {
+      calls.push(["add", areaId, room]);
+      const created = { id: next++, name: room.name, x: room.x, y: room.y };
+      rooms.set(created.id, created);
+      return { ...created };
     },
-  }, "floor10", 7, [1, 2], [3, 4], (room) => changes.push(room));
+    async editRoom(areaId, roomId, patch) {
+      calls.push(["edit", areaId, roomId, patch]);
+      const room = rooms.get(roomId);
+      if (!room) throw new Error("room not found");
+      Object.assign(room, patch);
+      return { ...room };
+    },
+    async deleteRoom(areaId, roomId) {
+      calls.push(["delete", areaId, roomId]);
+      if (!rooms.delete(roomId)) throw new Error("room not found");
+    },
+  };
+  return { api, calls, rooms };
+}
 
-  await stack.do(command);
+function recordingSink() {
+  const events: unknown[] = [];
+  const refs: RoomRef[] = [];
+  const sink: RoomSink = {
+    upsert(room, ref) {
+      events.push(["upsert", room]);
+      refs.push(ref);
+    },
+    remove(roomId) {
+      events.push(["remove", roomId]);
+    },
+  };
+  return { sink, events, refs };
+}
+
+test("move room applies and reverts coordinates through the shared ref", async () => {
+  const { api, calls } = fakeRooms([{ id: 7, name: "Lab", x: 1, y: 2 }]);
+  const { sink, events } = recordingSink();
+  const stack = new CommandStack();
+  await stack.do(moveRoomCmd(api, "floor10", { id: 7 }, [1, 2], [3, 4], sink));
   await stack.undo();
   await stack.redo();
   assert.deepEqual(calls, [
-    ["floor10", 7, { x: 3, y: 4 }],
-    ["floor10", 7, { x: 1, y: 2 }],
-    ["floor10", 7, { x: 3, y: 4 }],
+    ["edit", "floor10", 7, { x: 3, y: 4 }],
+    ["edit", "floor10", 7, { x: 1, y: 2 }],
+    ["edit", "floor10", 7, { x: 3, y: 4 }],
   ]);
-  assert.deepEqual(changes, [
-    { id: 7, name: "Lab", x: 3, y: 4 },
-    { id: 7, name: "Lab", x: 1, y: 2 },
-    { id: 7, name: "Lab", x: 3, y: 4 },
+  assert.deepEqual(events, [
+    ["upsert", { id: 7, name: "Lab", x: 3, y: 4 }],
+    ["upsert", { id: 7, name: "Lab", x: 1, y: 2 }],
+    ["upsert", { id: 7, name: "Lab", x: 3, y: 4 }],
   ]);
+});
+
+test("add room then undo then redo recreates under same ref", async () => {
+  const { api, calls } = fakeRooms([], 5);
+  const { sink, events, refs } = recordingSink();
+  const ref: RoomRef = { id: -1 };
+  const stack = new CommandStack();
+  await stack.do(addRoomCmd(api, "floor10", ref, { name: "Lab", x: 1, y: 2 }, sink));
+  assert.equal(ref.id, 5);
+  await stack.undo();
+  await stack.redo();
+  assert.equal(ref.id, 6);
+  assert.deepEqual(calls, [
+    ["add", "floor10", { name: "Lab", x: 1, y: 2 }],
+    ["delete", "floor10", 5],
+    ["add", "floor10", { name: "Lab", x: 1, y: 2 }],
+  ]);
+  assert.deepEqual(events, [
+    ["upsert", { id: 5, name: "Lab", x: 1, y: 2 }],
+    ["remove", 5],
+    ["upsert", { id: 6, name: "Lab", x: 1, y: 2 }],
+  ]);
+  assert.ok(refs.every((r) => r === ref));
+});
+
+test("rename room applies and reverts name", async () => {
+  const { api, calls } = fakeRooms([{ id: 7, name: "Lab", x: 1, y: 2 }]);
+  const { sink, events } = recordingSink();
+  const stack = new CommandStack();
+  await stack.do(renameRoomCmd(api, "floor10", { id: 7 }, "Lab", "Lab A", sink));
+  await stack.undo();
+  assert.deepEqual(calls, [
+    ["edit", "floor10", 7, { name: "Lab A" }],
+    ["edit", "floor10", 7, { name: "Lab" }],
+  ]);
+  assert.deepEqual(events, [
+    ["upsert", { id: 7, name: "Lab A", x: 1, y: 2 }],
+    ["upsert", { id: 7, name: "Lab", x: 1, y: 2 }],
+  ]);
+});
+
+test("delete room then undo then undo earlier move uses new id", async () => {
+  const { api, calls } = fakeRooms([{ id: 7, name: "Lab", x: 1, y: 2 }], 9);
+  const { sink, events, refs } = recordingSink();
+  const ref: RoomRef = { id: 7 };
+  const stack = new CommandStack();
+  await stack.do(moveRoomCmd(api, "floor10", ref, [1, 2], [3, 4], sink));
+  await stack.do(deleteRoomCmd(api, "floor10", ref, { id: 7, name: "Lab", x: 3, y: 4 }, sink));
+  await stack.undo();
+  assert.equal(ref.id, 9);
+  await stack.undo();
+  assert.deepEqual(calls.slice(1), [
+    ["delete", "floor10", 7],
+    ["add", "floor10", { name: "Lab", x: 3, y: 4 }],
+    ["edit", "floor10", 9, { x: 1, y: 2 }],
+  ]);
+  assert.deepEqual(events.slice(1), [
+    ["remove", 7],
+    ["upsert", { id: 9, name: "Lab", x: 3, y: 4 }],
+    ["upsert", { id: 9, name: "Lab", x: 1, y: 2 }],
+  ]);
+  await stack.redo();
+  await stack.redo();
+  assert.deepEqual(calls.at(-1), ["delete", "floor10", 9]);
+  assert.ok(refs.every((r) => r === ref));
+});
+
+test("failed rename leaves stacks unchanged", async () => {
+  const { api } = fakeRooms([{ id: 7, name: "Lab", x: 1, y: 2 }]);
+  api.editRoom = async () => { throw new Error("conflict"); };
+  const { sink, events } = recordingSink();
+  const stack = new CommandStack();
+  await assert.rejects(stack.do(renameRoomCmd(api, "floor10", { id: 7 }, "Lab", "Dapur", sink)), /conflict/);
+  assert.equal(stack.canUndo, false);
+  assert.equal(stack.canRedo, false);
+  assert.deepEqual(events, []);
 });
 
 function samplePlane(overrides: Partial<NavObjectInput> = {}): NavObjectInput {
