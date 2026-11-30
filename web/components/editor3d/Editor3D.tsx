@@ -2,7 +2,9 @@
 
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
-import { ApiError, areaApi, navApi, type NavCheck, type NavSettings, type Room, type WalkableData, type XY } from "@/lib/api";
+import {
+  ApiError, areaApi, navApi, type NavCheck, type NavSettings, type Room, type RouteResult, type WalkableData, type XY,
+} from "@/lib/api";
 import { useFormatDate, useT } from "@/lib/i18n";
 import type { BakeInput, BakeOutput } from "@/lib/navbake/bake";
 import {
@@ -14,12 +16,14 @@ import {
   type PresetKind, type Problem,
 } from "@/lib/navbake/editorLogic";
 import { glbTriangles } from "@/lib/navbake/glb";
+import { arrived, pointAlong, WALK_MPS } from "@/lib/routeWalk";
 import type { NavObjectData, Vec3 } from "@/lib/navbake/types";
 import type { WorkerResponse } from "@/lib/navbake/worker";
 import { Hierarchy } from "./Hierarchy";
 import { Inspector } from "./Inspector";
 import { ProblemsPanel } from "./ProblemsPanel";
 import { PublishDialog } from "./PublishDialog";
+import { RoutePanel } from "./RoutePanel";
 import { StatusBar } from "./StatusBar";
 import { Toolbar } from "./Toolbar";
 import { Viewport, type CameraAction, type CameraRequest, type MeshBounds, type TransformMode, type View } from "./Viewport";
@@ -70,6 +74,13 @@ export function Editor3D({ areaId, canEdit }: { areaId: string; canEdit: boolean
   const [hidden, setHidden] = useState(new Set<string>());
   const [tool, setTool] = useState<ClickTool>(null);
   const [pendingRoom, setPendingRoom] = useState<XY | null>(null);
+  const [routeStart, setRouteStart] = useState<XY | null>(null);
+  const [routeRoomId, setRouteRoomId] = useState<number | null>(null);
+  const [routeResult, setRouteResult] = useState<RouteResult | null>(null);
+  const [routeError, setRouteError] = useState<string | null>(null);
+  const [routeMessage, setRouteMessage] = useState<string | null>(null);
+  const [marker, setMarker] = useState<XY | null>(null);
+  const walk = useRef(0);
   const [mode, setMode] = useState<TransformMode>("move");
   const [view, setView] = useState<View>("iso");
   const [cameraAction, setCameraAction] = useState<CameraRequest>({ type: "iso" });
@@ -177,6 +188,7 @@ export function Editor3D({ areaId, canEdit }: { areaId: string; canEdit: boolean
     };
     void reload();
     return () => {
+      cancelAnimationFrame(walk.current);
       abort.current?.abort();
       worker.terminate();
       stage.worker = null;
@@ -391,12 +403,54 @@ export function Editor3D({ areaId, canEdit }: { areaId: string; canEdit: boolean
       setSelected(null);
       setPendingRoom([cm(point[0]), cm(point[1])]);
       setTool(null);
+    } else if (tool.kind === "route") {
+      stopWalk();
+      setRouteStart([cm(point[0]), cm(point[1])]);
+      setRouteResult(null);
+      setRouteError(null);
+      setRouteMessage(null);
     }
   }
 
   function chooseTool(next: ClickTool) {
+    stopWalk();
     setPendingRoom(null);
     setTool(next);
+  }
+
+  function stopWalk() {
+    cancelAnimationFrame(walk.current);
+    setMarker(null);
+  }
+
+  async function testRoute() {
+    if (!routeStart || routeRoomId === null) return;
+    stopWalk();
+    setRouteError(null);
+    setRouteMessage(null);
+    // Di luar run(): 409 `bake is stale` dari /route adalah pesan untuk pengguna, bukan konflik revisi.
+    try {
+      setRouteResult(await areaApi.route(areaId, routeStart, routeRoomId));
+    } catch (err) {
+      setRouteResult(null);
+      setRouteError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  function simulate() {
+    if (routeResult?.status !== "ok") return;
+    const points = routeResult.points;
+    const target = points[points.length - 1];
+    const t0 = performance.now();
+    stopWalk();
+    setRouteMessage(null);
+    const step = () => {
+      const p = pointAlong(points, ((performance.now() - t0) / 1000) * WALK_MPS);
+      setMarker(p);
+      if (arrived(p, target)) setRouteMessage(t("area.toastArrived"));
+      else walk.current = requestAnimationFrame(step);
+    };
+    walk.current = requestAnimationFrame(step);
   }
 
   function camera(action: CameraAction, point?: XY) {
@@ -470,6 +524,7 @@ export function Editor3D({ areaId, canEdit }: { areaId: string; canEdit: boolean
       {tool?.kind === "object" && <p role="status" className="text-sm">
         {t("editor3d.place", { name: t(`editor3d.preset.${tool.preset}`) })}</p>}
       {tool?.kind === "room" && <p role="status" className="text-sm">{t("editor3d.placeRoom")}</p>}
+      {tool?.kind === "route" && <p role="status" className="text-sm">{t("area.clickMapSetStart")}</p>}
       {stale && <div role="alert" className="flex items-center gap-2 text-sm">
         {t("editor3d.stale")}
         <Button size="sm" variant="outline" disabled={loading} onClick={() => void reload()}>{t("editor3d.reload")}</Button>
@@ -487,14 +542,18 @@ export function Editor3D({ areaId, canEdit }: { areaId: string; canEdit: boolean
           })} />
         <Viewport mesh={data.mesh} bounds={data.bounds} result={result} objects={draft.objects} rooms={rooms}
           hidden={hidden} selected={selected} mode={mode} cameraAction={cameraAction} canEdit={canEdit && !locked}
-          placing={tool !== null} onPick={select} onPlace={place} onMoveRoom={moveRoom}
+          placing={tool !== null} onPick={select}
+          route={tool?.kind === "route" && routeResult?.status === "ok" ? routeResult.points : null}
+          marker={tool?.kind === "route" ? marker ?? routeStart : null} onPlace={place} onMoveRoom={moveRoom}
           onTransform={(key, before, patch) => edit(key, patch, before)} />
-        <Inspector key={`${selected}:${draft.revision}:${activeRoom?.x}:${activeRoom?.y}:${activeRoom?.name}:${pendingRoom}`}
+        {tool?.kind === "route" ? <RoutePanel rooms={rooms} start={routeStart} roomId={routeRoomId}
+          result={routeResult} error={routeError} message={routeMessage} onRoom={setRouteRoomId}
+          onTest={() => void testRoute()} onSimulate={simulate} /> : <Inspector key={`${selected}:${draft.revision}:${activeRoom?.x}:${activeRoom?.y}:${activeRoom?.name}:${pendingRoom}`}
           object={active} room={activeRoom} pendingRoom={pendingRoom} canEdit={canEdit && !locked}
           onCreateRoom={createRoom} onCancelRoom={() => setPendingRoom(null)}
           onRenameRoom={(name) => activeRoom ? renameRoom(activeRoom, name) : null}
           onMoveRoom={(point) => { if (activeRoom) moveRoom(activeRoom, point); }}
-          onEdit={(patch) => { if (selected) edit(selected, patch); }} onDelete={remove} />
+          onEdit={(patch) => { if (selected) edit(selected, patch); }} onDelete={remove} />}
       </div>
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <StatusBar result={updating ? undefined : result} error={bakeError}
