@@ -22,14 +22,8 @@ import {
 import { useLocale, useT } from "@/lib/i18n";
 import Link from "@/lib/Link";
 import { PageHead } from "@/lib/PageHead";
+import { arrived, pointAlong, WALK_MPS } from "@/lib/routeWalk";
 import { usePoll } from "@/lib/usePoll";
-
-const ARRIVE_M = 1.0; // sama dengan aplikasi ponsel (NavGraph.Arrived)
-const WALK_MPS = 1.0;
-
-function dist(a: XY, b: XY) {
-  return Math.hypot(a[0] - b[0], a[1] - b[1]);
-}
 
 function AreaPage() {
   const id = useSearchParams().get("id") ?? "";
@@ -150,20 +144,9 @@ function AreaPage() {
     const target = pts[pts.length - 1];
     const t0 = performance.now();
     const step = () => {
-      let left = ((performance.now() - t0) / 1000) * WALK_MPS;
-      let p = pts[0];
-      for (let i = 1; i < pts.length; i++) {
-        const seg = dist(pts[i - 1], pts[i]);
-        if (left <= seg) {
-          const k = seg ? left / seg : 0;
-          p = [pts[i - 1][0] + (pts[i][0] - pts[i - 1][0]) * k, pts[i - 1][1] + (pts[i][1] - pts[i - 1][1]) * k];
-          break;
-        }
-        left -= seg;
-        p = pts[i];
-      }
+      const p = pointAlong(pts, ((performance.now() - t0) / 1000) * WALK_MPS);
       setMarker(p);
-      if (dist(p, target) < ARRIVE_M) {
+      if (arrived(p, target)) {
         setMessage(t("area.toastArrived"));
         return;
       }
