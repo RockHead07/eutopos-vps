@@ -1,4 +1,6 @@
 import type { Building } from "./buildings";
+import type { GridGeom, NavObjectData, NavParams } from "./navbake/types";
+import type { BakeOutput } from "./navbake/bake";
 export type { Building };
 
 // size dan uploaded null: pekerjaan dari manage job (CLI), videonya tidak lewat unggahan.
@@ -485,6 +487,9 @@ export type WalkableData = {
   walkable_cells: number;
   strokes: { id: number; mode: StrokeMode; radius: number; points_count: number }[];
   warnings: string[];
+  source: "scan" | "mesh";
+  revision: number;
+  bake_state: "fresh" | "stale" | "missing" | null;
 };
 export type RouteResult =
   | { status: "ok"; points: XY[]; length_m: number }
@@ -517,6 +522,72 @@ export const areaApi = {
     call<{ published_at: string; warnings: string[] }>(`${area(id)}/publish-graph`, {
       method: "POST",
       body: JSON.stringify({}),
+    }),
+};
+
+export type NavIsland = { cells: number; area_m2: number; center: XY };
+export type NavSettings = {
+  source: "scan" | "mesh";
+  revision: number;
+  floor_z_override: number | null;
+  params: NavParams;
+  grid: GridGeom;
+  mesh: { available: boolean; sha256: string | null };
+};
+export type NavObjectInput = Omit<NavObjectData, "id">;
+export type NavGrid = BakeOutput["grid"];
+
+export const navApi = {
+  objects: (id: string) =>
+    call<{ objects: NavObjectData[]; revision: number }>(`${area(id)}/nav-objects`),
+  addObject: (id: string, o: NavObjectInput, revision: number) =>
+    call<{ object: NavObjectData; revision: number }>(`${area(id)}/nav-objects`, {
+      method: "POST",
+      body: JSON.stringify({ ...o, revision }),
+    }),
+  editObject: (id: string, oid: number, patch: Partial<NavObjectInput>, revision: number) =>
+    call<{ object: NavObjectData; revision: number }>(`${area(id)}/nav-objects/${oid}`, {
+      method: "PATCH",
+      body: JSON.stringify({ ...patch, revision }),
+    }),
+  deleteObject: (id: string, oid: number, revision: number) =>
+    call<{ revision: number }>(`${area(id)}/nav-objects/${oid}?revision=${revision}`, {
+      method: "DELETE",
+    }),
+  settings: (id: string) => call<NavSettings>(`${area(id)}/nav-settings`),
+  editSettings: (
+    id: string,
+    patch: {
+      revision: number;
+      source?: "scan" | "mesh";
+      floor_z_override?: number | null;
+      params?: Partial<NavParams>;
+    },
+  ) =>
+    call<NavSettings>(`${area(id)}/nav-settings`, {
+      method: "PATCH",
+      body: JSON.stringify(patch),
+    }),
+  meshUrl: (id: string) => `${area(id)}/mesh.glb`,
+  check: (id: string, grid: NavGrid) =>
+    call<{ warnings: string[]; islands: NavIsland[] }>(`${area(id)}/walkable/check`, {
+      method: "POST",
+      body: JSON.stringify({ grid }),
+    }),
+  saveBake: (
+    id: string,
+    body: {
+      grid: NavGrid;
+      revision: number;
+      mesh_sha256: string;
+      settings: NavParams;
+      recast_version: string;
+      floor_z: number;
+    },
+  ) =>
+    call<{ baked_at: string; warnings: string[]; islands: NavIsland[] }>(`${area(id)}/bake`, {
+      method: "PUT",
+      body: JSON.stringify(body),
     }),
 };
 
