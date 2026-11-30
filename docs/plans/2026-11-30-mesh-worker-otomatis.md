@@ -11,8 +11,8 @@ Tahap resep 12b dipisah menjadi fungsi murni (numpy/scipy, teruji tanpa GPU) dan
 OpenMVS) lewat `worker.run`. Hasil ditulis atomik ke `navmesh.mesh_path(version.path)` lewat validasi yang sama dengan
 `manage mesh import`.
 
-**Tech Stack:** Python 3.12, FastAPI, SQLModel, Alembic, pytest, ruff; image `deploy/Dockerfile.mesh` (base sama dengan
-splat, pycolmap-cuda12 4.2.1, OpenMVS v2.4.0 resmi, trimesh dan embreex hanya di image mesh); Next.js dashboard.
+**Tech Stack:** Python 3.12, FastAPI, SQLModel, Alembic, pytest, ruff; image `deploy/Dockerfile.mesh` (base `ubuntu:24.04`,
+pycolmap-cuda12 4.2.1, OpenMVS v2.4.0 resmi, trimesh dan embreex hanya di image mesh); Next.js dashboard.
 
 **Spec:** `docs/specs/2026-11-30-mesh-worker-otomatis-design.md` (disetujui Bagus 2026-11-30).
 
@@ -25,7 +25,9 @@ splat, pycolmap-cuda12 4.2.1, OpenMVS v2.4.0 resmi, trimesh dan embreex hanya di
   pycolmap-cuda12 hanya dipasang di `deploy/Dockerfile.mesh`. Kode yang diimpor modul layanan atau tes di image tes
   hanya boleh memakai numpy dan scipy (sudah ada lewat hloc); kode yang butuh trimesh atau embree diisolasi di
   `server/mesh_raycast.py` dan diuji dengan `pytest.importorskip`.
-- Tanpa image Docker Hub baru: `Dockerfile.mesh` memakai base `pytorch/pytorch:2.4.0-cuda12.1-cudnn9-devel@sha256:a55ff10111eb11f998884327d37361592e632899edd24fce99886b69289e33e6`.
+- Hanya image resmi dengan digest dipin: `Dockerfile.mesh` memakai base `ubuntu:24.04@sha256:<digest dari Task 0>`
+  (revisi 30 Nov, spec keputusan 5: OpenMVS v2.4.0 butuh glibc 2.38, base pytorch splat hanya 2.35). Tanpa image
+  Docker Hub pihak ketiga.
 - OpenMVS dari `https://github.com/cdcseacave/openMVS/releases/download/v2.4.0/OpenMVS_Ubuntu_x64.zip` dengan SHA-256
   dikunci di Dockerfile (nilai diambil di Task 0).
 - Angka resep (spec bagian 6): PatchMatch `max_image_size` 640, 8 source view, 8 sampel, 2 iterasi, fusion
@@ -58,16 +60,18 @@ splat, pycolmap-cuda12 4.2.1, OpenMVS v2.4.0 resmi, trimesh dan embreex hanya di
 
 ### Task 0: Spike resep 12b di dalam image prototipe (PC lab, buang)
 
-Tujuan: membuktikan pycolmap-cuda12 dan OpenMVS berjalan berdampingan di satu image dengan base splat, dan mengukur
+Tujuan: membuktikan pycolmap-cuda12 dan OpenMVS berjalan berdampingan di satu image `ubuntu:24.04`, dan mengukur
 waktu serta VRAM tiap tahap pada v3 job 28. Bukan kode produksi; di luar repo.
 
 Lokasi: scratch baru di PC lab (`/tmp/mesh-worker-spike/`), container sementara, input baca saja (frame job 28, model SfM
 dan penyelarasan versi v3). Hasil disalin ke `D:/spike-lapangan/mesh-worker-spike/`.
 
 - [ ] **Step 1:** Dockerfile prototipe dari base digest di Global Constraints: venv Python 3.12 dengan
-  `pycolmap-cuda12==4.2.1`, numpy, scipy, trimesh, embreex; OpenMVS zip v2.4.0 (catat SHA-256) dan `libgomp1`.
+  `pycolmap-cuda12==4.2.1`, numpy, scipy, trimesh, embreex; OpenMVS zip v2.4.0 (SHA-256
+  `7104ae1ddd6ca38fbca9e0e4a70b20af59e21e0b497eb7181c864fbf38ca8d00`), `libgomp1`, dan pustaka pycolmap dari `ldd`.
   Expected: `python -c "import pycolmap; print(pycolmap.__version__, pycolmap.has_cuda)"` -> `4.2.1 True`;
-  `ReconstructMesh --help` dan `TextureMesh --help` keluar 0. Catat ukuran image.
+  `InterfaceCOLMAP`, `ReconstructMesh`, `TextureMesh` `--help` mencetak teks bantuan tanpa galat pemuatan pustaka
+  (OpenMVS keluar dengan kode 1 saat `--help` tanpa input; kode keluar hanya dicatat). Catat ukuran image.
 - [ ] **Step 2:** Jalankan tahap spec bagian 6 berurutan pada job 28 dengan angka Global Constraints (skrip spike
   11/12/12b sebagai acuan). Catat waktu tiap tahap, VRAM puncak (`nvidia-smi` sampling 1 s), RAM puncak, ukuran
   workspace puncak.
