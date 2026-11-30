@@ -290,6 +290,64 @@ class PublishedGraph(SQLModel, table=True):
     )
 
 
+class NavObject(SQLModel, table=True):
+    """Objek primitif navigasi 3D di kerangka gedung G milik satu area."""
+
+    __tablename__ = "nav_object"
+
+    id: int | None = Field(default=None, primary_key=True)
+    area_id: str = Field(foreign_key="area.id", index=True)
+    name: str
+    shape: str  # plane atau box
+    role: str  # walkable, obstacle, no_walk, ignore, atau none
+    occluder: bool = False
+    cx: float
+    cy: float
+    cz: float
+    sx: float
+    sy: float
+    sz: float
+    yaw_deg: float
+    created_by: str
+    updated_at: datetime = Field(
+        default_factory=lambda: datetime.now(UTC), sa_type=DateTime(timezone=True)
+    )
+
+
+class AreaNav(SQLModel, table=True):
+    """Pengaturan sumber walkable, revisi optimistik, dan parameter bake Recast per area."""
+
+    __tablename__ = "area_nav"
+
+    area_id: str = Field(foreign_key="area.id", primary_key=True)
+    walkable_source: str = "scan"
+    nav_revision: int = 0
+    floor_z_override: float | None = None
+    agent_radius_m: float = 0.2
+    agent_height_m: float = 1.8
+    step_height_m: float = 0.10
+    max_slope_deg: float = 15.0
+    cell_height_m: float = 0.05
+
+
+class NavBake(SQLModel, table=True):
+    """Draf hasil bake walkable terbaru beserta metadata untuk satu area."""
+
+    __tablename__ = "nav_bake"
+
+    area_id: str = Field(foreign_key="area.id", primary_key=True)
+    grid: dict = Field(sa_type=JSON)
+    nav_revision: int
+    mesh_sha256: str
+    settings: dict = Field(sa_type=JSON)
+    recast_version: str
+    floor_z: float
+    baked_by: str
+    baked_at: datetime = Field(
+        default_factory=lambda: datetime.now(UTC), sa_type=DateTime(timezone=True)
+    )
+
+
 def iso_utc(at: datetime) -> str:
     """ISO 8601 dengan zona. PostgreSQL mengembalikan waktu dengan zona dan SQLite tidak, jadi
     tanpa ini klien menerima dua bentuk berbeda untuk nilai yang sama."""

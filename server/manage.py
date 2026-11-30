@@ -11,6 +11,8 @@ Contoh (di dalam container):
     python -m server.manage thumbs      # foto kecil frame scan untuk halaman area (job lama)
     python -m server.manage align --version 7 --align /data/eval/align.json \
         --navgraph /data/eval/navgraph.json   # di container worker (/maps bisa ditulis)
+    python -m server.manage mesh import --version 7 /data/inbox/mesh.glb \
+        # di container worker (/maps bisa ditulis)
     python -m server.manage building list
     python -m server.manage building add pens "Politeknik Elektronika"
 Setelah menerbitkan versi baru, muat ulang layanan: docker compose restart api
@@ -20,11 +22,12 @@ import argparse
 import json
 import os
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from tempfile import NamedTemporaryFile, TemporaryDirectory
 
+import numpy as np
 from sqlmodel import Session, select
 
-from server import alignment, jobs, navgraph, quick_align
+from server import alignment, floorplan, jobs, navgraph, navmesh, quick_align
 from server.db import (
     DEFAULT_ORG_SLUG,
     Alignment,
@@ -125,6 +128,46 @@ def _quick_align(args: argparse.Namespace, session: Session) -> None:
         raise SystemExit(str(exc)) from exc
 
 
+def _mesh_import(args: argparse.Namespace, session: Session) -> None:
+    version = session.get(MapVersion, args.version)
+    if version is None:
+        raise SystemExit(f"versi peta id {args.version} tidak ada")
+    tmp_path: Path | None = None
+    try:
+        data = args.path.read_bytes()
+        bmin, bmax = navmesh.glb_bounds(data)
+        align = alignment.version_alignment(session, version, navgraph.maps_root())
+        if align is None:
+            raise ValueError(f"versi peta id {version.id} belum diselaraskan")
+        map_dir = Path(version.path)
+        centers, _ = quick_align.load_model(run_dir(map_dir) / "sfm")
+        cams_model = np.array(list(centers.values()), dtype=float).reshape(-1, 3)
+        cams_g = floorplan.to_building(cams_model, align["meter_from_model"])
+        cov = navmesh.coverage(bmin, bmax, cams_g)
+        if cov < navmesh.MIN_MESH_COVERAGE:
+            raise ValueError(
+                f"cakupan kamera terlalu rendah: {cov:.3f} "
+                f"(< {navmesh.MIN_MESH_COVERAGE:.2f}, {len(cams_g)} kamera)"
+            )
+        dst = navmesh.mesh_path(map_dir)
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        with NamedTemporaryFile(
+            dir=dst.parent, prefix=".mesh-", suffix=".tmp", delete=False
+        ) as tmp:
+            tmp_path = Path(tmp.name)
+            tmp.write(data)
+        os.replace(tmp_path, dst)
+        tmp_path = None
+        sha = navmesh.file_sha256(dst)
+        print(f"mesh: {dst}")
+        print(f"sha256: {sha}")
+        print(f"coverage: {cov:.3f} ({len(cams_g)} kamera)")
+    except (OSError, RuntimeError, ValueError) as exc:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
+        raise SystemExit(str(exc)) from exc
+
+
 def main():
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -172,6 +215,11 @@ def main():
     b_add = b_sub.add_parser("add", help="tambah gedung baru (organisasi bawaan)")
     b_add.add_argument("slug", help="slug unik gedung")
     b_add.add_argument("name", help="nama gedung")
+    m = sub.add_parser("mesh", help="kelola berkas mesh 3D per versi peta")
+    m_sub = m.add_subparsers(dest="mesh_cmd", required=True)
+    m_imp = m_sub.add_parser("import", help="impor berkas GLB ke folder versi peta")
+    m_imp.add_argument("--version", type=int, required=True, help="id versi peta (lihat 'list')")
+    m_imp.add_argument("path", type=Path, help="berkas GLB sumber")
     a = ap.parse_args()
     if a.cmd == "quick-align":
         if a.method == "arcore" and (a.frames is None or a.pair):
@@ -265,6 +313,9 @@ def main():
             print(f"{made} laporan dibuat, {skipped} dilewati")
         elif a.cmd == "quick-align":
             _quick_align(a, s)
+        elif a.cmd == "mesh":
+            if a.mesh_cmd == "import":
+                _mesh_import(a, s)
         elif a.cmd == "align":
             v = s.get(MapVersion, a.version)
             if v is None:
