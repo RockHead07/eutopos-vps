@@ -192,23 +192,73 @@ export function deleteObjectCmd(
   };
 }
 
-export function moveRoomCmd(
-  api: { editRoom(id: string, roomId: number, patch: { x: number; y: number }): Promise<Room> },
-  areaId: string,
-  roomId: number,
-  before: XY,
-  after: XY,
-  onChange: (room: Room) => void,
+/** Referensi POI bersama semua perintahnya; `id` ikut berganti saat POI dibuat ulang lewat undo. */
+export type RoomRef = { id: number };
+
+/** Kontrak struktural API ruangan (cocok langsung dengan `areaApi`). */
+export type RoomsApi = {
+  addRoom(id: string, room: Omit<Room, "id">): Promise<Room>;
+  editRoom(id: string, roomId: number, patch: Partial<Omit<Room, "id">>): Promise<Room>;
+  deleteRoom(id: string, roomId: number): Promise<void>;
+};
+
+/** Penerima perubahan ruangan di klien; `ref` adalah referensi milik perintah yang mengubahnya. */
+export type RoomSink = { upsert(room: Room, ref: RoomRef): void; remove(roomId: number): void };
+
+async function createRoom(api: RoomsApi, areaId: string, ref: RoomRef, input: Omit<Room, "id">, sink: RoomSink) {
+  const room = await api.addRoom(areaId, { name: input.name, x: input.x, y: input.y });
+  ref.id = room.id;
+  sink.upsert(room, ref);
+}
+
+async function removeRoom(api: RoomsApi, areaId: string, ref: RoomRef, sink: RoomSink) {
+  await api.deleteRoom(areaId, ref.id);
+  sink.remove(ref.id);
+}
+
+async function patchRoom(
+  api: RoomsApi, areaId: string, ref: RoomRef, patch: Partial<Omit<Room, "id">>, sink: RoomSink,
+) {
+  sink.upsert(await api.editRoom(areaId, ref.id, patch), ref);
+}
+
+export function addRoomCmd(
+  api: RoomsApi, areaId: string, ref: RoomRef, input: Omit<Room, "id">, sink: RoomSink,
 ): Command {
-  const original = { x: before[0], y: before[1] };
-  const destination = { x: after[0], y: after[1] };
+  const snapshot = { name: input.name, x: input.x, y: input.y };
+  return {
+    label: `Tambah ${snapshot.name}`,
+    apply: () => createRoom(api, areaId, ref, snapshot, sink),
+    revert: () => removeRoom(api, areaId, ref, sink),
+  };
+}
+
+export function renameRoomCmd(
+  api: RoomsApi, areaId: string, ref: RoomRef, before: string, after: string, sink: RoomSink,
+): Command {
+  return {
+    label: `Ganti nama ${before}`,
+    apply: () => patchRoom(api, areaId, ref, { name: after }, sink),
+    revert: () => patchRoom(api, areaId, ref, { name: before }, sink),
+  };
+}
+
+/** Perintah hapus POI: revert membuat ulang dari `snapshot`, lalu semua perintah lain memakai id baru lewat `ref`. */
+export function deleteRoomCmd(api: RoomsApi, areaId: string, ref: RoomRef, snapshot: Room, sink: RoomSink): Command {
+  const input = { name: snapshot.name, x: snapshot.x, y: snapshot.y };
+  return {
+    label: `Hapus ${input.name}`,
+    apply: () => removeRoom(api, areaId, ref, sink),
+    revert: () => createRoom(api, areaId, ref, input, sink),
+  };
+}
+
+export function moveRoomCmd(
+  api: RoomsApi, areaId: string, ref: RoomRef, before: XY, after: XY, sink: RoomSink,
+): Command {
   return {
     label: "move room",
-    async apply() {
-      onChange(await api.editRoom(areaId, roomId, destination));
-    },
-    async revert() {
-      onChange(await api.editRoom(areaId, roomId, original));
-    },
+    apply: () => patchRoom(api, areaId, ref, { x: after[0], y: after[1] }, sink),
+    revert: () => patchRoom(api, areaId, ref, { x: before[0], y: before[1] }, sink),
   };
 }

@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  allowedRoles, clampYaw, nextPresetNumber, objectKey, presetObject, problemList, publishSummary, validObject,
-  type PresetKind,
+  allowedRoles, clampYaw, nextPresetNumber, objectKey, presetObject, problemList, publishSummary, roomNameTaken,
+  validObject, validRoomName, type PresetKind,
 } from "./editorLogic.ts";
 import type { NavObjectData, Vec3 } from "./types.ts";
 import type { NavGrid } from "../api.ts";
@@ -94,4 +94,23 @@ test("problem list places rooms first and excludes the largest and tiny islands"
     { key: "island-1", kind: "island", center: [4, 5], areaM2: 0.70 },
   ]);
   assert.deepEqual(problemList({ room_issues: [], islands: [] }), []);
+});
+
+test("roomNameTaken ignores self and trims", () => {
+  const rooms = [{ id: 1, name: "Lab", x: 0, y: 0 }, { id: 2, name: "Dapur", x: 1, y: 1 }];
+  assert.equal(roomNameTaken(rooms, "  Lab "), true);
+  assert.equal(roomNameTaken(rooms, "Lab", 1), false);
+  assert.equal(roomNameTaken(rooms, "Lab", 2), true);
+  assert.equal(roomNameTaken(rooms, "lab"), false);
+  assert.equal(roomNameTaken(rooms, "Gudang"), false);
+});
+
+test("validRoomName trims and counts code points up to 80", () => {
+  assert.equal(validRoomName(""), false);
+  assert.equal(validRoomName("   "), false);
+  assert.equal(validRoomName(" Lab "), true);
+  assert.equal(validRoomName("a".repeat(80)), true);
+  assert.equal(validRoomName("a".repeat(81)), false);
+  assert.equal(validRoomName("\u{1F3E5}".repeat(80)), true);
+  assert.equal(validRoomName("\u{1F3E5}".repeat(81)), false);
 });

@@ -1,6 +1,6 @@
 import type { NavObjectInput } from "./commands.ts";
 import type { NavObjectData, Vec3 } from "./types.ts";
-import type { NavCheck, NavGrid, RoomIssue, XY } from "../api.ts";
+import type { NavCheck, NavGrid, Room, RoomIssue, XY } from "../api.ts";
 import { cellOn, decodeBits } from "../walkable.ts";
 
 const labels = {
@@ -44,6 +44,18 @@ export function objectKey(serverId: number): string {
 
 export function roomKey(roomId: number): string {
   return `room:${roomId}`;
+}
+
+/** Nama POI valid seperti `Name` di server: dipangkas, 1 sampai 80 code point. */
+export function validRoomName(name: string): boolean {
+  const length = [...name.trim()].length;
+  return length >= 1 && length <= 80;
+}
+
+/** Nama sudah dipakai POI lain di area (server membandingkan persis, setelah dipangkas). */
+export function roomNameTaken(rooms: Room[], name: string, exceptId?: number): boolean {
+  const trimmed = name.trim();
+  return rooms.some((room) => room.id !== exceptId && room.name === trimmed);
 }
 
 export function clampYaw(deg: number): number {

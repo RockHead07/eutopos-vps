@@ -288,8 +288,10 @@ export function Editor3D({ areaId, canEdit }: { areaId: string; canEdit: boolean
   function moveRoom(room: Room, point: XY) {
     if (point[0] === room.x && point[1] === room.y) return;
     void run(() => stack.current.do(moveRoomCmd(
-      areaApi, areaId, room.id, [room.x, room.y], point,
-      (next) => setRooms((previous) => previous.map((item) => item.id === next.id ? next : item)),
+      areaApi, areaId, { id: room.id }, [room.x, room.y], point, {
+        upsert: (next) => setRooms((previous) => previous.map((item) => item.id === next.id ? next : item)),
+        remove: () => {},
+      },
     )));
   }
 
