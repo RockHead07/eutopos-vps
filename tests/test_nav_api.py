@@ -432,6 +432,25 @@ def test_check_matches_room_warnings(client):
     assert len(body["islands"]) == 2
 
 
+def test_check_reports_room_issues(client):
+    room = client.post("/api/areas/floor10/rooms", json={"name": "Lab", "x": 6.0, "y": 4.0})
+    assert room.status_code == 201
+    grid = _baked_corridor_grid(client, 0.0, 0.0, 1.0, 1.0)
+    response = client.post(
+        "/api/areas/floor10/walkable/check", json={"grid": walkable.encode(grid)}
+    )
+    assert response.status_code == 200
+    _, distance = walkable.anchor(grid, (6.0, 4.0))
+    assert response.json()["room_issues"] == [
+        {
+            "room_id": room.json()["id"],
+            "name": "Lab",
+            "kind": "far",
+            "distance_m": round(distance, 1),
+        }
+    ]
+
+
 def test_check_rejects_wrong_geometry_422(client):
     exp = navmesh.expected_grid(area_api.plan_bounds("floor10", client.app.state.localizer))
     bad = walkable.encode(exp)
@@ -570,6 +589,28 @@ def test_publish_uses_bake_when_source_mesh(client):
         assert row.walkable["bits"] == walkable.encode(baked)["bits"]
         assert len(row.walkable["targets"]) == 1
         assert row.walkable["targets"][0]["name"] == "Lab"
+
+
+def test_nav_published_empty_then_after_publish(client, monkeypatch):
+    url = "/api/areas/floor10/nav-published"
+    before = client.get(url)
+    assert before.status_code == 200
+    assert before.json() == {"walkable": None, "published_at": None}
+
+    client.post("/api/areas/floor10/rooms", json={"name": "Lab", "x": 2.0, "y": 2.0})
+    baked = _baked_corridor_grid(client, 1.0, 1.0, 3.0, 3.0)
+    _setup_mesh_and_bake(client, baked)
+    published = client.post("/api/areas/floor10/publish-graph", json={})
+    assert published.status_code == 200
+
+    _as_guest(client, monkeypatch)
+    after = client.get(url)
+    assert after.status_code == 200
+    assert after.json() == {
+        "walkable": walkable.encode(baked),
+        "published_at": published.json()["published_at"],
+    }
+    assert client.get("/api/areas/floor9/nav-published").status_code == 409
 
 
 def test_publish_rejects_stale_bake_after_object_change(client):

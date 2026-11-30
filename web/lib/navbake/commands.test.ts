@@ -6,11 +6,38 @@ import {
   addObjectCmd,
   deleteObjectCmd,
   editObjectCmd,
+  moveRoomCmd,
   type Command,
   type NavObjectInput,
   type NavObjectsApi,
   type NavStore,
 } from "./commands.ts";
+
+test("move room applies and reverts coordinates without a revision", async () => {
+  const calls: unknown[] = [];
+  const changes: unknown[] = [];
+  const stack = new CommandStack();
+  const command = moveRoomCmd({
+    async editRoom(areaId, roomId, patch) {
+      calls.push([areaId, roomId, patch]);
+      return { id: roomId, name: "Lab", ...patch };
+    },
+  }, "floor10", 7, [1, 2], [3, 4], (room) => changes.push(room));
+
+  await stack.do(command);
+  await stack.undo();
+  await stack.redo();
+  assert.deepEqual(calls, [
+    ["floor10", 7, { x: 3, y: 4 }],
+    ["floor10", 7, { x: 1, y: 2 }],
+    ["floor10", 7, { x: 3, y: 4 }],
+  ]);
+  assert.deepEqual(changes, [
+    { id: 7, name: "Lab", x: 3, y: 4 },
+    { id: 7, name: "Lab", x: 1, y: 2 },
+    { id: 7, name: "Lab", x: 3, y: 4 },
+  ]);
+});
 
 function samplePlane(overrides: Partial<NavObjectInput> = {}): NavObjectInput {
   return {

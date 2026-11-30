@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  allowedRoles, clampYaw, nextPresetNumber, objectKey, presetObject, validObject,
+  allowedRoles, clampYaw, nextPresetNumber, objectKey, presetObject, problemList, publishSummary, validObject,
   type PresetKind,
 } from "./editorLogic.ts";
 import type { NavObjectData, Vec3 } from "./types.ts";
+import type { NavGrid } from "../api.ts";
 
 const point: Vec3 = [3, 4, 7];
 const cases: [PresetKind, string, NavObjectData["shape"], NavObjectData["role"], Vec3, number, boolean][] = [
@@ -57,4 +58,40 @@ test("validation rejects malformed objects before sending them to the server", (
   assert.equal(validObject({ ...box, role: "walkable" }), false);
   assert.equal(validObject({ ...plane, size: [1, 1, 0.01] }), false);
   assert.equal(validObject({ ...plane, yaw_deg: -361 }), false);
+});
+
+const next: NavGrid = {
+  width: 3, height: 1, cell_m: 0.1, origin: [1, 2], frame: "building", units: "m", bits: "Bg==",
+};
+
+test("publish summary reports the first publication", () => {
+  assert.deepEqual(publishSummary(null, next), { kind: "first" });
+});
+
+test("publish summary requires identical grid geometry", () => {
+  for (const patch of [{ width: 2 }, { height: 2 }, { cell_m: 0.2 }, { origin: [1, 3] as [number, number] }]) {
+    assert.deepEqual(publishSummary({ ...next, ...patch }, next), { kind: "geometry_changed" });
+  }
+});
+
+test("publish summary counts added and removed cells, ignoring padding bits", () => {
+  assert.deepEqual(publishSummary({ ...next, bits: "+Q==" }, next), {
+    kind: "diff", added: 2, removed: 1,
+  });
+  assert.deepEqual(publishSummary(next, next), { kind: "diff", added: 0, removed: 0 });
+});
+
+test("problem list places rooms first and excludes the largest and tiny islands", () => {
+  assert.deepEqual(problemList({
+    room_issues: [{ room_id: 7, name: "Lab", kind: "far", distance_m: 2.4 }],
+    islands: [
+      { cells: 10, area_m2: 0.10, center: [2, 3] },
+      { cells: 70, area_m2: 0.70, center: [4, 5] },
+      { cells: 800, area_m2: 8.00, center: [1, 8] },
+    ],
+  }), [
+    { key: "room-7-far-0", kind: "far", roomId: 7, center: null },
+    { key: "island-1", kind: "island", center: [4, 5], areaM2: 0.70 },
+  ]);
+  assert.deepEqual(problemList({ room_issues: [], islands: [] }), []);
 });

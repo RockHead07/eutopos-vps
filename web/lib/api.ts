@@ -526,6 +526,13 @@ export const areaApi = {
 };
 
 export type NavIsland = { cells: number; area_m2: number; center: XY };
+export type RoomIssue = {
+  room_id: number | null;
+  name: string;
+  kind: "far" | "disconnected";
+  distance_m: number;
+};
+export type NavCheck = { warnings: string[]; islands: NavIsland[]; room_issues: RoomIssue[] };
 export type NavSettings = {
   source: "scan" | "mesh";
   revision: number;
@@ -571,7 +578,7 @@ export const navApi = {
     }),
   meshUrl: (id: string) => `${area(id)}/mesh.glb`,
   check: (id: string, grid: NavGrid) =>
-    call<{ warnings: string[]; islands: NavIsland[] }>(`${area(id)}/walkable/check`, {
+    call<NavCheck>(`${area(id)}/walkable/check`, {
       method: "POST",
       body: JSON.stringify({ grid }),
     }),
@@ -590,6 +597,8 @@ export const navApi = {
       method: "PUT",
       body: JSON.stringify(body),
     }),
+  published: (id: string) =>
+    call<{ walkable: NavGrid | null; published_at: string | null }>(`${area(id)}/nav-published`),
 };
 
 export type CalRole = "reference" | "test";

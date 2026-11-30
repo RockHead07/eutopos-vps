@@ -5,24 +5,20 @@ import type { NavObjectData } from "@/lib/navbake/types";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useState } from "react";
+import type { Room, XY } from "@/lib/api";
 
-export function Inspector({ object, canEdit, onEdit, onDelete }: {
+export function Inspector({ object, room, canEdit, onEdit, onMoveRoom, onDelete }: {
   object?: NavObjectData;
+  room?: Room;
   canEdit: boolean;
   onEdit(patch: Partial<NavObjectInput>): void;
+  onMoveRoom(point: XY): void;
   onDelete(): void;
 }) {
   const t = useT();
   const [invalid, setInvalid] = useState(false);
-  if (!object) return (
-    <aside aria-label={t("editor3d.inspector")} className="rounded-md border border-border p-3">
-      <h2 className="text-sm font-semibold">{t("editor3d.inspector")}</h2>
-      <p className="mt-2 text-xs text-muted-foreground">{t("editor3d.noSelection")}</p>
-    </aside>
-  );
-  const plane = object.shape === "plane";
   const commit = (patch: Partial<NavObjectInput>) => {
-    if (!canEdit) return false;
+    if (!canEdit || !object) return false;
     if (!validObject({ ...object, ...patch })) {
       setInvalid(true);
       return false;
@@ -32,7 +28,7 @@ export function Inspector({ object, canEdit, onEdit, onDelete }: {
     return true;
   };
   function field(
-    label: string, value: string | number, toPatch: (input: string) => Partial<NavObjectInput>,
+    label: string, value: string | number, onCommit: (input: string) => boolean,
     locked = false,
   ) {
     const numeric = typeof value === "number";
@@ -52,11 +48,40 @@ export function Inspector({ object, canEdit, onEdit, onDelete }: {
             const input = event.currentTarget;
             const raw = input.value.trim();
             if (!canEdit || locked || raw === String(value)) return;
-            if (!commit(toPatch(raw))) input.value = String(value);
+            if (!onCommit(raw)) input.value = String(value);
           }} />
       </label>
     );
   }
+  if (room) return (
+    <aside aria-label={t("editor3d.inspector")} className="min-w-0 space-y-3 rounded-md border border-border p-3">
+      <h2 className="text-sm font-semibold">{t("editor3d.inspector")}</h2>
+      <p className="text-xs text-muted-foreground">{t("editor3d.room")}</p>
+      {field(t("editor3d.name"), room.name, () => false, true)}
+      <div className="grid grid-cols-2 gap-2">
+        {(["x", "y"] as const).map((axis) => field(
+          t("editor3d.axis", { label: t("editor3d.position"), axis: axis.toUpperCase() }), room[axis], (raw) => {
+            const value = raw ? Number(raw) : NaN;
+            if (!Number.isFinite(value)) {
+              setInvalid(true);
+              return false;
+            }
+            setInvalid(false);
+            onMoveRoom(axis === "x" ? [value, room.y] : [room.x, value]);
+            return true;
+          },
+        ))}
+      </div>
+      {invalid && <p role="alert" className="error text-xs">{t("editor3d.invalidPosition")}</p>}
+    </aside>
+  );
+  if (!object) return (
+    <aside aria-label={t("editor3d.inspector")} className="rounded-md border border-border p-3">
+      <h2 className="text-sm font-semibold">{t("editor3d.inspector")}</h2>
+      <p className="mt-2 text-xs text-muted-foreground">{t("editor3d.noSelection")}</p>
+    </aside>
+  );
+  const plane = object.shape === "plane";
   function vector(fieldName: "center" | "size", label: string) {
     return (
       <fieldset className="grid grid-cols-3 gap-1">
@@ -67,7 +92,7 @@ export function Inspector({ object, canEdit, onEdit, onDelete }: {
           (raw) => {
             const values = [...object![fieldName]] as NavObjectData["size"];
             values[i] = raw ? Number(raw) : NaN;
-            return { [fieldName]: values };
+            return commit({ [fieldName]: values });
           }, plane && i === 2,
         ))}
       </fieldset>
@@ -77,10 +102,10 @@ export function Inspector({ object, canEdit, onEdit, onDelete }: {
     <aside aria-label={t("editor3d.inspector")} className="min-w-0 space-y-3 rounded-md border border-border p-3">
       <h2 className="text-sm font-semibold">{t("editor3d.inspector")}</h2>
       <p className="text-xs text-muted-foreground">{t(plane ? "editor3d.plane" : "editor3d.box")}</p>
-      {field(t("editor3d.name"), object.name, (name) => ({ name }))}
+      {field(t("editor3d.name"), object.name, (name) => commit({ name }))}
       {vector("center", t("editor3d.position"))}
       {vector("size", t("editor3d.size"))}
-      {field(t("editor3d.yaw"), object.yaw_deg, (raw) => ({ yaw_deg: raw ? Number(raw) : NaN }))}
+      {field(t("editor3d.yaw"), object.yaw_deg, (raw) => commit({ yaw_deg: raw ? Number(raw) : NaN }))}
       <fieldset className="space-y-1 text-xs" disabled={!canEdit}>
         <legend className="mb-1 font-semibold">{t("editor3d.role")}</legend>
         {allowedRoles(object.shape).map((role) => (

@@ -2,24 +2,26 @@
 
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
-import { ApiError, navApi, type NavSettings } from "@/lib/api";
-import { useT } from "@/lib/i18n";
+import { ApiError, areaApi, navApi, type NavCheck, type NavSettings, type Room, type WalkableData, type XY } from "@/lib/api";
+import { useFormatDate, useT } from "@/lib/i18n";
 import type { BakeInput, BakeOutput } from "@/lib/navbake/bake";
 import {
-  addObjectCmd, CommandStack, deleteObjectCmd, editObjectCmd,
+  addObjectCmd, CommandStack, deleteObjectCmd, editObjectCmd, moveRoomCmd,
   type NavObjectInput, type NavStore,
 } from "@/lib/navbake/commands";
 import {
-  nextPresetNumber, objectKey, presetObject, validObject, type PresetKind,
+  nextPresetNumber, objectKey, presetObject, problemList, roomKey, validObject, type PresetKind, type Problem,
 } from "@/lib/navbake/editorLogic";
 import { glbTriangles } from "@/lib/navbake/glb";
 import type { NavObjectData, Vec3 } from "@/lib/navbake/types";
 import type { WorkerResponse } from "@/lib/navbake/worker";
 import { Hierarchy } from "./Hierarchy";
 import { Inspector } from "./Inspector";
+import { ProblemsPanel } from "./ProblemsPanel";
+import { PublishDialog } from "./PublishDialog";
 import { StatusBar } from "./StatusBar";
 import { Toolbar } from "./Toolbar";
-import { Viewport, type CameraAction, type MeshBounds, type TransformMode, type View } from "./Viewport";
+import { Viewport, type CameraAction, type CameraRequest, type MeshBounds, type TransformMode, type View } from "./Viewport";
 
 type MeshData = ReturnType<typeof glbTriangles> & { mesh: ArrayBuffer; bounds: MeshBounds; sha: string | null };
 type BakeRequest = { seq: number; input: BakeInput };
@@ -38,11 +40,19 @@ function boundsOf(positions: Float32Array): MeshBounds {
 
 export function Editor3D({ areaId, canEdit }: { areaId: string; canEdit: boolean }) {
   const t = useT();
+  const formatDate = useFormatDate();
   const workerError = t("editor3d.workerError");
   const [settings, setSettings] = useState<NavSettings>();
   const [data, setData] = useState<MeshData>();
   const [draft, setDraft] = useState<NavStore>({ revision: 0, objects: new Map() });
   const [result, setResult] = useState<BakeOutput>();
+  const [rooms, setRooms] = useState<Room[]>([]);
+  const [checked, setChecked] = useState<{ result: BakeOutput; rooms: Room[]; value: NavCheck }>();
+  const [checkError, setCheckError] = useState<string>();
+  const [bakeState, setBakeState] = useState<WalkableData["bake_state"]>(null);
+  const [walkableRefresh, setWalkableRefresh] = useState(0);
+  const [publishOpen, setPublishOpen] = useState(false);
+  const [publishedAt, setPublishedAt] = useState<string | null>(null);
   const [updating, setUpdating] = useState(true);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string>();
@@ -54,7 +64,7 @@ export function Editor3D({ areaId, canEdit }: { areaId: string; canEdit: boolean
   const [preset, setPreset] = useState<PresetKind | null>(null);
   const [mode, setMode] = useState<TransformMode>("move");
   const [view, setView] = useState<View>("iso");
-  const [cameraAction, setCameraAction] = useState<{ type: CameraAction }>({ type: "iso" });
+  const [cameraAction, setCameraAction] = useState<CameraRequest>({ type: "iso" });
   const store = useRef<NavStore>({ revision: 0, objects: new Map() });
   const stack = useRef(new CommandStack());
   const meshCache = useRef<MeshData>(null);
@@ -95,8 +105,8 @@ export function Editor3D({ areaId, canEdit }: { areaId: string; canEdit: boolean
     setError(undefined);
     setPreset(null);
     try {
-      const [nextSettings, { objects, revision }] = await Promise.all([
-        navApi.settings(areaId), navApi.objects(areaId),
+      const [nextSettings, { objects, revision }, graph] = await Promise.all([
+        navApi.settings(areaId), navApi.objects(areaId), areaApi.graph(areaId),
       ]);
       if (signal.aborted) return;
       let nextMesh: MeshData | undefined;
@@ -105,7 +115,7 @@ export function Editor3D({ areaId, canEdit }: { areaId: string; canEdit: boolean
           nextMesh = meshCache.current;
         } else {
           const response = await fetch(navApi.meshUrl(areaId), { signal });
-          if (!response.ok) throw new Error(`HTTP ${response.status}`);
+          if (!response.ok) throw new Error(t("editor3d.httpError", { status: response.status }));
           const mesh = await response.arrayBuffer();
           if (signal.aborted) return;
           const geometry = glbTriangles(mesh);
@@ -118,6 +128,8 @@ export function Editor3D({ areaId, canEdit }: { areaId: string; canEdit: boolean
       stack.current = new CommandStack();
       setSelected(null);
       setHidden(new Set());
+      setRooms(graph.rooms);
+      setPublishedAt(graph.published_at);
       setData(nextMesh);
       setSettings(nextSettings);
       setStale(false);
@@ -180,20 +192,48 @@ export function Editor3D({ areaId, canEdit }: { areaId: string; canEdit: boolean
     return () => window.clearTimeout(timeout);
   }, [draft, settings, data]);
 
-  const locked = busy || stale || loading;
+  useEffect(() => {
+    if (!result || updating) return;
+    let disposed = false;
+    setCheckError(undefined);
+    void navApi.check(areaId, result.grid).then((value) => {
+      if (!disposed) setChecked({ result, rooms, value });
+    }, (err) => {
+      if (!disposed) setCheckError(err instanceof Error ? err.message : String(err));
+    });
+    return () => { disposed = true; };
+  }, [areaId, result, rooms, updating]);
+
+  useEffect(() => {
+    if (settings?.source !== "mesh") return;
+    let disposed = false;
+    void areaApi.walkable(areaId).then((data) => {
+      if (!disposed) setBakeState(data.bake_state);
+    }, (err) => {
+      if (!disposed) setError(err instanceof Error ? err.message : String(err));
+    });
+    return () => { disposed = true; };
+  }, [areaId, settings?.source, draft.revision, walkableRefresh]);
+
+  const locked = busy || stale || loading || publishOpen;
   const active = selected ? draft.objects.get(selected) : undefined;
+  const activeRoom = selected ? rooms.find((room) => roomKey(room.id) === selected) : undefined;
+  const problems = checked ? problemList(checked.value) : [];
+  const readyToPublish = !!(settings?.mesh.sha256 && result && !updating && !bakeError &&
+    checked && checked.result === result && checked.rooms === rooms);
 
   async function run(action: () => Promise<boolean | void>, nextSelection?: string) {
     if (!canEdit || locked || sending.current) return;
     sending.current = true;
     setBusy(true);
     setError(undefined);
+    const previousRevision = store.current.revision;
     try {
       if (await action() === false) return;
-      publishDraft();
+      if (store.current.revision !== previousRevision) publishDraft();
       setSelected((key) => {
         const next = nextSelection ?? key;
-        return next && store.current.objects.has(next) ? next : null;
+        return next && (store.current.objects.has(next) || rooms.some((room) => roomKey(room.id) === next)) ? next : null;
       });
     } catch (err) {
       if (err instanceof ApiError && err.status === 409) {
@@ -245,6 +285,33 @@ export function Editor3D({ areaId, canEdit }: { areaId: string; canEdit: boolean
     add({ ...active, center: [x + 0.5, y, z] });
   }
 
+  function moveRoom(room: Room, point: XY) {
+    if (point[0] === room.x && point[1] === room.y) return;
+    void run(() => stack.current.do(moveRoomCmd(
+      areaApi, areaId, room.id, [room.x, room.y], point,
+      (next) => setRooms((previous) => previous.map((item) => item.id === next.id ? next : item)),
+    )));
+  }
+
+  function useMesh() {
+    void run(async () => {
+      const next = await navApi.editSettings(areaId, { revision: store.current.revision, source: "mesh" });
+      store.current.revision = next.revision;
+      setSettings(next);
+    });
+  }
+
+  async function publish() {
+    if (!canEdit || !readyToPublish || !result || !settings?.mesh.sha256) return;
+    await navApi.saveBake(areaId, {
+      grid: result.grid, revision: draft.revision, mesh_sha256: settings.mesh.sha256, settings: settings.params,
+      recast_version: result.recastVersion, floor_z: result.floorZ,
+    });
+    setWalkableRefresh((n) => n + 1);
+    const { published_at } = await areaApi.publish(areaId);
+    setPublishedAt(published_at);
+  }
+
   function place(point: Vec3) {
     if (!preset || !result || locked || !canEdit) return;
     const n = nextPresetNumber([...store.current.objects.values()], preset);
@@ -252,9 +319,26 @@ export function Editor3D({ areaId, canEdit }: { areaId: string; canEdit: boolean
     setPreset(null);
   }
 
-  function camera(action: CameraAction) {
+  function camera(action: CameraAction, point?: XY) {
     if (action !== "focus") setView(action);
-    setCameraAction({ type: action });
+    setCameraAction({ type: action, point });
+  }
+
+  function select(key: string | null) {
+    setSelected(key);
+    if (key?.startsWith("room:")) setMode("move");
+  }
+
+  function focusProblem(problem: Problem) {
+    if (problem.roomId !== undefined) {
+      const room = rooms.find((r) => r.id === problem.roomId);
+      if (!room) return;
+      select(roomKey(room.id));
+      camera("focus", [room.x, room.y]);
+    } else if (problem.center) {
+      select(null);
+      camera("focus", problem.center);
+    }
   }
 
   useEffect(() => {
@@ -263,7 +347,7 @@ export function Editor3D({ areaId, canEdit }: { areaId: string; canEdit: boolean
       if (event.repeat || (event.target instanceof HTMLElement &&
           event.target.closest("input, textarea, select, [contenteditable]"))) return;
       const key = event.key.toLowerCase();
-      if (key === "f" && !event.ctrlKey && !event.metaKey && !event.altKey && active) {
+      if (!publishOpen && key === "f" && !event.ctrlKey && !event.metaKey && !event.altKey && (active || activeRoom)) {
         camera("focus");
         return;
       }
@@ -276,8 +360,8 @@ export function Editor3D({ areaId, canEdit }: { areaId: string; canEdit: boolean
         event.preventDefault();
       } else {
         if (key === "w") setMode("move");
-        if (key === "e") setMode("rotate");
-        if (key === "r") setMode("scale");
+        if (key === "e" && !activeRoom) setMode("rotate");
+        if (key === "r" && !activeRoom) setMode("scale");
         if (key === "delete") remove();
         if (key === "escape") setPreset(null);
       }
@@ -291,7 +375,12 @@ export function Editor3D({ areaId, canEdit }: { areaId: string; canEdit: boolean
 
   return (
     <section className="space-y-3">
-      <Toolbar canEdit={canEdit} disabled={locked} canPlace={!!result} hasSelection={!!active}
+      {settings?.source === "scan" && <div className="flex flex-wrap items-center gap-2 rounded-md border border-border p-2 text-sm">
+        <span>{t("editor3d.scanSource")}</span>
+        {canEdit && <Button size="sm" variant="outline" disabled={locked} onClick={useMesh}>{t("editor3d.useMesh")}</Button>}
+      </div>}
+      <Toolbar canEdit={canEdit} disabled={locked} canPlace={!!result} hasSelection={!!(active || activeRoom)}
+        roomSelected={!!activeRoom} canPublish={readyToPublish} onPublish={() => setPublishOpen(true)}
         undo={stack.current.canUndo} redo={stack.current.canRedo} mode={mode} view={view} preset={preset}
         onMode={setMode} onPreset={setPreset} onCamera={camera} onUndo={() => void run(() => stack.current.undo())}
         onRedo={() => void run(() => stack.current.redo())} onDuplicate={duplicate} onDelete={remove} />
@@ -301,25 +390,34 @@ export function Editor3D({ areaId, canEdit }: { areaId: string; canEdit: boolean
         <Button size="sm" variant="outline" disabled={loading} onClick={() => void reload()}>{t("editor3d.reload")}</Button>
       </div>}
       {error && <p role="alert" className="error">{t("editor3d.error", { message: error })}</p>}
+      {checkError && <p role="alert" className="error">{t("editor3d.checkError", { message: checkError })}</p>}
       <div className="grid gap-3 xl:grid-cols-[11rem_minmax(0,1fr)_14rem]">
-        <Hierarchy objects={draft.objects} selected={selected} hidden={hidden} onSelect={setSelected}
+        <Hierarchy objects={draft.objects} rooms={rooms} selected={selected} hidden={hidden} onSelect={select}
+          problems={<ProblemsPanel check={checked?.value} problems={problems} onFocus={focusProblem} />}
           onToggle={(key) => setHidden((previous) => {
             const next = new Set(previous);
             if (next.has(key)) next.delete(key);
             else next.add(key);
             return next;
           })} />
-        <Viewport mesh={data.mesh} bounds={data.bounds} result={result} objects={draft.objects}
+        <Viewport mesh={data.mesh} bounds={data.bounds} result={result} objects={draft.objects} rooms={rooms}
           hidden={hidden} selected={selected} mode={mode} cameraAction={cameraAction} canEdit={canEdit && !locked}
-          placing={preset !== null} onPick={setSelected} onPlace={place}
+          placing={preset !== null} onPick={select} onPlace={place} onMoveRoom={moveRoom}
           onTransform={(key, before, patch) => edit(key, patch, before)} />
-        <Inspector key={`${selected}:${draft.revision}`} object={active} canEdit={canEdit && !locked}
+        <Inspector key={`${selected}:${draft.revision}:${activeRoom?.x}:${activeRoom?.y}`}
+          object={active} room={activeRoom} canEdit={canEdit && !locked}
+          onMoveRoom={(point) => { if (activeRoom) moveRoom(activeRoom, point); }}
           onEdit={(patch) => { if (selected) edit(selected, patch); }} onDelete={remove} />
       </div>
       <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <StatusBar result={updating ? undefined : result} error={bakeError} />
+        <StatusBar result={updating ? undefined : result} error={bakeError}
+          bakeState={settings?.source === "mesh" ? bakeState : null} />
         <span className="text-xs text-muted-foreground">{t("editor3d.revision", { revision: draft.revision })}</span>
       </div>
+      {publishedAt && <p role="status" className="text-sm">{t("editor3d.publishedAt", { date: formatDate(publishedAt) })}</p>}
+      {publishOpen && result && settings && <PublishDialog areaId={areaId} grid={result.grid}
+        source={settings.source} problems={problems.length} onClose={() => setPublishOpen(false)}
+        onPublish={publish} onReload={() => { setPublishOpen(false); void reload(); }} />}
     </section>
   );
 }

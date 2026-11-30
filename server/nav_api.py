@@ -19,7 +19,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 
 from server import area_api, auth, navmesh, uploads, walkable
-from server.db import AreaNav, NavBake, NavObject, iso_utc
+from server.db import AreaNav, NavBake, NavObject, PublishedGraph, iso_utc
 
 router = APIRouter()
 
@@ -389,9 +389,25 @@ def check_walkable(
         grid = navmesh.validate_bake(body.grid, expected)
     except ValueError as e:
         raise HTTPException(422, str(e)) from e
+    issues = walkable.room_issues(grid, area_api._rooms(s, area_id))
     return {
-        "warnings": walkable.room_warnings(grid, area_api._rooms(s, area_id)),
+        "warnings": walkable.room_warning_messages(issues),
+        "room_issues": issues,
         "islands": navmesh.islands(grid),
+    }
+
+
+@router.get("/api/areas/{area_id}/nav-published")
+def get_nav_published(area_id: str, request: Request, user: uploads.User, s: uploads.DB) -> dict:
+    area_api._aligned(request, area_id)
+    row = s.get(PublishedGraph, area_id)
+    return {
+        "walkable": (
+            {key: value for key, value in row.walkable.items() if key != "targets"}
+            if row is not None and row.walkable is not None
+            else None
+        ),
+        "published_at": iso_utc(row.published_at) if row is not None else None,
     }
 
 

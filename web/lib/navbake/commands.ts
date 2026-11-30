@@ -1,6 +1,7 @@
 /** Tumpukan perintah undo/redo dan pabrik perintah objek navigasi berbasis kunci klien stabil. */
 
 import type { NavObjectData } from "./types.ts";
+import type { Room, XY } from "../api.ts";
 
 export type NavObjectInput = Omit<NavObjectData, "id">;
 
@@ -187,6 +188,27 @@ export function deleteObjectCmd(
       const res = await api.addObject(areaId, cloneInput(snapshot), store.revision);
       store.revision = res.revision;
       store.objects.set(key, res.object);
+    },
+  };
+}
+
+export function moveRoomCmd(
+  api: { editRoom(id: string, roomId: number, patch: { x: number; y: number }): Promise<Room> },
+  areaId: string,
+  roomId: number,
+  before: XY,
+  after: XY,
+  onChange: (room: Room) => void,
+): Command {
+  const original = { x: before[0], y: before[1] };
+  const destination = { x: after[0], y: after[1] };
+  return {
+    label: "move room",
+    async apply() {
+      onChange(await api.editRoom(areaId, roomId, destination));
+    },
+    async revert() {
+      onChange(await api.editRoom(areaId, roomId, original));
     },
   };
 }

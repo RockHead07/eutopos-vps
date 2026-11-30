@@ -204,10 +204,10 @@ def decode(d: dict) -> Grid:
     return Grid((float(d["origin"][0]), float(d["origin"][1])), float(d["cell_m"]), w, h, cells)
 
 
-def room_warnings(g: Grid, rooms: list[dict]) -> list[str]:
-    """Peringatan Publish: ruangan jauh dari area atau di luar komponen terbesar."""
-    labels = components(g)
-    counts = np.bincount(labels.ravel())[1:]
+def room_issues(g: Grid, rooms: list[dict]) -> list[dict]:
+    """Isu ruangan dalam urutan masukan, termasuk jarak ke sel terdekat."""
+    labels = components(g).ravel()
+    counts = np.bincount(labels)[1:]
     main = int(np.argmax(counts)) + 1 if counts.size else 0
     out = []
     for r in rooms:
@@ -215,13 +215,27 @@ def room_warnings(g: Grid, rooms: list[dict]) -> list[str]:
         if a is None:
             continue
         idx, dist = a
+        info = {"room_id": r.get("id"), "name": r["name"], "distance_m": round(dist, 1)}
         if dist > ROOM_FAR_M:
-            out.append(
-                f"Room {r['name']} is {dist:.1f} from the walkable area (more than {ROOM_FAR_M})"
-            )
-        if labels.ravel()[idx] != main:
-            out.append(f"Room {r['name']} is not connected to the main walkable area")
+            out.append({**info, "kind": "far"})
+        if labels[idx] != main:
+            out.append({**info, "kind": "disconnected"})
     return out
+
+
+def room_warning_messages(issues: list[dict]) -> list[str]:
+    """Format kalimat lama untuk pemanggil API yang masih memakai teks."""
+    return [
+        f"Room {issue['name']} is {issue['distance_m']:.1f} from the walkable area "
+        f"(more than {ROOM_FAR_M})"
+        if issue["kind"] == "far"
+        else f"Room {issue['name']} is not connected to the main walkable area"
+        for issue in issues
+    ]
+
+
+def room_warnings(g: Grid, rooms: list[dict]) -> list[str]:
+    return room_warning_messages(room_issues(g, rooms))
 
 
 def _heuristic(idx: int, goal: int, w: int) -> int:

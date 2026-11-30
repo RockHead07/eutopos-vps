@@ -1,8 +1,13 @@
 import { useFormatNumber, useT } from "@/lib/i18n";
 import type { BakeOutput } from "@/lib/navbake/bake";
 import { countCells, decodeBits } from "@/lib/walkable";
+import type { WalkableData } from "@/lib/api";
 
-export function StatusBar({ result, error }: { result?: BakeOutput; error?: string }) {
+export function StatusBar({ result, error, bakeState }: {
+  result?: BakeOutput;
+  error?: string;
+  bakeState?: WalkableData["bake_state"];
+}) {
   const t = useT();
   const format = useFormatNumber();
   let label = t("editor3d.updating");
@@ -19,6 +24,9 @@ export function StatusBar({ result, error }: { result?: BakeOutput; error?: stri
   return error !== undefined ? (
     <p className="error" role="alert">{t("editor3d.error", { message: error })}</p>
   ) : (
-    <p className="text-sm text-muted-foreground" role="status">{label}</p>
+    <div className="flex flex-wrap gap-x-3 text-sm text-muted-foreground">
+      <p role="status">{label}</p>
+      {bakeState && <p role="status">{t(`editor3d.bakeState.${bakeState}`)}</p>}
+    </div>
   );
 }

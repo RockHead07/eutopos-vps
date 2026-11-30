@@ -1,5 +1,7 @@
 import type { NavObjectInput } from "./commands.ts";
 import type { NavObjectData, Vec3 } from "./types.ts";
+import type { NavCheck, NavGrid, RoomIssue, XY } from "../api.ts";
+import { cellOn, decodeBits } from "../walkable.ts";
 
 const labels = {
   patch: "Tambal lantai",
@@ -40,6 +42,10 @@ export function objectKey(serverId: number): string {
   return `s${serverId}`;
 }
 
+export function roomKey(roomId: number): string {
+  return `room:${roomId}`;
+}
+
 export function clampYaw(deg: number): number {
   return Math.max(-180, Math.min(180, deg));
 }
@@ -57,4 +63,54 @@ export function validObject(object: NavObjectInput): boolean {
     x > 0 && x <= 100 && y > 0 && y <= 100 &&
     (shape === "plane" ? z === 0 : z > 0 && z <= 20) &&
     Number.isFinite(yaw_deg) && Math.abs(yaw_deg) <= 360;
+}
+
+export function publishSummary(
+  prev: Pick<NavGrid, "width" | "height" | "cell_m" | "origin" | "bits"> | null,
+  next: NavGrid,
+): { kind: "first" } | { kind: "geometry_changed" } | { kind: "diff"; added: number; removed: number } {
+  if (!prev) return { kind: "first" };
+  if (prev.width !== next.width || prev.height !== next.height || prev.cell_m !== next.cell_m ||
+      prev.origin[0] !== next.origin[0] || prev.origin[1] !== next.origin[1]) {
+    return { kind: "geometry_changed" };
+  }
+  const before = decodeBits(prev.bits);
+  const after = decodeBits(next.bits);
+  let added = 0;
+  let removed = 0;
+  for (let i = 0; i < next.width * next.height; i++) {
+    const change = cellOn(after, i) - cellOn(before, i);
+    if (change === 1) added++;
+    if (change === -1) removed++;
+  }
+  return { kind: "diff", added, removed };
+}
+
+export const HIDE_ISLAND_M2 = 0.25;
+
+export type Problem = {
+  key: string;
+  kind: RoomIssue["kind"] | "island";
+  roomId?: number;
+  center: XY | null;
+  areaM2?: number;
+};
+
+export function problemList(
+  check: Pick<NavCheck, "room_issues" | "islands">, hideBelowM2 = HIDE_ISLAND_M2,
+): Problem[] {
+  const problems: Problem[] = check.room_issues.map((issue, index) => ({
+    key: `room-${issue.room_id}-${issue.kind}-${index}`,
+    kind: issue.kind,
+    ...(issue.room_id === null ? {} : { roomId: issue.room_id }),
+    center: null,
+  }));
+  const largest = check.islands.reduce((best, island, index, islands) =>
+    best < 0 || island.area_m2 > islands[best].area_m2 ? index : best, -1);
+  check.islands.forEach((island, index) => {
+    if (index !== largest && island.area_m2 >= hideBelowM2) {
+      problems.push({ key: `island-${index}`, kind: "island", center: island.center, areaM2: island.area_m2 });
+    }
+  });
+  return problems;
 }
