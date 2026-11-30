@@ -89,8 +89,10 @@ heightfield (`packages/recast-navigation-core/src/recast.ts`). Nilai versi dan s
 4. **Objek hanya berputar di sumbu vertikal (yaw)** (keputusan Claude: cukup untuk kotak dan bidang lantai, mencegah
    Plane miring yang tidak bermakna bagi walkable 2D). Plane selalu horizontal.
 5. **Lapisan lantai**: dari compact heightfield, per kolom hanya span walkable yang puncaknya dalam
-   `[floor_z - cell_height, floor_z + step_height]` yang dihitung. `floor_z` diukur dari mesh (bagian 6.3), bisa
-   ditimpa di pengaturan area.
+   `[floor_z - cell_height, floor_z + step_height + cell_height]` yang dihitung. `floor_z` diukur dari mesh (bagian
+   6.3), bisa ditimpa di pengaturan area. Tambahan `+ cell_height` di batas atas (revisi 30 Nov): puncak span Recast
+   dibulatkan ke atas sampai satu cell height (spike Task 0), jadi tanpa itu lantai bisa terbuang bila step height
+   diatur 0.
 6. **Grid terbit sama dengan sekarang**: `cell_m` mengikuti aturan `make_grid` (0,10 atau 0,20), origin dan ukuran
    dari bounds yang sama dengan `_grid` (meta denah `res_m`, `origin_x/y`, margin), erosi oleh Recast.
 7. **Revisi optimistik**: area menyimpan `nav_revision`; penulisan objek dan bake membawa revisi yang diharapkan, server

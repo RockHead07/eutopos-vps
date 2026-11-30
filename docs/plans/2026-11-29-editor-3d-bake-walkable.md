@@ -400,6 +400,13 @@ test("encodeBits matches server encode", () => {
     cell_height_m)`, `walkableClimb = floor(step_height_m / cell_height_m)`. Semua objek Recast dibebaskan di `finally`.
   - `worker.ts`: pesan masuk `BakeInput`, keluar `{ ok: true, out: BakeOutput } | { ok: false, error: string }`; satu
     bake berjalan, permintaan baru menggantikan yang menunggu.
+- Revisi 30 Nov (sebelum tiket Task 7): (a) `web/tsconfig.json` mendapat `"allowImportingTsExtensions": true`
+  (sah karena `noEmit`), modul `navbake` saling impor dengan ekstensi `.ts`, dan baris `@ts-expect-error Node's type
+  stripping ...` di semua tes web dihapus karena menjadi direktif yang tidak terpakai; (b) batas atas lapisan lantai
+  ditambah satu cell height (spec keputusan 5 revisi 30 Nov); (c) segitiga Plane digabung ke larik mesh sebelum
+  `markWalkableTriangles` (Plane selalu horizontal, jadi lolos kemiringan); (d) `RECAST_VERSION` adalah konstanta di
+  `bake.ts` yang dijaga tes agar sama dengan versi di `web/package.json`; (e) `floorZ` dihitung dari segitiga mesh
+  setelah `dropIgnored`, sebelum Plane; bila `null`, `bakeWalkable` melempar `Error("floor not found")`.
 
 - [ ] **Step 1: Tulis tes** (fixture mesh sintetis dibuat di tes, lantai 10 x 6 m di z=0, grid origin (0,0) cell 0,10):
   `axis: box at (7.5, 4.5) blocks row 45 col 75 only` (angka Task 0 Step 1),
@@ -461,6 +468,10 @@ test("encodeBits matches server encode", () => {
 Perilaku yang dikunci spec (bagian 8):
 - Saat dibuka: muat `nav-settings`, `mesh.glb` (bila `mesh.available` false, tampilkan pesan "Area ini belum punya mesh"
   dan tidak ada tombol bake), objek, ruangan; bake otomatis; kirim hasil ke `/walkable/check`.
+- CELAH yang ditemukan 30 Nov (tutup di awal Task 9): `bakeWalkable` butuh `cameraZ` untuk `estimateFloorZ`, tetapi
+  belum ada endpoint yang menyajikan tinggi kamera (`GET /plan` hanya `trajectory` 2D). Tambah `"camera_z_median"` ke
+  `GET /nav-settings` (median z pusat kamera G dari `area_api._scene(...)["cams"]`), dengan tes server; editor
+  mengirim `cameraZ = [camera_z_median]`.
 - Preset menu "+ Objek" di titik klik pada mesh: Tambal lantai (plane, `walkable`, 1 x 1 m di `floorZ`), Penghalang
   (box `obstacle` 1 x 1 x 2 m), Zona larangan (box `no_walk` 2 x 2 x 2 m), Abaikan serpihan (box `ignore` 1 x 1 x 1 m),
   Penutup oklusi (box `none` + `occluder`, label "tahap 2"). Nama otomatis `<preset> <n>`.
