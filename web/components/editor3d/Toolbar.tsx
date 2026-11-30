@@ -53,6 +53,10 @@ export function Toolbar({ canEdit, disabled, canPlace, hasSelection, undo, redo,
         onClick={() => onTool(tool?.kind === "route" ? null : { kind: "route" })}>
         {t("area.testRouteBtn")}
       </Button>
+      <Button size="sm" variant={tool?.kind === "photo" ? "secondary" : "outline"} aria-pressed={tool?.kind === "photo"}
+        onClick={() => onTool(tool?.kind === "photo" ? null : { kind: "photo" })}>
+        {t("area.scanPhoto")}
+      </Button>
       <div className="ml-auto flex gap-1.5">
         <Button size="sm" variant={view === "top" ? "default" : "outline"} aria-pressed={view === "top"} onClick={() => onCamera("top")}>{t("editor3d.top")}</Button>
         <Button size="sm" variant={view === "iso" ? "default" : "outline"} aria-pressed={view === "iso"} onClick={() => onCamera("iso")}>{t("editor3d.iso")}</Button>

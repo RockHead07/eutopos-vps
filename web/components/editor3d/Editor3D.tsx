@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import {
-  ApiError, areaApi, navApi, type NavCheck, type NavSettings, type Room, type RouteResult, type WalkableData, type XY,
+  ApiError, areaApi, navApi, photoUrl, type NavCheck, type NavSettings, type Room, type RouteResult, type WalkableData, type XY,
 } from "@/lib/api";
 import { useFormatDate, useT } from "@/lib/i18n";
 import type { BakeInput, BakeOutput } from "@/lib/navbake/bake";
@@ -22,6 +22,7 @@ import type { WorkerResponse } from "@/lib/navbake/worker";
 import { Hierarchy } from "./Hierarchy";
 import { Inspector } from "./Inspector";
 import { ProblemsPanel } from "./ProblemsPanel";
+import { PhotoPanel } from "./PhotoPanel";
 import { PublishDialog } from "./PublishDialog";
 import { RoutePanel } from "./RoutePanel";
 import { StatusBar } from "./StatusBar";
@@ -81,6 +82,11 @@ export function Editor3D({ areaId, canEdit }: { areaId: string; canEdit: boolean
   const [routeMessage, setRouteMessage] = useState<string | null>(null);
   const [marker, setMarker] = useState<XY | null>(null);
   const walk = useRef(0);
+  const [photo, setPhoto] = useState<{ url: string; heading: string | null } | null>(null);
+  const [photoError, setPhotoError] = useState<string | null>(null);
+  // Nomor permintaan foto terakhir: balasan lama yang datang belakangan diabaikan.
+  const photoSeq = useRef(0);
+  const photoObjectUrl = useRef<string | null>(null);
   const [mode, setMode] = useState<TransformMode>("move");
   const [view, setView] = useState<View>("iso");
   const [cameraAction, setCameraAction] = useState<CameraRequest>({ type: "iso" });
@@ -189,6 +195,7 @@ export function Editor3D({ areaId, canEdit }: { areaId: string; canEdit: boolean
     void reload();
     return () => {
       cancelAnimationFrame(walk.current);
+      clearPhoto();
       abort.current?.abort();
       worker.terminate();
       stage.worker = null;
@@ -403,6 +410,8 @@ export function Editor3D({ areaId, canEdit }: { areaId: string; canEdit: boolean
       setSelected(null);
       setPendingRoom([cm(point[0]), cm(point[1])]);
       setTool(null);
+    } else if (tool.kind === "photo") {
+      void showPhoto([point[0], point[1]]);
     } else if (tool.kind === "route") {
       stopWalk();
       setRouteStart([cm(point[0]), cm(point[1])]);
@@ -412,7 +421,39 @@ export function Editor3D({ areaId, canEdit }: { areaId: string; canEdit: boolean
     }
   }
 
+  function clearPhoto() {
+    photoSeq.current++;
+    if (photoObjectUrl.current) URL.revokeObjectURL(photoObjectUrl.current);
+    photoObjectUrl.current = null;
+    setPhoto(null);
+    setPhotoError(null);
+  }
+
+  async function showPhoto(point: XY) {
+    const seq = ++photoSeq.current;
+    setPhotoError(null);
+    try {
+      const response = await fetch(photoUrl(areaId, point));
+      if (seq !== photoSeq.current) return;
+      if (!response.ok) {
+        clearPhoto();
+        setPhotoError(response.status === 404 ? t("area.noScanPhotoYet")
+          : t("editor3d.httpError", { status: response.status }));
+        return;
+      }
+      const blob = await response.blob();
+      if (seq !== photoSeq.current) return;
+      if (photoObjectUrl.current) URL.revokeObjectURL(photoObjectUrl.current);
+      const url = URL.createObjectURL(blob);
+      photoObjectUrl.current = url;
+      setPhoto({ url, heading: response.headers.get("x-heading-deg") });
+    } catch (err) {
+      if (seq === photoSeq.current) setPhotoError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
   function chooseTool(next: ClickTool) {
+    clearPhoto();
     stopWalk();
     setPendingRoom(null);
     setTool(next);
@@ -525,6 +566,7 @@ export function Editor3D({ areaId, canEdit }: { areaId: string; canEdit: boolean
         {t("editor3d.place", { name: t(`editor3d.preset.${tool.preset}`) })}</p>}
       {tool?.kind === "room" && <p role="status" className="text-sm">{t("editor3d.placeRoom")}</p>}
       {tool?.kind === "route" && <p role="status" className="text-sm">{t("area.clickMapSetStart")}</p>}
+      {tool?.kind === "photo" && <p role="status" className="text-sm">{t("area.clickMapSeePhoto")}</p>}
       {stale && <div role="alert" className="flex items-center gap-2 text-sm">
         {t("editor3d.stale")}
         <Button size="sm" variant="outline" disabled={loading} onClick={() => void reload()}>{t("editor3d.reload")}</Button>
@@ -546,7 +588,8 @@ export function Editor3D({ areaId, canEdit }: { areaId: string; canEdit: boolean
           route={tool?.kind === "route" && routeResult?.status === "ok" ? routeResult.points : null}
           marker={tool?.kind === "route" ? marker ?? routeStart : null} onPlace={place} onMoveRoom={moveRoom}
           onTransform={(key, before, patch) => edit(key, patch, before)} />
-        {tool?.kind === "route" ? <RoutePanel rooms={rooms} start={routeStart} roomId={routeRoomId}
+        {tool?.kind === "photo" ? <PhotoPanel photo={photo} error={photoError} />
+          : tool?.kind === "route" ? <RoutePanel rooms={rooms} start={routeStart} roomId={routeRoomId}
           result={routeResult} error={routeError} message={routeMessage} onRoom={setRouteRoomId}
           onTest={() => void testRoute()} onSimulate={simulate} /> : <Inspector key={`${selected}:${draft.revision}:${activeRoom?.x}:${activeRoom?.y}:${activeRoom?.name}:${pendingRoom}`}
           object={active} room={activeRoom} pendingRoom={pendingRoom} canEdit={canEdit && !locked}
