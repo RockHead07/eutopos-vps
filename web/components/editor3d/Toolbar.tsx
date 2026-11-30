@@ -49,6 +49,10 @@ export function Toolbar({ canEdit, disabled, canPlace, hasSelection, undo, redo,
           <Button size="sm" variant="outline" aria-keyshortcuts="Delete" disabled={disabled || !hasSelection} onClick={onDelete}>{t("editor3d.delete")}</Button>
         </>
       )}
+      <Button size="sm" variant={tool?.kind === "route" ? "secondary" : "outline"} aria-pressed={tool?.kind === "route"}
+        onClick={() => onTool(tool?.kind === "route" ? null : { kind: "route" })}>
+        {t("area.testRouteBtn")}
+      </Button>
       <div className="ml-auto flex gap-1.5">
         <Button size="sm" variant={view === "top" ? "default" : "outline"} aria-pressed={view === "top"} onClick={() => onCamera("top")}>{t("editor3d.top")}</Button>
         <Button size="sm" variant={view === "iso" ? "default" : "outline"} aria-pressed={view === "iso"} onClick={() => onCamera("iso")}>{t("editor3d.iso")}</Button>

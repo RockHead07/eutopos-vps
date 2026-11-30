@@ -219,6 +219,10 @@ type Props = {
   cameraAction: CameraRequest;
   canEdit: boolean;
   placing: boolean;
+  /** Titik rute uji (kerangka G), digambar 5 cm di atas lantai. */
+  route?: XY[] | null;
+  /** Penanda titik mulai atau posisi simulasi jalan. */
+  marker?: XY | null;
   onPick(key: string | null): void;
   onPlace(point: Vec3): void;
   onTransform(key: string, before: NavObjectData, patch: Partial<NavObjectInput>): void;
@@ -414,6 +418,31 @@ export function Viewport(props: Props) {
       pins.emissive = new pc.Color(1, 0.62, 0.2);
       pins.update();
       pinMaterial = pins;
+
+      const walker = new pc.StandardMaterial();
+      walker.useLighting = false;
+      walker.diffuse = new pc.Color(0, 0, 0);
+      walker.emissive = new pc.Color(0.2, 0.85, 0.45);
+      walker.update();
+      const markerEntity = new pc.Entity("Route marker");
+      markerEntity.addComponent("render", { type: "sphere", material: walker });
+      markerEntity.setLocalScale(0.35, 0.35, 0.35);
+      markerEntity.enabled = false;
+      engine.root.addChild(markerEntity);
+      // Garis immediate-mode digambar ulang tiap frame dari props terbaru, tanpa entitas yang perlu disinkronkan.
+      engine.on("update", () => {
+        const { route, marker, result } = latest.current;
+        const z = (result?.floorZ ?? bounds.min[2]) + 0.05;
+        markerEntity.enabled = !!marker;
+        if (marker) markerEntity.setPosition(buildingToPlayCanvas(new pc.Vec3(marker[0], marker[1], z + 0.175)));
+        for (let i = 1; route && i < route.length; i++) {
+          engine.drawLine(
+            buildingToPlayCanvas(new pc.Vec3(route[i - 1][0], route[i - 1][1], z)),
+            buildingToPlayCanvas(new pc.Vec3(route[i][0], route[i][1], z)),
+            walker.emissive, false,
+          );
+        }
+      });
 
       function syncRooms(current: Props) {
         const roomKeys = new Set(current.rooms.map((room) => roomKey(room.id)));
