@@ -535,7 +535,9 @@ Perilaku yang dikunci spec (bagian 8):
 ### Task 10: Protokol uji pakai
 
 **Files:**
-- Create: `docs/field/2026-12-uji-pakai-editor-3d.md`
+- Create: `docs/uji-pakai-editor-3d.md` (revisi 30 Nov: repo tidak punya folder `docs/field/`; dokumen lapangan
+  yang ada, `docs/field-test-runbook.md`, langsung di `docs/`). Ditambah uji coba pilot oleh agen untuk memastikan
+  skenario dan tugas bisa diselesaikan, dan kuesioner SUS dengan sumber terjemahan yang terverifikasi.
 
 Isi: 3 sampai 5 peserta (campuran tim Unity dan non-Unity), tugas "sambungkan rute ke POI X" dan "tutup lorong staf",
 lembar catat (waktu selesai, jumlah kesalahan, titik bingung, kutipan), kriteria kapan editor 2D boleh dipensiunkan
