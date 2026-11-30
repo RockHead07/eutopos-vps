@@ -8,7 +8,7 @@ diturunkan dari jalur kamera versi peta yang dilayani; ruangan, editan, dan graf
 import hashlib
 import json
 import math
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated, Literal
 
@@ -422,7 +422,8 @@ def publish_graph(area_id: str, request: Request, user: uploads.User, s: uploads
         area_id=area_id, graph={}, published_by=""
     )
     row.graph, row.walkable = nav, {**walkable.encode(grid), "targets": targets}
-    row.published_by, row.published_at = user, datetime.now(row.published_at.tzinfo)
+    # Selalu UTC: SQLite mengembalikan waktu tanpa zona, dan jam lokal host bukan UTC.
+    row.published_by, row.published_at = user, datetime.now(UTC)
     s.add(row)
     s.commit()
     return {

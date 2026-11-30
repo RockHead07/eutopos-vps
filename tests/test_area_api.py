@@ -160,6 +160,28 @@ def test_publish_then_navgraph_serves_it(client):
     assert client.get("/api/areas/floor10/graph").json()["published_at"] is not None
 
 
+def test_republish_time_is_utc_on_non_utc_host(client, monkeypatch):
+    """SQLite mengembalikan waktu tanpa zona; terbit ulang tidak boleh memakai jam lokal host."""
+    from datetime import UTC, datetime, timedelta
+
+    class Wib(datetime):
+        @classmethod
+        def now(cls, tz=None):  # host WIB: jam lokal tanpa zona 7 jam di depan UTC
+            real = datetime.now(UTC)
+            return (
+                (real + timedelta(hours=7)).replace(tzinfo=None)
+                if tz is None
+                else real.astimezone(tz)
+            )
+
+    add_room(client)
+    assert client.post("/api/areas/floor10/publish-graph", json={}).status_code == 200
+    monkeypatch.setattr(area_api, "datetime", Wib)
+    r = client.post("/api/areas/floor10/publish-graph", json={})
+    stamp = datetime.fromisoformat(r.json()["published_at"])
+    assert abs((stamp - datetime.now(UTC)).total_seconds()) < 60
+
+
 def test_publish_without_alignment_is_refused(client):
     client.app.state.localizer = fake_localizer(camera_path(), align=None)
     area_api.clear_cache()
