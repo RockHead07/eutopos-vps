@@ -396,7 +396,7 @@ export const en = {
   "editor3d.publish.first": "First publication",
   "editor3d.publish.geometry_changed": "Grid geometry changed",
   "editor3d.publishDelta": "{added} cells added, {removed} cells removed",
-  "editor3d.publishScanWarning": "The scan path is still the source. The summary compares the mesh bake, and the app will receive the scan-path walkable grid.",
+  "editor3d.publishScanWarning": "The scan path is still the source, so edited objects would not be published. Choose Use mesh bake first, then publish.",
   "editor3d.publishConfirm": "Publish",
   "editor3d.publishing": "Publishing",
   "editor3d.publishedAt": "Published at {date}",

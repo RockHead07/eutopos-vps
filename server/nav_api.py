@@ -186,6 +186,17 @@ def _bump_revision(s: Session, area_id: str, expected_revision: int) -> int:
     return expected_revision + 1
 
 
+def _params(nav: AreaNav) -> dict[str, float]:
+    """Parameter bake yang berlaku untuk area (satu sumber untuk respons dan metadata bake)."""
+    return {
+        "agent_radius_m": nav.agent_radius_m,
+        "agent_height_m": nav.agent_height_m,
+        "step_height_m": nav.step_height_m,
+        "max_slope_deg": nav.max_slope_deg,
+        "cell_height_m": nav.cell_height_m,
+    }
+
+
 def _settings_dict(
     nav: AreaNav, grid: walkable.Grid, mesh_file: Path | None, camera_z_median: float | None
 ) -> dict[str, Any]:
@@ -194,13 +205,7 @@ def _settings_dict(
         "revision": nav.nav_revision,
         "floor_z_override": nav.floor_z_override,
         "camera_z_median": camera_z_median,
-        "params": {
-            "agent_radius_m": nav.agent_radius_m,
-            "agent_height_m": nav.agent_height_m,
-            "step_height_m": nav.step_height_m,
-            "max_slope_deg": nav.max_slope_deg,
-            "cell_height_m": nav.cell_height_m,
-        },
+        "params": _params(nav),
         "grid": {
             "origin": [grid.origin[0], grid.origin[1]],
             "cell_m": grid.cell_m,
@@ -447,6 +452,8 @@ def put_bake(
     if not isinstance(body.settings, dict):
         raise HTTPException(422, "settings must be an object")
 
+    # Metadata dari parameter area yang berlaku, bukan kiriman klien (settings hanya divalidasi).
+    params = _params(nav if nav is not None else AreaNav(area_id=area_id))
     now = datetime.now(UTC)
     encoded_grid = walkable.encode(grid)
     row = s.get(NavBake, area_id)
@@ -456,7 +463,7 @@ def put_bake(
             grid=encoded_grid,
             nav_revision=current_rev,
             mesh_sha256=current_sha,
-            settings=body.settings,
+            settings=params,
             recast_version=body.recast_version.strip(),
             floor_z=float(body.floor_z),
             baked_by=user,
@@ -466,7 +473,7 @@ def put_bake(
         row.grid = encoded_grid
         row.nav_revision = current_rev
         row.mesh_sha256 = current_sha
-        row.settings = body.settings
+        row.settings = params
         row.recast_version = body.recast_version.strip()
         row.floor_z = float(body.floor_z)
         row.baked_by = user

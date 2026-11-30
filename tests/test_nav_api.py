@@ -496,6 +496,29 @@ def test_bake_saved_and_rejects_wrong_mesh_sha(client):
         assert row.floor_z == -0.2435
 
 
+def test_bake_stores_server_params_not_client_settings(client):
+    """Metadata bake mencatat parameter area yang berlaku, bukan isi kiriman klien."""
+    exp = navmesh.expected_grid(area_api.plan_bounds("floor10", client.app.state.localizer))
+    _, sha = _write_mesh(client.map_dir)
+    payload = {
+        "grid": walkable.encode(exp),
+        "revision": 0,
+        "mesh_sha256": sha,
+        "settings": {"agent_radius_m": 0.9},
+        "recast_version": "0.44.0",
+        "floor_z": -0.2435,
+    }
+    assert client.put("/api/areas/floor10/bake", json=payload).status_code == 200
+    with Session(client.engine) as s:
+        assert s.get(NavBake, "floor10").settings == {
+            "agent_radius_m": 0.2,
+            "agent_height_m": 1.8,
+            "step_height_m": 0.10,
+            "max_slope_deg": 15.0,
+            "cell_height_m": 0.05,
+        }
+
+
 def test_bake_rejects_stale_revision(client):
     _, sha = _write_mesh(client.map_dir)
     client.post("/api/areas/floor10/nav-objects", json=_valid_plane(revision=0))

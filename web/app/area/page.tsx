@@ -225,7 +225,11 @@ function AreaPage() {
         </p>
       </PageHead>
       <div className="flex gap-2">
-        <Button variant={view === "2d" ? "default" : "outline"} aria-pressed={view === "2d"} onClick={() => setView("2d")}>
+        <Button variant={view === "2d" ? "default" : "outline"} aria-pressed={view === "2d"} onClick={() => {
+          // Editor 3D bisa mengubah sumber walkable, objek, dan terbitan: muat ulang data 2D.
+          if (view === "3d") void reload();
+          setView("2d");
+        }}>
           {t("editor3d.tab2d")}
         </Button>
         <Button variant={view === "3d" ? "default" : "outline"} aria-pressed={view === "3d"} onClick={() => setView("3d")}>

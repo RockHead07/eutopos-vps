@@ -400,7 +400,7 @@ export const id: Record<TranslationKey, string> = {
   "editor3d.publish.first": "Terbit pertama",
   "editor3d.publish.geometry_changed": "Geometri grid berubah",
   "editor3d.publishDelta": "{added} sel bertambah, {removed} sel berkurang",
-  "editor3d.publishScanWarning": "Sumber masih jalur scan. Ringkasan membandingkan hasil bake mesh, dan aplikasi akan menerima walkable dari jalur scan.",
+  "editor3d.publishScanWarning": "Sumber masih jalur scan, jadi objek yang disunting tidak akan ikut terbit. Tekan Pakai bake mesh dulu, lalu terbitkan.",
   "editor3d.publishConfirm": "Terbitkan",
   "editor3d.publishing": "Menerbitkan",
   "editor3d.publishedAt": "Terbit pada {date}",
