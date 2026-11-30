@@ -35,7 +35,7 @@ export function PublishDialog({ areaId, grid, source, problems, onClose, onPubli
   }, [areaId, grid]);
 
   async function confirm() {
-    if (!summary || publishing || conflict) return;
+    if (!summary || publishing || conflict || source === "scan") return;
     setPublishing(true);
     setError(undefined);
     try {
@@ -67,7 +67,7 @@ export function PublishDialog({ areaId, grid, source, problems, onClose, onPubli
         <AlertDialogFooter>
           <AlertDialogCancel disabled={publishing}>{t("editor3d.cancel")}</AlertDialogCancel>
           {conflict && <Button variant="outline" onClick={onReload}>{t("editor3d.reload")}</Button>}
-          <Button disabled={!summary || publishing || conflict} onClick={() => void confirm()}>
+          <Button disabled={!summary || publishing || conflict || source === "scan"} onClick={() => void confirm()}>
             {t(publishing ? "editor3d.publishing" : "editor3d.publishConfirm")}
           </Button>
         </AlertDialogFooter>
