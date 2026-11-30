@@ -2,9 +2,14 @@ import { useT } from "@/lib/i18n";
 import type { NavObjectData } from "@/lib/navbake/types";
 import { Button } from "@/components/ui/button";
 import { Eye, EyeOff, LockKeyhole } from "lucide-react";
+import type { Room } from "@/lib/api";
+import { roomKey } from "@/lib/navbake/editorLogic";
+import type { ReactNode } from "react";
 
-export function Hierarchy({ objects, selected, hidden, onSelect, onToggle }: {
+export function Hierarchy({ objects, rooms, problems, selected, hidden, onSelect, onToggle }: {
   objects: ReadonlyMap<string, NavObjectData>;
+  rooms: Room[];
+  problems: ReactNode;
   selected: string | null;
   hidden: ReadonlySet<string>;
   onSelect(key: string): void;
@@ -25,6 +30,7 @@ export function Hierarchy({ objects, selected, hidden, onSelect, onToggle }: {
   return (
     <aside aria-label={t("editor3d.hierarchy")} className="min-w-0 space-y-2 rounded-md border border-border p-3">
       <h2 className="text-sm font-semibold">{t("editor3d.hierarchy")}</h2>
+      {problems}
       <div className="flex items-center justify-between gap-1 text-xs">
         <span className="flex items-center gap-1"><LockKeyhole size={13} />{t("editor3d.layerMesh")}</span>
         {visibility("mesh", t("editor3d.layerMesh"))}
@@ -48,6 +54,23 @@ export function Hierarchy({ objects, selected, hidden, onSelect, onToggle }: {
             {visibility(key, object.name)}
           </li>
         ))}
+      </ul>
+      <div className="flex items-center justify-between gap-1 border-t border-border pt-2">
+        <h3 className="text-xs font-semibold">{t("editor3d.rooms", { count: rooms.length })}</h3>
+        {visibility("rooms", t("editor3d.room"))}
+      </div>
+      <ul>
+        {rooms.map((room) => {
+          const key = roomKey(room.id);
+          return (
+            <li key={key}>
+              <Button variant={selected === key ? "secondary" : "ghost"} size="sm" aria-pressed={selected === key}
+                className="w-full min-w-0 justify-start" onClick={() => onSelect(key)}>
+                <span aria-hidden="true">◉</span><span className="truncate" title={room.name}>{room.name}</span>
+              </Button>
+            </li>
+          );
+        })}
       </ul>
     </aside>
   );

@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import * as pc from "playcanvas";
 import type { CameraControls } from "playcanvas/scripts/esm/camera-controls.mjs";
+import type { Room, XY } from "@/lib/api";
 import { useFormatNumber, useT } from "@/lib/i18n";
 import type { BakeOutput } from "@/lib/navbake/bake";
 import type { NavObjectInput } from "@/lib/navbake/commands";
-import { clampYaw } from "@/lib/navbake/editorLogic";
+import { clampYaw, roomKey } from "@/lib/navbake/editorLogic";
 import type { NavObjectData, Vec3 } from "@/lib/navbake/types";
 import { buildingToPlayCanvas, playCanvasToBuilding } from "@/lib/splatAxes";
 import { cellOn, decodeBits } from "@/lib/walkable";
@@ -12,8 +13,10 @@ import { cellOn, decodeBits } from "@/lib/walkable";
 export type View = "top" | "iso";
 export type TransformMode = "move" | "rotate" | "scale";
 export type CameraAction = View | "focus";
+export type CameraRequest = { type: CameraAction; point?: XY };
 export type MeshBounds = { min: Vec3; max: Vec3 };
 type Entry = { entity: pc.Entity; object: NavObjectData };
+type RoomEntry = { entity: pc.Entity; room: Room };
 type ObjectStyle = NavObjectData["role"] | "occluder";
 type CutMesh = {
   mesh: pc.Mesh;
@@ -209,19 +212,21 @@ type Props = {
   bounds: MeshBounds;
   result?: BakeOutput;
   objects: ReadonlyMap<string, NavObjectData>;
+  rooms: Room[];
   hidden: ReadonlySet<string>;
   selected: string | null;
   mode: TransformMode;
-  cameraAction: { type: CameraAction };
+  cameraAction: CameraRequest;
   canEdit: boolean;
   placing: boolean;
   onPick(key: string | null): void;
   onPlace(point: Vec3): void;
   onTransform(key: string, before: NavObjectData, patch: Partial<NavObjectInput>): void;
+  onMoveRoom(room: Room, point: XY): void;
 };
 
 export function Viewport(props: Props) {
-  const { mesh, bounds, result, objects, hidden, selected, mode, cameraAction, canEdit, placing } = props;
+  const { mesh, bounds, result, objects, rooms, hidden, selected, mode, cameraAction, canEdit, placing } = props;
   const t = useT();
   const format = useFormatNumber();
   const canvas = useRef<HTMLCanvasElement>(null);
@@ -240,7 +245,7 @@ export function Viewport(props: Props) {
     cut(height: number): void;
     draw(result: BakeOutput): void;
     sync(): void;
-    frame(action: CameraAction): void;
+    frame(action: CameraRequest): void;
   }>(null);
 
   useEffect(() => {
@@ -249,8 +254,8 @@ export function Viewport(props: Props) {
   }, [ceiling]);
 
   useEffect(() => { if (result) scene.current?.draw(result); }, [result]);
-  useEffect(() => { scene.current?.sync(); }, [objects, hidden, selected, mode, canEdit, placing]);
-  useEffect(() => { scene.current?.frame(cameraAction.type); }, [cameraAction]);
+  useEffect(() => { scene.current?.sync(); }, [objects, rooms, floorZ, hidden, selected, mode, canEdit, placing]);
+  useEffect(() => { scene.current?.frame(cameraAction); }, [cameraAction]);
 
   useEffect(() => {
     const canvasNode = canvas.current;
@@ -267,7 +272,9 @@ export function Viewport(props: Props) {
     let cuts: CutMesh[] = [];
     let gizmos: Record<TransformMode, pc.TransformGizmo> | undefined;
     let detachInput: (() => void) | undefined;
+    let pinMaterial: pc.StandardMaterial | undefined;
     const entries = new Map<string, Entry>();
+    const roomEntries = new Map<string, RoomEntry>();
     const keys = new Map<pc.MeshInstance, string>();
     const materials = new Map<ObjectStyle, ReturnType<typeof objectMaterial>>();
 
@@ -299,15 +306,17 @@ export function Viewport(props: Props) {
       const rotateSpeed = controls.rotateSpeed;
       let view: View = "iso";
       let topRatio = 1;
-      const frame = (action: CameraAction) => {
+      const frame = ({ type: action, point }: CameraRequest) => {
         const current = latest.current;
         const focused = action === "focus" && current.selected ? entries.get(current.selected) : undefined;
-        if (action === "focus" && !focused) return;
+        const room = action === "focus" && current.selected ? roomEntries.get(current.selected) : undefined;
+        if (action === "focus" && !focused && !room && !point) return;
         if (action !== "focus") view = action;
-        const target = focused?.entity.getPosition().clone() ?? center;
-        const size = focused
-          ? new pc.Vec3(focused.object.size[0], focused.object.size[2], focused.object.size[1]).mulScalar(2)
-          : span;
+        const target = point
+          ? buildingToPlayCanvas(new pc.Vec3(point[0], point[1], (current.result?.floorZ ?? bounds.min[2]) + 0.35))
+          : focused?.entity.getPosition().clone() ?? room?.entity.getPosition().clone().add(new pc.Vec3(0, 0.35, 0)) ?? center;
+        const size = point || room ? new pc.Vec3(3, 1, 3) : focused
+          ? new pc.Vec3(focused.object.size[0], focused.object.size[2], focused.object.size[1]).mulScalar(2) : span;
         const aspect = Math.max(0.1, canvasNode.clientWidth / Math.max(1, canvasNode.clientHeight));
         if (view === "top") {
           cam.projection = pc.PROJECTION_ORTHOGRAPHIC;
@@ -326,7 +335,7 @@ export function Viewport(props: Props) {
           const projected = (axis: pc.Vec3) =>
             (size.x * Math.abs(axis.x) + size.y * Math.abs(axis.y) + size.z * Math.abs(axis.z)) / 2;
           const distance = Math.max(projected(right) / aspect, projected(up)) / Math.tan(Math.PI / 8);
-          controls.reset(target, target.clone().add(direction.mulScalar(Math.max(2, distance * 1.12 + projected(direction) * 0.45))));
+          controls.reset(target, target.clone().add(direction.mulScalar(Math.max(2, distance * 1.03 + projected(direction) * 0.38))));
         }
       };
       engine.on("postupdate", () => {
@@ -337,7 +346,7 @@ export function Viewport(props: Props) {
         if (!destroyed && width > 0 && height > 0) engine.resizeCanvas(width, height);
       });
       observer.observe(holder);
-      frame(latest.current.cameraAction.type);
+      frame(latest.current.cameraAction);
 
       const picking = new pc.Picker(engine, 1, 1, true);
       picker = picking;
@@ -353,14 +362,17 @@ export function Viewport(props: Props) {
       gizmos = { move, rotate, scale };
       let attached: { key: string; mode: TransformMode } | null = null;
       let drag: { key: string; before: NavObjectData; entry: Entry } | null = null;
+      let roomDrag: { key: string; before: Room; entry: RoomEntry } | null = null;
       let ignoreClick = false;
       for (const type of ["move", "rotate", "scale"] as const) {
         gizmos[type].size = 0.8;
         gizmos[type].on(pc.TransformGizmo.EVENT_TRANSFORMSTART, () => {
           if (!attached) return;
           const entry = entries.get(attached.key);
-          if (!entry) return;
-          drag = { key: attached.key, before: entry.object, entry };
+          const pin = roomEntries.get(attached.key);
+          if (entry) drag = { key: attached.key, before: entry.object, entry };
+          else if (pin) roomDrag = { key: attached.key, before: pin.room, entry: pin };
+          else return;
           ignoreClick = true;
           controls.enabled = false;
         });
@@ -373,6 +385,19 @@ export function Viewport(props: Props) {
           }
         });
         gizmos[type].on(pc.TransformGizmo.EVENT_TRANSFORMEND, () => {
+          if (roomDrag) {
+            const { before, entry } = roomDrag;
+            roomDrag = null;
+            controls.enabled = true;
+            const p = playCanvasToBuilding(entry.entity.getPosition());
+            entry.entity.setPosition(buildingToPlayCanvas(new pc.Vec3(
+              before.x, before.y, latest.current.result?.floorZ ?? bounds.min[2],
+            )));
+            const x = before.x + Math.round((p.x - before.x) * 10) / 10;
+            const y = before.y + Math.round((p.y - before.y) * 10) / 10;
+            latest.current.onMoveRoom(before, [x, y]);
+            return;
+          }
           if (!drag) return;
           const { key, before, entry } = drag;
           drag = null;
@@ -383,11 +408,60 @@ export function Viewport(props: Props) {
         });
       }
 
+      const pins = new pc.StandardMaterial();
+      pins.useLighting = false;
+      pins.diffuse = new pc.Color(0, 0, 0);
+      pins.emissive = new pc.Color(1, 0.62, 0.2);
+      pins.update();
+      pinMaterial = pins;
+
+      function syncRooms(current: Props) {
+        const roomKeys = new Set(current.rooms.map((room) => roomKey(room.id)));
+        for (const [key, entry] of roomEntries) {
+          if (roomKeys.has(key)) continue;
+          for (const render of entry.entity.findComponents("render") as pc.RenderComponent[]) {
+            for (const instance of render.meshInstances) keys.delete(instance);
+          }
+          entry.entity.destroy();
+          roomEntries.delete(key);
+        }
+        for (const room of current.rooms) {
+          const key = roomKey(room.id);
+          let entry = roomEntries.get(key);
+          if (!entry) {
+            const entity = new pc.Entity(room.name);
+            for (const [type, height, width, y] of [["cylinder", 0.55, 0.09, 0.275], ["sphere", 0.32, 0.32, 0.61]] as const) {
+              const part = new pc.Entity(type);
+              part.addComponent("render", { type, material: pins });
+              part.setLocalScale(width, height, width);
+              part.setLocalPosition(0, y, 0);
+              entity.addChild(part);
+              for (const instance of part.render!.meshInstances) keys.set(instance, key);
+            }
+            engine.root.addChild(entity);
+            entry = { entity, room };
+            roomEntries.set(key, entry);
+          }
+          entry.entity.enabled = !current.hidden.has("rooms");
+          if (roomDrag?.key !== key) {
+            entry.room = room;
+            entry.entity.setPosition(buildingToPlayCanvas(new pc.Vec3(
+              room.x, room.y, current.result?.floorZ ?? bounds.min[2],
+            )));
+          }
+        }
+      }
+
       const sync = () => {
         const current = latest.current;
-        const activeKey = current.canEdit && !current.placing && current.selected &&
-          !current.hidden.has(current.selected) && current.objects.has(current.selected) ? current.selected : null;
-        if (attached && (attached.key !== activeKey || attached.mode !== current.mode)) {
+        syncRooms(current);
+        const isRoom = current.selected !== null && roomEntries.has(current.selected);
+        const visible = current.selected !== null && (isRoom
+          ? !current.hidden.has("rooms")
+          : current.objects.has(current.selected) && !current.hidden.has(current.selected));
+        const activeKey = current.canEdit && !current.placing && visible ? current.selected : null;
+        const activeMode = isRoom ? "move" : current.mode;
+        if (attached && (attached.key !== activeKey || attached.mode !== activeMode)) {
           gizmos?.[attached.mode].detach();
           attached = null;
         }
@@ -417,15 +491,16 @@ export function Viewport(props: Props) {
           }
         }
         const target = activeKey ? entries.get(activeKey) : undefined;
-        if (target && activeKey && (!attached || attached.key === activeKey)) {
-          const box = target.object.shape === "box";
+        const entity = target?.entity ?? (activeKey ? roomEntries.get(activeKey)?.entity : undefined);
+        if (entity && activeKey && (!attached || attached.key === activeKey)) {
+          const box = target?.object.shape === "box";
           for (const axis of ["y", "xy", "yz", "xyz"] as const) {
             move.enableShape(axis, box);
             scale.enableShape(axis, box);
           }
           if (!attached) {
-            gizmos?.[current.mode].attach(target.entity);
-            attached = { key: activeKey, mode: current.mode };
+            gizmos?.[activeMode].attach(entity);
+            attached = { key: activeKey, mode: activeMode };
           }
         }
         if (layer) layer.entity.enabled = !current.hidden.has("walkable");
@@ -501,7 +576,7 @@ export function Viewport(props: Props) {
       engine.assets.loadFromUrlAndFilename(blobUrl, "mesh.glb", "container", (err, asset) => {
         if (destroyed) return;
         if (err || !asset?.resource) {
-          setError(String(err ?? "GLB"));
+          setError(err === null || err === undefined ? "" : String(err));
           return;
         }
         try {
@@ -527,6 +602,7 @@ export function Viewport(props: Props) {
       if (gizmos) for (const gizmo of Object.values(gizmos)) gizmo.destroy();
       layer?.material.destroy();
       layer?.texture?.destroy();
+      pinMaterial?.destroy();
       for (const { material, texture } of materials.values()) {
         material.destroy();
         texture.destroy();
@@ -546,7 +622,7 @@ export function Viewport(props: Props) {
           <output>{format(ceiling, 2)} m</output>
         </label>
       </div>
-      {error && <p role="alert" className="error">{t("editor3d.error", { message: error })}</p>}
+      {error !== null && <p role="alert" className="error">{t("editor3d.error", { message: error || t("editor3d.meshError") })}</p>}
       <div ref={container} className="h-[60vh] min-h-80 overflow-hidden rounded-md border border-border bg-[#151820]">
         <canvas ref={canvas} className={`block h-full w-full touch-none ${placing ? "cursor-crosshair" : ""}`} aria-label={t("editor3d.viewport")} />
       </div>

@@ -110,6 +110,29 @@ def test_room_warnings():
     ]
 
 
+def test_room_issues_kinds_and_distance():
+    g = walkable.grid_from_rows(["...", "###", "###", "###", "..."])
+    rooms = [
+        {"id": 1, "name": "Dekat", "x": 1.5, "y": 0.5},
+        {"id": 2, "name": "Jauh", "x": 1.5, "y": 6.76},
+        {"name": "Pulau", "x": 1.5, "y": 4.5},
+    ]
+    assert walkable.room_issues(g, rooms) == [
+        {"room_id": 2, "name": "Jauh", "kind": "far", "distance_m": 2.3},
+        {"room_id": 2, "name": "Jauh", "kind": "disconnected", "distance_m": 2.3},
+        {"room_id": None, "name": "Pulau", "kind": "disconnected", "distance_m": 0.0},
+    ]
+
+
+def test_room_warnings_unchanged_text():
+    g = walkable.grid_from_rows(["...", "###", "###", "###", "..."])
+    rooms = [{"id": 2, "name": "Lab", "x": 1.5, "y": 6.76}]
+    assert walkable.room_warnings(g, rooms) == [
+        "Room Lab is 2.3 from the walkable area (more than 1.5)",
+        "Room Lab is not connected to the main walkable area",
+    ]
+
+
 def test_planning_grid_composes():
     seq = [[(0.0, 0.0), (2.0, 0.0)]]
     strokes = [{"mode": "erase", "radius": 0.3, "points": [[1.0, 0.0]]}]
