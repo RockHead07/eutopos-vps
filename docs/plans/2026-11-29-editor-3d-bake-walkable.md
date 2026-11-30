@@ -485,7 +485,14 @@ Revisi 30 Nov: Task 9 dipecah tiga tiket, tiap tiket diverifikasi di browser sun
   awal ke bounds mesh, picking titik dunia lewat `pc.Picker.getWorldPointAsync` (jatuh ke bidang `floorZ` bila tidak
   mengenai mesh), dan bake ulang otomatis setelah tiap perintah (dipindah dari 9c).
 - **9c:** panel Masalah, POI di Hierarchy dan dipindah dengan gizmo (API ruangan), dialog Terbitkan, sumber
-  `scan`/`mesh`, i18n lengkap.
+  `scan`/`mesh`, i18n lengkap. Revisi 30 Nov setelah membaca kode: (a) `walkable.room_warnings` hanya mengembalikan
+  kalimat Inggris tanpa id ruangan, jadi panel Masalah tidak bisa memfokuskan POI dan tidak bisa diterjemahkan;
+  tambah `walkable.room_issues(g, rooms) -> list[dict]` (`room_id`, `name`, `kind` `"far"`/`"disconnected"`,
+  `distance_m`) sebagai satu pemilik, `room_warnings` diturunkan darinya dengan kalimat yang sama persis, dan
+  `POST /walkable/check` menambah `room_issues`; (b) `/navgraph` membuka engine sendiri dari `DATABASE_URL`, jadi
+  ringkasan Terbitkan memakai endpoint baru `GET /api/areas/{id}/nav-published` (`{ walkable, published_at }` lewat
+  `uploads.DB`); (c) undo pindah POI lewat `moveRoomCmd` di `commands.ts` (tanpa revisi; API ruangan tidak punya
+  revisi); (d) bingkai awal Iso dirapatkan ke bounds mesh.
 
 Perilaku yang dikunci spec (bagian 8):
 - Saat dibuka: muat `nav-settings`, `mesh.glb` (bila `mesh.available` false, tampilkan pesan "Area ini belum punya mesh"
