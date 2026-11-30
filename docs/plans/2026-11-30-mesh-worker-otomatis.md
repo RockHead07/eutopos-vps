@@ -25,11 +25,24 @@ pycolmap-cuda12 4.2.1, OpenMVS v2.4.0 resmi, trimesh dan embreex hanya di image 
   pycolmap-cuda12 hanya dipasang di `deploy/Dockerfile.mesh`. Kode yang diimpor modul layanan atau tes di image tes
   hanya boleh memakai numpy dan scipy (sudah ada lewat hloc); kode yang butuh trimesh atau embree diisolasi di
   `server/mesh_raycast.py` dan diuji dengan `pytest.importorskip`.
-- Hanya image resmi dengan digest dipin: `Dockerfile.mesh` memakai base `ubuntu:24.04@sha256:<digest dari Task 0>`
-  (revisi 30 Nov, spec keputusan 5: OpenMVS v2.4.0 butuh glibc 2.38, base pytorch splat hanya 2.35). Tanpa image
-  Docker Hub pihak ketiga.
+- Hanya image resmi dengan digest dipin: `Dockerfile.mesh` memakai base
+  `ubuntu:24.04@sha256:562111b88caa79c71391c0c4d3c2114a7d5c35915c20561fd893cb1e07929e6b` (diambil di Task 0b; revisi
+  30 Nov, spec keputusan 5: OpenMVS v2.4.0 butuh glibc 2.38, base pytorch splat hanya 2.35). Tanpa image Docker Hub
+  pihak ketiga.
+- Lapisan apt persis hasil sapuan `ldd` Task 0b: `ca-certificates curl unzip libgomp1 libsm6 libice6 libx11-6 libxext6`.
+  Pustaka CUDA dari wheel (`site-packages/nvidia/cuda_runtime/lib` dan `nvidia/curand/lib` di venv) didaftarkan ke
+  `/etc/ld.so.conf.d/` lalu `ldconfig`. Tanpa paket driver NVIDIA (driver dari host lewat `--gpus all`).
 - OpenMVS dari `https://github.com/cdcseacave/openMVS/releases/download/v2.4.0/OpenMVS_Ubuntu_x64.zip` dengan SHA-256
-  dikunci di Dockerfile (nilai diambil di Task 0).
+  `7104ae1ddd6ca38fbca9e0e4a70b20af59e21e0b497eb7181c864fbf38ca8d00` dikunci di Dockerfile (build gagal bila berbeda).
+- `mem_limit` service `mesh-worker`: `11g` (Task 0b: puncak RAM cgroup 8,28 GiB di tahap dense, ditambah 25 persen,
+  dibulatkan ke atas per GiB). Perlu ditinjau ulang setelah area kedua.
+- **Pack memakai posisi sumber, bukan posisi GLB TextureMesh** (Task 0b): posisi vertex keluaran TextureMesh bergeser
+  sampai 2,02 cm dari mesh masukan, sehingga cek toleransi warisan 12b menolaknya. GLB akhir memakai posisi vertex
+  mesh masukan (`clean` plus `isi_lantai`) dan UV serta atlas dari TextureMesh. Setiap vertex atlas dipetakan ke vertex
+  sumber terdekat (`cKDTree`); setiap muka atlas, dengan kunci tiga indeks sumber terurut, wajib cocok dengan tepat satu
+  muka masukan, dan himpunan muka atlas wajib sama dengan himpunan muka masukan (tidak ada yang hilang, ganda, atau
+  tambahan). Jarak pemetaan terbesar (meter) dicatat di `summary`. Atlas boleh lebih dari satu (Task 0b: tiga atlas
+  4096); disimpan JPEG kualitas 90, `subsampling=0`.
 - Angka resep (spec bagian 6): PatchMatch `max_image_size` 640, 8 source view, 8 sampel, 2 iterasi, fusion
   `geometric`; RANSAC lantai pita 0,03 m, 8.192 percobaan, seed 11, kandidat z `[median_cam_z - 2.0, median_cam_z - 0.5]`;
   buang titik `z < z_floor - 0.10`; `ReconstructMesh --free-space-support 1 --remove-spurious 5`; M2L sisi > 0,5 m dan
@@ -86,6 +99,15 @@ dan penyelarasan versi v3). Hasil disalin ke `D:/spike-lapangan/mesh-worker-spik
 | > 120 menit atau VRAM habis | Berhenti; revisi spec sebelum Task 1 |
 
 **Gerbang:** Task 1 dimulai setelah Bagus membaca HASIL.md.
+
+**Hasil (Task 0b, 30 Nov, diverifikasi Claude):** G1 sampai G3 lulus pada base `ubuntu:24.04` (putaran pertama di base
+pytorch gagal G1). Image 2,03 GB. Jumlah durasi tahap 29 menit 14 detik (dense 20 menit 22 detik, texture 7 menit
+11 detik); 39 menit 10 detik kalender termasuk jeda perbaikan skrip, jadi keputusan: lanjut Task 1 dengan resep apa
+adanya. PatchMatch berjalan di GPU (utilisasi 96 sampai 98 persen) dengan VRAM puncak hanya 228 MiB di atas baseline
+karena `max_image_size` 640. Dibanding 12b: segitiga `clean` 444.371 (12b 444.460), lantai MVS 56,49 persen, isi
+sintetis 42,71 persen, 0 pelanggaran, raycast 9/9, cakupan kamera 661/661, GLB 18,84 MB. Lubang dinding dan fragmen
+plafon sama dengan 12b. Nilai yang dikunci dari hasil ini ada di Global Constraints (digest base, apt, `mem_limit`,
+aturan pack).
 
 ---
 
@@ -198,6 +220,11 @@ dan penyelarasan versi v3). Hasil disalin ke `D:/spike-lapangan/mesh-worker-spik
   - `fill_mesh(cells: np.ndarray, z_floor: float, cell: float = 0.10) -> tuple[np.ndarray, np.ndarray]` (dua segitiga
     per sel menghadap +z).
   - `to_gltf_yup(vertices_g: np.ndarray) -> np.ndarray` = `(x, z, -y)`.
+  - `match_atlas_faces(source_vertices: np.ndarray, source_faces: np.ndarray, atlas_vertices: np.ndarray,
+    atlas_faces: np.ndarray) -> tuple[np.ndarray, np.ndarray, float]`: indeks vertex sumber untuk tiap vertex atlas,
+    indeks muka sumber untuk tiap muka atlas, dan jarak pemetaan terbesar; `ValueError` bila ada muka atlas yang tidak
+    ada di sumber atau muka ganda (aturan pack di Global Constraints). Dipanggil per primitive; pemanggil memeriksa
+    gabungan semua primitive menutup setiap muka sumber tepat sekali.
 - Produces (`mesh_raycast`): `visible_counts(vertices, faces, eyes, targets, near=0.5, far=6.0, tol=0.05) -> np.ndarray`,
   `wall_blocker(vertices, faces, z_floor) -> Callable[[np.ndarray], np.ndarray]` (aturan penghalang spec).
 
@@ -205,6 +232,9 @@ dan penyelarasan versi v3). Hasil disalin ke `D:/spike-lapangan/mesh-worker-spik
   z=-0,25 plus derau plus plafon z=2,5 -> `abs(z_floor + 0.25) < 0.01`, tilt < 1 derajat, seed tetap -> hasil
   deterministik), `test_below_floor_mask_margin`, `test_long_membrane_mask_keeps_supported_long_edges`,
   `test_floor_fill_respects_mvs_visibility_and_blockers`, `test_fill_mesh_faces_up`, `test_to_gltf_yup`,
+  `test_match_atlas_faces_tolerates_drift` (vertex atlas digeser acak sampai 0,02 m dan dipecah per seam UV ->
+  setiap muka atlas kembali ke muka sumbernya, jarak terbesar dilaporkan), `test_match_atlas_faces_rejects_unknown_face`,
+  `test_match_atlas_faces_rejects_duplicate_face`,
   `test_visible_counts_occluded_by_wall` (importorskip).
 - [ ] **Step 2:** Jalankan; Expected FAIL.
 - [ ] **Step 3:** Implementasi.
@@ -218,7 +248,7 @@ dan penyelarasan versi v3). Hasil disalin ke `D:/spike-lapangan/mesh-worker-spik
 **Files:**
 - Create: `server/mesh_pipeline.py` (jalur kerja dan pembangun perintah), `server/mesh_dense.py` (undistort dan
   PatchMatch lewat pycolmap, hanya dijalankan di image mesh), `server/mesh_worker.py`, `deploy/Dockerfile.mesh`
-- Modify: `deploy/compose.yaml` (service `mesh-worker`, profil `["mesh"]`, `mem_limit` dari Task 0, bind `/maps` dan
+- Modify: `deploy/compose.yaml` (service `mesh-worker`, profil `["mesh"]`, `mem_limit: 11g`, bind `/maps` dan
   `/data`, `EUTOPOS_MESH_AUTO` di service `worker` dan `api`), `tests/test_deploy_compose.py` bila tesnya memeriksa
   daftar service
 - Test: `tests/test_mesh_pipeline.py`, `tests/test_mesh_worker.py`
@@ -240,9 +270,12 @@ dan penyelarasan versi v3). Hasil disalin ke `D:/spike-lapangan/mesh-worker-spik
 - [ ] **Step 1:** Tes dengan `runner` palsu yang menulis berkas keluaran palsu: `test_stages_run_in_order_and_place_mesh`,
   `test_commands_match_recipe` (argumen persis), `test_low_vram_fails_before_dense`, `test_low_disk_fails_before_start`,
   `test_version_deleted_mid_job_is_tolerated`, `test_failure_keeps_old_mesh_and_cleans_workdir`,
-  `test_summary_contains_metrics_and_tool_versions`.
+  `test_summary_contains_metrics_and_tool_versions`, `test_pack_uses_source_positions_and_atlas_uv` (GLB TextureMesh
+  palsu dengan vertex bergeser 0,02 m dan dua atlas -> GLB akhir memakai posisi sumber, UV dan jumlah atlas dari
+  masukan, jarak pemetaan tercatat di `summary`), `test_pack_fails_when_texture_drops_a_face`.
 - [ ] **Step 2:** Jalankan; Expected FAIL.
-- [ ] **Step 3:** Implementasi; Dockerfile dari prototipe Task 0 (SHA-256 OpenMVS dikunci).
+- [ ] **Step 3:** Implementasi; Dockerfile dari prototipe Task 0b (digest base, lapisan apt, `ldconfig` pustaka CUDA
+  wheel, SHA-256 OpenMVS sesuai Global Constraints). Tahap `pack` memakai `mesh_geometry.match_atlas_faces`.
 - [ ] **Step 4:** Suite penuh lulus; `docker build -f deploy/Dockerfile.mesh .` di PC lab lulus (oleh agy).
 - [ ] **Step 5 (commit atas izin):** `feat: pekerja mesh otomatis (resep 12b)`
 
