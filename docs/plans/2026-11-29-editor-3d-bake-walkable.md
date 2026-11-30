@@ -472,6 +472,16 @@ test("encodeBits matches server encode", () => {
   `CommandStack`, `splatAxes`, engine PlayCanvas yang sama dengan `SplatViewer.tsx`.
 - Produces: komponen `Editor3D({ areaId }: { areaId: string })`.
 
+Revisi 30 Nov: Task 9 dipecah tiga tiket, tiap tiket diverifikasi di browser sungguhan.
+- **9a (fondasi, risiko teknis dulu):** `camera_z_median` di `GET /nav-settings`; server pengembangan lokal
+  `spike/editor_dev_server.py` (FastAPI dengan `fake localizer` dari pusat kamera, SQLite sementara, mesh dari berkas,
+  menyajikan `web/out`; hanya untuk pengembangan dan uji pakai, tidak pernah di production); `Editor3D` minimal
+  (memuat pengaturan dan mesh, worker bake otomatis, lapisan walkable, kamera Top/Iso, potong plafon, status bar);
+  tab "3D" di halaman area. Potong plafon tanpa shader: indeks segitiga tiap mesh instance disaring di CPU berdasarkan
+  ketinggian centroid.
+- **9b:** Hierarchy, Inspector, gizmo, menu preset, undo/redo lewat `NavStore`.
+- **9c:** panel Masalah, bake ulang otomatis setelah perubahan, dialog Terbitkan, sumber `scan`/`mesh`, i18n lengkap.
+
 Perilaku yang dikunci spec (bagian 8):
 - Saat dibuka: muat `nav-settings`, `mesh.glb` (bila `mesh.available` false, tampilkan pesan "Area ini belum punya mesh"
   dan tidak ada tombol bake), objek, ruangan; bake otomatis; kirim hasil ke `/walkable/check`.
