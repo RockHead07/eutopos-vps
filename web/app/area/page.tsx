@@ -3,6 +3,7 @@
 import { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { AreaMap, type MapMode } from "@/components/AreaMap";
+import { Editor3D } from "@/components/editor3d/Editor3D";
 import { Panel } from "@/components/Panel";
 import { Button } from "@/components/ui/button";
 import {
@@ -45,6 +46,7 @@ function AreaPage() {
   ];
 
   const [plan, setPlan] = useState<PlanMeta | null>(null);
+  const [view, setView] = useState<"2d" | "3d">("2d");
   const [graph, setGraph] = useState<AreaGraph | null>(null);
   const [walkable, setWalkable] = useState<WalkableData | null>(null);
   const [brush, setBrush] = useState<{ mode: StrokeMode; radius: number }>({ mode: "paint", radius: 0.4 });
@@ -222,6 +224,15 @@ function AreaPage() {
           )}
         </p>
       </PageHead>
+      <div className="flex gap-2">
+        <Button variant={view === "2d" ? "default" : "outline"} aria-pressed={view === "2d"} onClick={() => setView("2d")}>
+          {t("editor3d.tab2d")}
+        </Button>
+        <Button variant={view === "3d" ? "default" : "outline"} aria-pressed={view === "3d"} onClick={() => setView("3d")}>
+          {t("editor3d.tab3d")}
+        </Button>
+      </div>
+      {view === "3d" ? <Editor3D key={id} areaId={id} /> : <>
       {error && <p className="error">{error}</p>}
       {message && <p className="text-sm">{message}</p>}
       {published && (
@@ -450,6 +461,7 @@ function AreaPage() {
           </Panel>
         </div>
       </div>
+      </>}
     </>
   );
 }

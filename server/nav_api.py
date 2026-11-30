@@ -8,6 +8,7 @@ optimistik pada `AreaNav.nav_revision` dan hanya diizinkan untuk admin.
 import math
 from datetime import UTC, datetime
 from pathlib import Path
+from statistics import median
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
@@ -185,11 +186,14 @@ def _bump_revision(s: Session, area_id: str, expected_revision: int) -> int:
     return expected_revision + 1
 
 
-def _settings_dict(nav: AreaNav, grid: walkable.Grid, mesh_file: Path | None) -> dict[str, Any]:
+def _settings_dict(
+    nav: AreaNav, grid: walkable.Grid, mesh_file: Path | None, camera_z_median: float | None
+) -> dict[str, Any]:
     return {
         "source": nav.walkable_source,
         "revision": nav.nav_revision,
         "floor_z_override": nav.floor_z_override,
+        "camera_z_median": camera_z_median,
         "params": {
             "agent_radius_m": nav.agent_radius_m,
             "agent_height_m": nav.agent_height_m,
@@ -208,6 +212,11 @@ def _settings_dict(nav: AreaNav, grid: walkable.Grid, mesh_file: Path | None) ->
             "sha256": area_api.mesh_sha(mesh_file) if mesh_file is not None else None,
         },
     }
+
+
+def _camera_z_median(area_id: str, loc) -> float | None:
+    cams = area_api._scene(area_id, loc)["cams"]
+    return round(float(median(cams[:, 2])), 4) if len(cams) else None
 
 
 def _get_object(s: Session, area_id: str, oid: int) -> NavObject:
@@ -299,7 +308,7 @@ def get_nav_settings(area_id: str, request: Request, user: uploads.User, s: uplo
     grid = area_api.expected_grid(area_id, loc)
     mesh_file = area_api.active_mesh(request, s, area_id)
     nav = s.get(AreaNav, area_id) or AreaNav(area_id=area_id)
-    return _settings_dict(nav, grid, mesh_file)
+    return _settings_dict(nav, grid, mesh_file, _camera_z_median(area_id, loc))
 
 
 @router.patch("/api/areas/{area_id}/nav-settings")
@@ -354,7 +363,7 @@ def patch_nav_settings(
     s.add(nav)
     s.commit()
     s.refresh(nav)
-    return _settings_dict(nav, grid, mesh_file)
+    return _settings_dict(nav, grid, mesh_file, _camera_z_median(area_id, loc))
 
 
 @router.get("/api/areas/{area_id}/mesh.glb")

@@ -98,6 +98,20 @@ def client(tmp_path, monkeypatch):
     engine.dispose()
 
 
+def test_settings_report_camera_z_median(client):
+    url = "/api/areas/floor10/nav-settings"
+    settings = client.get(url)
+    assert settings.status_code == 200
+    assert settings.json()["camera_z_median"] == 1.3
+
+    updated = client.patch(url, json={"revision": settings.json()["revision"]})
+    assert updated.status_code == 200
+    assert updated.json()["camera_z_median"] == 1.3
+
+    client.app.state.localizer = fake_localizer([])
+    assert client.get(url).json()["camera_z_median"] is None
+
+
 def test_nav_objects_crud_bumps_revision(client):
     r0 = client.get("/api/areas/floor10/nav-objects")
     assert r0.status_code == 200

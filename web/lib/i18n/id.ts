@@ -327,6 +327,18 @@ export const id: Record<TranslationKey, string> = {
 
   // Area Route Page
   "area.pageTitle": "Ruangan dan rute · {id}",
+  "editor3d.tab2d": "2D",
+  "editor3d.tab3d": "3D",
+  "editor3d.meshMissing": "Area ini belum punya mesh",
+  "editor3d.updating": "Memperbarui",
+  "editor3d.baked": "{cells} sel walkable · {area} m² · Lantai {floor} m · Bake {ms} ms",
+  "editor3d.error": "Galat editor 3D: {message}",
+  "editor3d.workerError": "Worker bake gagal",
+  "editor3d.meshError": "Gagal memuat mesh",
+  "editor3d.top": "Top",
+  "editor3d.iso": "Iso",
+  "editor3d.ceiling": "Potong plafon",
+  "editor3d.viewport": "Pratinjau mesh dan area walkable",
   "area.pageDesc": "Rute direncanakan di area jalan, yang dimulai dari jalur pemindaian. Skala belum terkalibrasi: jarak mengikuti penyesuaian saat ini.",
   "area.lastPublished": "Terakhir diterbitkan {date}.",
   "area.noAreaSelected": "Tidak ada area yang dipilih.",
