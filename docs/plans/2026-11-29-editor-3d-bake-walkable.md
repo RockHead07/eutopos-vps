@@ -479,8 +479,13 @@ Revisi 30 Nov: Task 9 dipecah tiga tiket, tiap tiket diverifikasi di browser sun
   (memuat pengaturan dan mesh, worker bake otomatis, lapisan walkable, kamera Top/Iso, potong plafon, status bar);
   tab "3D" di halaman area. Potong plafon tanpa shader: indeks segitiga tiap mesh instance disaring di CPU berdasarkan
   ketinggian centroid.
-- **9b:** Hierarchy, Inspector, gizmo, menu preset, undo/redo lewat `NavStore`.
-- **9c:** panel Masalah, bake ulang otomatis setelah perubahan, dialog Terbitkan, sumber `scan`/`mesh`, i18n lengkap.
+- **9b:** Hierarchy, Inspector, gizmo, menu preset, undo/redo lewat `NavStore`, ditambah (revisi 30 Nov setelah
+  membaca kode 9a): aplikasi PlayCanvas dibuat sekali per mesh (hasil bake memperbarui tekstur walkable di tempat,
+  bukan membuat ulang aplikasi), kontrol kamera orbit/geser/zoom (`CameraControls` seperti `SplatViewer`) dengan bingkai
+  awal ke bounds mesh, picking titik dunia lewat `pc.Picker.getWorldPointAsync` (jatuh ke bidang `floorZ` bila tidak
+  mengenai mesh), dan bake ulang otomatis setelah tiap perintah (dipindah dari 9c).
+- **9c:** panel Masalah, POI di Hierarchy dan dipindah dengan gizmo (API ruangan), dialog Terbitkan, sumber
+  `scan`/`mesh`, i18n lengkap.
 
 Perilaku yang dikunci spec (bagian 8):
 - Saat dibuka: muat `nav-settings`, `mesh.glb` (bila `mesh.available` false, tampilkan pesan "Area ini belum punya mesh"
