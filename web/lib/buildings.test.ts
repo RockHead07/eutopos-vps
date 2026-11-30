@@ -1,6 +1,5 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-// @ts-expect-error Node's type stripping requires the .ts extension.
 import { buildingOfArea, type Building } from "./buildings.ts";
 
 const sampleBuildings: Building[] = [

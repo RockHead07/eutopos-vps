@@ -8,6 +8,17 @@ export function decodeBits(b64: string): Uint8Array {
   return out;
 }
 
+/** Kebalikan decodeBits: satu nilai 0/1 per sel menjadi base64 bit LSB dulu per byte. */
+export function encodeBits(cells: Uint8Array): string {
+  const bytes = new Uint8Array(Math.ceil(cells.length / 8));
+  for (let i = 0; i < cells.length; i++) {
+    if (cells[i]) bytes[i >> 3] |= 1 << (i & 7);
+  }
+  let bin = "";
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin);
+}
+
 export const cellOn = (bits: Uint8Array, i: number) => (bits[i >> 3] >> (i & 7)) & 1;
 
 export function countCells(bits: Uint8Array, n: number): number {
