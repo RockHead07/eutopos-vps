@@ -6,11 +6,12 @@ import { ApiError, areaApi, navApi, type NavCheck, type NavSettings, type Room, 
 import { useFormatDate, useT } from "@/lib/i18n";
 import type { BakeInput, BakeOutput } from "@/lib/navbake/bake";
 import {
-  addObjectCmd, CommandStack, deleteObjectCmd, editObjectCmd, moveRoomCmd,
-  type NavObjectInput, type NavStore,
+  addObjectCmd, addRoomCmd, CommandStack, deleteObjectCmd, deleteRoomCmd, editObjectCmd, moveRoomCmd, renameRoomCmd,
+  type NavObjectInput, type NavStore, type RoomRef, type RoomSink,
 } from "@/lib/navbake/commands";
 import {
-  nextPresetNumber, objectKey, presetObject, problemList, roomKey, validObject, type PresetKind, type Problem,
+  nextPresetNumber, objectKey, presetObject, problemList, roomKey, roomNameTaken, validObject, validRoomName,
+  type PresetKind, type Problem,
 } from "@/lib/navbake/editorLogic";
 import { glbTriangles } from "@/lib/navbake/glb";
 import type { NavObjectData, Vec3 } from "@/lib/navbake/types";
@@ -25,6 +26,12 @@ import { Viewport, type CameraAction, type CameraRequest, type MeshBounds, type 
 
 type MeshData = ReturnType<typeof glbTriangles> & { mesh: ArrayBuffer; bounds: MeshBounds; sha: string | null };
 type BakeRequest = { seq: number; input: BakeInput };
+
+/** Arti klik di viewport: menaruh objek, menaruh POI, titik mulai rute, atau foto scan. */
+export type ClickTool = { kind: "object"; preset: PresetKind } | { kind: "room" } | { kind: "route" } |
+  { kind: "photo" } | null;
+
+const cm = (v: number) => Math.round(v * 100) / 100;
 
 function boundsOf(positions: Float32Array): MeshBounds {
   const min: Vec3 = [Infinity, Infinity, Infinity];
@@ -61,12 +68,17 @@ export function Editor3D({ areaId, canEdit }: { areaId: string; canEdit: boolean
   const [busy, setBusy] = useState(false);
   const [selected, setSelected] = useState<string | null>(null);
   const [hidden, setHidden] = useState(new Set<string>());
-  const [preset, setPreset] = useState<PresetKind | null>(null);
+  const [tool, setTool] = useState<ClickTool>(null);
+  const [pendingRoom, setPendingRoom] = useState<XY | null>(null);
   const [mode, setMode] = useState<TransformMode>("move");
   const [view, setView] = useState<View>("iso");
   const [cameraAction, setCameraAction] = useState<CameraRequest>({ type: "iso" });
   const store = useRef<NavStore>({ revision: 0, objects: new Map() });
   const stack = useRef(new CommandStack());
+  // Ref POI dibagi semua perintahnya agar id baru hasil undo hapus ikut dipakai perintah lama.
+  const roomRefs = useRef(new Map<number, RoomRef>());
+  // Daftar POI terkini untuk run(): state `rooms` di closure render belum memuat hasil perintah.
+  const roomsRef = useRef<Room[]>([]);
   const meshCache = useRef<MeshData>(null);
   const abort = useRef<AbortController>(null);
   const sending = useRef(false);
@@ -103,7 +115,8 @@ export function Editor3D({ areaId, canEdit }: { areaId: string; canEdit: boolean
     const { signal } = controller;
     setLoading(true);
     setError(undefined);
-    setPreset(null);
+    setTool(null);
+    setPendingRoom(null);
     try {
       const [nextSettings, { objects, revision }, graph] = await Promise.all([
         navApi.settings(areaId), navApi.objects(areaId), areaApi.graph(areaId),
@@ -126,9 +139,10 @@ export function Editor3D({ areaId, canEdit }: { areaId: string; canEdit: boolean
       meshCache.current = nextMesh ?? null;
       store.current = { revision, objects: new Map(objects.map((o) => [objectKey(o.id), o])) };
       stack.current = new CommandStack();
+      roomRefs.current = new Map();
       setSelected(null);
       setHidden(new Set());
-      setRooms(graph.rooms);
+      setRoomList(graph.rooms);
       setPublishedAt(graph.published_at);
       setData(nextMesh);
       setSettings(nextSettings);
@@ -222,7 +236,30 @@ export function Editor3D({ areaId, canEdit }: { areaId: string; canEdit: boolean
   const readyToPublish = !!(settings?.mesh.sha256 && result && !updating && !bakeError &&
     checked && checked.result === result && checked.rooms === rooms);
 
-  async function run(action: () => Promise<boolean | void>, nextSelection?: string) {
+  function setRoomList(next: Room[]) {
+    roomsRef.current = next;
+    setRooms(next);
+  }
+
+  const roomSink: RoomSink = {
+    upsert(room, ref) {
+      roomRefs.current.set(room.id, ref);
+      const list = roomsRef.current;
+      setRoomList(list.some((r) => r.id === room.id)
+        ? list.map((r) => r.id === room.id ? room : r) : [...list, room]);
+    },
+    remove(roomId) {
+      setRoomList(roomsRef.current.filter((r) => r.id !== roomId));
+    },
+  };
+
+  function roomRef(id: number): RoomRef {
+    let ref = roomRefs.current.get(id);
+    if (!ref) roomRefs.current.set(id, ref = { id });
+    return ref;
+  }
+
+  async function run(action: () => Promise<boolean | void>, nextSelection?: string | (() => string)) {
     if (!canEdit || locked || sending.current) return;
     sending.current = true;
     setBusy(true);
@@ -232,13 +269,14 @@ export function Editor3D({ areaId, canEdit }: { areaId: string; canEdit: boolean
       if (await action() === false) return;
       if (store.current.revision !== previousRevision) publishDraft();
       setSelected((key) => {
-        const next = nextSelection ?? key;
-        return next && (store.current.objects.has(next) || rooms.some((room) => roomKey(room.id) === next)) ? next : null;
+        const next = (typeof nextSelection === "function" ? nextSelection() : nextSelection) ?? key;
+        return next && (store.current.objects.has(next) ||
+          roomsRef.current.some((room) => roomKey(room.id) === next)) ? next : null;
       });
     } catch (err) {
       if (err instanceof ApiError && err.status === 409) {
         setStale(true);
-        setPreset(null);
+        setTool(null);
       } else setError(err instanceof Error ? err.message : String(err));
     } finally {
       sending.current = false;
@@ -277,6 +315,36 @@ export function Editor3D({ areaId, canEdit }: { areaId: string; canEdit: boolean
 
   function remove() {
     if (selected && active) void run(() => stack.current.do(deleteObjectCmd(navApi, areaId, store.current, selected)));
+    else if (activeRoom) {
+      const room = activeRoom;
+      void run(() => stack.current.do(deleteRoomCmd(areaApi, areaId, roomRef(room.id), room, roomSink)));
+    }
+  }
+
+  function roomNameError(name: string, exceptId?: number): string | null {
+    if (!validRoomName(name)) return t("editor3d.roomNameInvalid");
+    // Nama ganda dicek di sini: 409 dari server akan dibaca run() sebagai konflik revisi.
+    if (roomNameTaken(roomsRef.current, name, exceptId)) return t("editor3d.roomNameTaken", { name: name.trim() });
+    return null;
+  }
+
+  function createRoom(name: string): string | null {
+    const error = roomNameError(name);
+    if (error || !pendingRoom) return error;
+    const ref: RoomRef = { id: -1 };
+    const [x, y] = pendingRoom;
+    setPendingRoom(null);
+    void run(() => stack.current.do(addRoomCmd(areaApi, areaId, ref, { name: name.trim(), x, y }, roomSink)),
+      () => roomKey(ref.id));
+    return null;
+  }
+
+  function renameRoom(room: Room, name: string): string | null {
+    if (name.trim() === room.name) return null;
+    const error = roomNameError(name, room.id);
+    if (error) return error;
+    void run(() => stack.current.do(renameRoomCmd(areaApi, areaId, roomRef(room.id), room.name, name.trim(), roomSink)));
+    return null;
   }
 
   function duplicate() {
@@ -288,10 +356,7 @@ export function Editor3D({ areaId, canEdit }: { areaId: string; canEdit: boolean
   function moveRoom(room: Room, point: XY) {
     if (point[0] === room.x && point[1] === room.y) return;
     void run(() => stack.current.do(moveRoomCmd(
-      areaApi, areaId, { id: room.id }, [room.x, room.y], point, {
-        upsert: (next) => setRooms((previous) => previous.map((item) => item.id === next.id ? next : item)),
-        remove: () => {},
-      },
+      areaApi, areaId, roomRef(room.id), [room.x, room.y], point, roomSink,
     )));
   }
 
@@ -315,10 +380,23 @@ export function Editor3D({ areaId, canEdit }: { areaId: string; canEdit: boolean
   }
 
   function place(point: Vec3) {
-    if (!preset || !result || locked || !canEdit) return;
-    const n = nextPresetNumber([...store.current.objects.values()], preset);
-    add(presetObject(preset, point, result.floorZ, n));
-    setPreset(null);
+    if (!tool) return;
+    if (tool.kind === "object") {
+      if (!result || locked || !canEdit) return;
+      const n = nextPresetNumber([...store.current.objects.values()], tool.preset);
+      add(presetObject(tool.preset, point, result.floorZ, n));
+      setTool(null);
+    } else if (tool.kind === "room") {
+      if (locked || !canEdit) return;
+      setSelected(null);
+      setPendingRoom([cm(point[0]), cm(point[1])]);
+      setTool(null);
+    }
+  }
+
+  function chooseTool(next: ClickTool) {
+    setPendingRoom(null);
+    setTool(next);
   }
 
   function camera(action: CameraAction, point?: XY) {
@@ -353,6 +431,10 @@ export function Editor3D({ areaId, canEdit }: { areaId: string; canEdit: boolean
         camera("focus");
         return;
       }
+      if (key === "escape") {
+        chooseTool(null);
+        return;
+      }
       if (!canEdit || locked || event.altKey) return;
       if (event.ctrlKey || event.metaKey) {
         if (key === "z" && stack.current.canUndo) void run(() => stack.current.undo());
@@ -365,7 +447,6 @@ export function Editor3D({ areaId, canEdit }: { areaId: string; canEdit: boolean
         if (key === "e" && !activeRoom) setMode("rotate");
         if (key === "r" && !activeRoom) setMode("scale");
         if (key === "delete") remove();
-        if (key === "escape") setPreset(null);
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -383,10 +464,12 @@ export function Editor3D({ areaId, canEdit }: { areaId: string; canEdit: boolean
       </div>}
       <Toolbar canEdit={canEdit} disabled={locked} canPlace={!!result} hasSelection={!!(active || activeRoom)}
         roomSelected={!!activeRoom} canPublish={readyToPublish} onPublish={() => setPublishOpen(true)}
-        undo={stack.current.canUndo} redo={stack.current.canRedo} mode={mode} view={view} preset={preset}
-        onMode={setMode} onPreset={setPreset} onCamera={camera} onUndo={() => void run(() => stack.current.undo())}
+        undo={stack.current.canUndo} redo={stack.current.canRedo} mode={mode} view={view} tool={tool}
+        onMode={setMode} onTool={chooseTool} onCamera={camera} onUndo={() => void run(() => stack.current.undo())}
         onRedo={() => void run(() => stack.current.redo())} onDuplicate={duplicate} onDelete={remove} />
-      {preset && <p role="status" className="text-sm">{t("editor3d.place", { name: t(`editor3d.preset.${preset}`) })}</p>}
+      {tool?.kind === "object" && <p role="status" className="text-sm">
+        {t("editor3d.place", { name: t(`editor3d.preset.${tool.preset}`) })}</p>}
+      {tool?.kind === "room" && <p role="status" className="text-sm">{t("editor3d.placeRoom")}</p>}
       {stale && <div role="alert" className="flex items-center gap-2 text-sm">
         {t("editor3d.stale")}
         <Button size="sm" variant="outline" disabled={loading} onClick={() => void reload()}>{t("editor3d.reload")}</Button>
@@ -404,10 +487,12 @@ export function Editor3D({ areaId, canEdit }: { areaId: string; canEdit: boolean
           })} />
         <Viewport mesh={data.mesh} bounds={data.bounds} result={result} objects={draft.objects} rooms={rooms}
           hidden={hidden} selected={selected} mode={mode} cameraAction={cameraAction} canEdit={canEdit && !locked}
-          placing={preset !== null} onPick={select} onPlace={place} onMoveRoom={moveRoom}
+          placing={tool !== null} onPick={select} onPlace={place} onMoveRoom={moveRoom}
           onTransform={(key, before, patch) => edit(key, patch, before)} />
-        <Inspector key={`${selected}:${draft.revision}:${activeRoom?.x}:${activeRoom?.y}`}
-          object={active} room={activeRoom} canEdit={canEdit && !locked}
+        <Inspector key={`${selected}:${draft.revision}:${activeRoom?.x}:${activeRoom?.y}:${activeRoom?.name}:${pendingRoom}`}
+          object={active} room={activeRoom} pendingRoom={pendingRoom} canEdit={canEdit && !locked}
+          onCreateRoom={createRoom} onCancelRoom={() => setPendingRoom(null)}
+          onRenameRoom={(name) => activeRoom ? renameRoom(activeRoom, name) : null}
           onMoveRoom={(point) => { if (activeRoom) moveRoom(activeRoom, point); }}
           onEdit={(patch) => { if (selected) edit(selected, patch); }} onDelete={remove} />
       </div>

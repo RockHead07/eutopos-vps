@@ -7,16 +7,56 @@ import { Input } from "@/components/ui/input";
 import { useState } from "react";
 import type { Room, XY } from "@/lib/api";
 
-export function Inspector({ object, room, canEdit, onEdit, onMoveRoom, onDelete }: {
+function NewRoom({ point, canEdit, onSave, onCancel }: {
+  point: XY;
+  canEdit: boolean;
+  onSave(name: string): string | null;
+  onCancel(): void;
+}) {
+  const t = useT();
+  const [name, setName] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  return (
+    <aside aria-label={t("editor3d.inspector")} className="min-w-0 space-y-3 rounded-md border border-border p-3">
+      <h2 className="text-sm font-semibold">{t("editor3d.newRoom")}</h2>
+      <p className="text-xs text-muted-foreground">X {point[0]}, Y {point[1]}</p>
+      <form className="space-y-2" onSubmit={(event) => {
+        event.preventDefault();
+        setError(onSave(name));
+      }}>
+        <label className="grid gap-1 text-xs">
+          {t("editor3d.name")}
+          <Input autoFocus className="h-8 px-2 text-xs" value={name} aria-invalid={!!error}
+            onChange={(event) => setName(event.currentTarget.value)}
+            onKeyDown={(event) => { if (event.key === "Escape") onCancel(); }} />
+        </label>
+        {error && <p role="alert" className="error text-xs">{error}</p>}
+        <div className="flex gap-2">
+          <Button size="sm" type="submit" disabled={!canEdit}>{t("area.save")}</Button>
+          <Button size="sm" type="button" variant="outline" onClick={onCancel}>{t("editor3d.cancel")}</Button>
+        </div>
+      </form>
+    </aside>
+  );
+}
+
+export function Inspector({
+  object, room, pendingRoom, canEdit, onEdit, onMoveRoom, onDelete, onCreateRoom, onCancelRoom, onRenameRoom,
+}: {
   object?: NavObjectData;
   room?: Room;
+  pendingRoom: XY | null;
   canEdit: boolean;
   onEdit(patch: Partial<NavObjectInput>): void;
   onMoveRoom(point: XY): void;
   onDelete(): void;
+  onCreateRoom(name: string): string | null;
+  onCancelRoom(): void;
+  onRenameRoom(name: string): string | null;
 }) {
   const t = useT();
   const [invalid, setInvalid] = useState(false);
+  const [nameError, setNameError] = useState<string | null>(null);
   const commit = (patch: Partial<NavObjectInput>) => {
     if (!canEdit || !object) return false;
     if (!validObject({ ...object, ...patch })) {
@@ -53,11 +93,17 @@ export function Inspector({ object, room, canEdit, onEdit, onMoveRoom, onDelete 
       </label>
     );
   }
+  if (pendingRoom) return <NewRoom point={pendingRoom} canEdit={canEdit} onSave={onCreateRoom} onCancel={onCancelRoom} />;
   if (room) return (
     <aside aria-label={t("editor3d.inspector")} className="min-w-0 space-y-3 rounded-md border border-border p-3">
       <h2 className="text-sm font-semibold">{t("editor3d.inspector")}</h2>
       <p className="text-xs text-muted-foreground">{t("editor3d.room")}</p>
-      {field(t("editor3d.name"), room.name, () => false, true)}
+      {field(t("editor3d.name"), room.name, (raw) => {
+        const error = onRenameRoom(raw);
+        setNameError(error);
+        return !error;
+      })}
+      {nameError && <p role="alert" className="error text-xs">{nameError}</p>}
       <div className="grid grid-cols-2 gap-2">
         {(["x", "y"] as const).map((axis) => field(
           t("editor3d.axis", { label: t("editor3d.position"), axis: axis.toUpperCase() }), room[axis], (raw) => {
@@ -73,6 +119,7 @@ export function Inspector({ object, room, canEdit, onEdit, onMoveRoom, onDelete 
         ))}
       </div>
       {invalid && <p role="alert" className="error text-xs">{t("editor3d.invalidPosition")}</p>}
+      {canEdit && <Button size="sm" variant="destructive" onClick={onDelete}>{t("editor3d.delete")}</Button>}
     </aside>
   );
   if (!object) return (

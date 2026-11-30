@@ -1,11 +1,11 @@
 import { Button } from "@/components/ui/button";
 import { useT } from "@/lib/i18n";
-import type { PresetKind } from "@/lib/navbake/editorLogic";
 import { AddObjectMenu } from "./AddObjectMenu";
+import type { ClickTool } from "./Editor3D";
 import type { CameraAction, TransformMode, View } from "./Viewport";
 
 export function Toolbar({ canEdit, disabled, canPlace, hasSelection, undo, redo, mode, view,
-  roomSelected, canPublish, preset, onMode, onPreset, onCamera, onUndo, onRedo, onDuplicate, onDelete, onPublish }: {
+  roomSelected, canPublish, tool, onMode, onTool, onCamera, onUndo, onRedo, onDuplicate, onDelete, onPublish }: {
   canEdit: boolean;
   disabled: boolean;
   canPlace: boolean;
@@ -16,9 +16,9 @@ export function Toolbar({ canEdit, disabled, canPlace, hasSelection, undo, redo,
   redo: boolean;
   mode: TransformMode;
   view: View;
-  preset: PresetKind | null;
+  tool: ClickTool;
   onMode(mode: TransformMode): void;
-  onPreset(preset: PresetKind): void;
+  onTool(tool: ClickTool): void;
   onCamera(action: CameraAction): void;
   onUndo(): void;
   onRedo(): void;
@@ -37,11 +37,16 @@ export function Toolbar({ canEdit, disabled, canPlace, hasSelection, undo, redo,
               {t(`editor3d.${item}`)}
             </Button>
           ))}
-          <AddObjectMenu disabled={disabled || !canPlace} preset={preset} onChoose={onPreset} />
+          <AddObjectMenu disabled={disabled || !canPlace} preset={tool?.kind === "object" ? tool.preset : null}
+            onChoose={(preset) => onTool({ kind: "object", preset })} />
+          <Button size="sm" variant={tool?.kind === "room" ? "secondary" : "outline"} aria-pressed={tool?.kind === "room"}
+            disabled={disabled} onClick={() => onTool(tool?.kind === "room" ? null : { kind: "room" })}>
+            {t("editor3d.addRoom")}
+          </Button>
           <Button size="sm" variant="outline" aria-keyshortcuts="Control+Z" disabled={disabled || !undo} onClick={onUndo}>{t("editor3d.undo")}</Button>
           <Button size="sm" variant="outline" aria-keyshortcuts="Control+Y" disabled={disabled || !redo} onClick={onRedo}>{t("editor3d.redo")}</Button>
           <Button size="sm" variant="outline" aria-keyshortcuts="Control+D" disabled={disabled || !hasSelection || roomSelected} onClick={onDuplicate}>{t("editor3d.duplicate")}</Button>
-          <Button size="sm" variant="outline" aria-keyshortcuts="Delete" disabled={disabled || !hasSelection || roomSelected} onClick={onDelete}>{t("editor3d.delete")}</Button>
+          <Button size="sm" variant="outline" aria-keyshortcuts="Delete" disabled={disabled || !hasSelection} onClick={onDelete}>{t("editor3d.delete")}</Button>
         </>
       )}
       <div className="ml-auto flex gap-1.5">

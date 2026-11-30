@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   allowedRoles, clampYaw, nextPresetNumber, objectKey, presetObject, problemList, publishSummary, roomNameTaken,
-  validObject, validRoomName, type PresetKind,
+  validObject, validRoomName, withinFootprint, type PresetKind,
 } from "./editorLogic.ts";
 import type { NavObjectData, Vec3 } from "./types.ts";
 import type { NavGrid } from "../api.ts";
@@ -113,4 +113,12 @@ test("validRoomName trims and counts code points up to 80", () => {
   assert.equal(validRoomName("a".repeat(81)), false);
   assert.equal(validRoomName("\u{1F3E5}".repeat(80)), true);
   assert.equal(validRoomName("\u{1F3E5}".repeat(81)), false);
+});
+
+test("withinFootprint accepts points over the mesh footprint only", () => {
+  const bounds = { min: [-30, -5, -1] as Vec3, max: [-5, 10, 3] as Vec3 };
+  assert.equal(withinFootprint([-20, 0], bounds), true);
+  assert.equal(withinFootprint([-30, 10], bounds), true);
+  assert.equal(withinFootprint([-41.85, 35.31], bounds), false);
+  assert.equal(withinFootprint([-20, -5.01], bounds), false);
 });

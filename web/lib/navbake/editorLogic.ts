@@ -58,6 +58,11 @@ export function roomNameTaken(rooms: Room[], name: string, exceptId?: number): b
   return rooms.some((room) => room.id !== exceptId && room.name === trimmed);
 }
 
+/** Titik (kerangka G) berada di atas jejak mesh; klik di luar jejak tidak boleh menaruh apa pun. */
+export function withinFootprint([x, y]: readonly number[], bounds: { min: Vec3; max: Vec3 }): boolean {
+  return x >= bounds.min[0] && x <= bounds.max[0] && y >= bounds.min[1] && y <= bounds.max[1];
+}
+
 export function clampYaw(deg: number): number {
   return Math.max(-180, Math.min(180, deg));
 }
