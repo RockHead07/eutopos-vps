@@ -316,6 +316,48 @@ aturan pack).
 
 ---
 
+### Task 7b: Pengiriman mesh ke editor 3D
+
+Temuan 30 Nov (diukur Claude di Chrome Bagus, area v3 lewat tunnel): `mesh.glb` 18,8 MB turun ~40 kB/s, editor
+baru terbuka setelah ~7,5 menit dengan label "Updating" tanpa progres; setiap buka ulang mengunduh dari nol (tanpa
+`Cache-Control`). Isi GLB Task 0b: geometri 12,2 MB (deflate -> 8,3 MB), tiga atlas JPEG 6,6 MB, enam primitive.
+Jadi pengecil tekstur bukan pengungkit utama; yang utama adalah throughput tunnel, cache, dan kompresi geometri.
+
+**Files:**
+- Modify: `server/nav_api.py` (`get_mesh_glb`), `web/components/editor3d/Editor3D.tsx`, `web/lib/api.ts`
+  (`navApi.meshUrl(areaId, sha)`), i18n id/en
+- Create: `web/lib/editor3d/download.ts` (baca stream dengan progres)
+- Test: `tests/test_nav_api.py`, `web/lib/editor3d/download.test.ts`
+
+**Interfaces:**
+- `GET /api/areas/{id}/mesh.glb?sha=<sha256>`: bila `sha` sama dengan `mesh_sha` berkas aktif, header
+  `Cache-Control: private, max-age=31536000, immutable`; bila tanpa `sha` atau berbeda, `Cache-Control: no-cache`.
+  `private` wajib (respons di balik Cloudflare Access, jangan di-cache edge). `ETag` = sha.
+- Kompresi gzip bila klien mengirim `Accept-Encoding: gzip` (geometri turun ~32 persen): `GZipMiddleware` Starlette
+  (belum terpasang di `server/app.py`, bawaan Starlette, tanpa dependensi baru). Header `X-Mesh-Size` = ukuran berkas
+  tak terkompresi, karena `Content-Length` hilang saat gzip.
+- `readWithProgress(response: Response, onProgress: (loaded: number, total: number | null) => void,
+  signal: AbortSignal) -> Promise<ArrayBuffer>`; `loaded` = byte terdekode, total dari `X-Mesh-Size`.
+- StatusBar editor saat `!data`: "Mengunduh mesh 3,2 / 18,8 MB" (atau tanpa total bila tidak diketahui), bukan
+  "Updating".
+
+- [ ] **Step 0 (agy, PC lab, baca saja):** ukur unduhan `mesh.glb` v3 dari `localhost:8000` di host dan lewat tunnel
+  dari laptop (`curl -w '%{speed_download}'`, dengan dan tanpa gzip). Bila localhost cepat dan tunnel lambat, buka
+  tiket terpisah untuk throughput tunnel; itu pengungkit terbesar dan di luar kode ini.
+- [ ] **Step 1:** Tes `test_mesh_glb_immutable_when_sha_matches`, `test_mesh_glb_no_cache_when_sha_missing_or_stale`,
+  `test_mesh_glb_gzip_when_accepted`; `download.test.ts`: progres naik monoton sampai total, `null` total saat
+  `X-Mesh-Size` tidak ada, abort menolak dengan `AbortError`.
+- [ ] **Step 2:** Jalankan; Expected FAIL.
+- [ ] **Step 3:** Implementasi.
+- [ ] **Step 4:** Suite server dan `node --test lib/`, `npm run build`; cek browser: buka editor dua kali, pembukaan
+  kedua memakai cache (DevTools "disk cache"), progres tampil saat pertama.
+- [ ] **Step 5 (commit atas izin):** `feat: cache, gzip, dan progres unduhan mesh editor 3D`
+
+Bukan tujuan task ini: kompresi meshopt/Draco (butuh dependensi dekoder web baru); dipertimbangkan hanya bila setelah
+Step 0 dan task ini unduhan pertama masih terlalu lama.
+
+---
+
 ### Task 8: Integrasi di PC lab (Bagus dan agy)
 
 - [ ] Merge PR setelah Task 1 sampai 7 terverifikasi (atas perintah Bagus).
