@@ -530,6 +530,7 @@ export type NavSettings = {
   source: "scan" | "mesh";
   revision: number;
   floor_z_override: number | null;
+  camera_z_median: number | null;
   params: NavParams;
   grid: GridGeom;
   mesh: { available: boolean; sha256: string | null };

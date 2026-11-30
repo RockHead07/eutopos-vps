@@ -323,6 +323,18 @@ export const en = {
 
   // Area Route Page
   "area.pageTitle": "Rooms and routes · {id}",
+  "editor3d.tab2d": "2D",
+  "editor3d.tab3d": "3D",
+  "editor3d.meshMissing": "This area has no mesh yet",
+  "editor3d.updating": "Updating",
+  "editor3d.baked": "{cells} walkable cells · {area} m² · Floor {floor} m · Bake {ms} ms",
+  "editor3d.error": "3D editor error: {message}",
+  "editor3d.workerError": "Bake worker failed",
+  "editor3d.meshError": "Could not load the mesh",
+  "editor3d.top": "Top",
+  "editor3d.iso": "Iso",
+  "editor3d.ceiling": "Ceiling cut",
+  "editor3d.viewport": "Mesh and walkable area preview",
   "area.pageDesc": "Routes are planned on the walkable area, which starts from the scan path. Scale not calibrated: distances follow the current alignment.",
   "area.lastPublished": "Last published {date}.",
   "area.noAreaSelected": "No area selected.",
