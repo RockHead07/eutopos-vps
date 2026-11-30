@@ -63,6 +63,11 @@ export function withinFootprint([x, y]: readonly number[], bounds: { min: Vec3; 
   return x >= bounds.min[0] && x <= bounds.max[0] && y >= bounds.min[1] && y <= bounds.max[1];
 }
 
+/** Tujuan uji rute yang masih ada; POI yang dihapus atau dibuat ulang dengan id baru tidak lagi dipilih. */
+export function routeTargetId(rooms: Room[], id: number | null): number | null {
+  return id !== null && rooms.some((room) => room.id === id) ? id : null;
+}
+
 export function clampYaw(deg: number): number {
   return Math.max(-180, Math.min(180, deg));
 }

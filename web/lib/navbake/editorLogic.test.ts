@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   allowedRoles, clampYaw, nextPresetNumber, objectKey, presetObject, problemList, publishSummary, roomNameTaken,
-  validObject, validRoomName, withinFootprint, type PresetKind,
+  routeTargetId, validObject, validRoomName, withinFootprint, type PresetKind,
 } from "./editorLogic.ts";
 import type { NavObjectData, Vec3 } from "./types.ts";
 import type { NavGrid } from "../api.ts";
@@ -121,4 +121,11 @@ test("withinFootprint accepts points over the mesh footprint only", () => {
   assert.equal(withinFootprint([-30, 10], bounds), true);
   assert.equal(withinFootprint([-41.85, 35.31], bounds), false);
   assert.equal(withinFootprint([-20, -5.01], bounds), false);
+});
+
+test("routeTargetId drops a destination that no longer exists", () => {
+  const rooms = [{ id: 3, name: "Lobi", x: 0, y: 0 }];
+  assert.equal(routeTargetId(rooms, 3), 3);
+  assert.equal(routeTargetId(rooms, 9), null);
+  assert.equal(routeTargetId(rooms, null), null);
 });

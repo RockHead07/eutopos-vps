@@ -12,10 +12,12 @@ import {
   type NavObjectInput, type NavStore, type RoomRef, type RoomSink,
 } from "@/lib/navbake/commands";
 import {
-  nextPresetNumber, objectKey, presetObject, problemList, roomKey, roomNameTaken, validObject, validRoomName,
+  nextPresetNumber, objectKey, presetObject, problemList, roomKey, roomNameTaken, routeTargetId, validObject,
+  validRoomName,
   type PresetKind, type Problem,
 } from "@/lib/navbake/editorLogic";
 import { glbTriangles } from "@/lib/navbake/glb";
+import { latestGate } from "@/lib/latestGate";
 import { arrived, pointAlong, WALK_MPS } from "@/lib/routeWalk";
 import type { NavObjectData, Vec3 } from "@/lib/navbake/types";
 import type { WorkerResponse } from "@/lib/navbake/worker";
@@ -84,8 +86,9 @@ export function Editor3D({ areaId, canEdit }: { areaId: string; canEdit: boolean
   const walk = useRef(0);
   const [photo, setPhoto] = useState<{ url: string; heading: string | null } | null>(null);
   const [photoError, setPhotoError] = useState<string | null>(null);
-  // Nomor permintaan foto terakhir: balasan lama yang datang belakangan diabaikan.
-  const photoSeq = useRef(0);
+  // Balasan foto atau rute dari permintaan yang sudah digantikan datang belakangan dan diabaikan.
+  const photoGate = useRef(latestGate());
+  const routeGate = useRef(latestGate());
   const photoObjectUrl = useRef<string | null>(null);
   const [mode, setMode] = useState<TransformMode>("move");
   const [view, setView] = useState<View>("iso");
@@ -132,8 +135,8 @@ export function Editor3D({ areaId, canEdit }: { areaId: string; canEdit: boolean
     const { signal } = controller;
     setLoading(true);
     setError(undefined);
-    setTool(null);
-    setPendingRoom(null);
+    chooseTool(null);
+    resetRoute();
     try {
       const [nextSettings, { objects, revision }, graph] = await Promise.all([
         navApi.settings(areaId), navApi.objects(areaId), areaApi.graph(areaId),
@@ -295,7 +298,7 @@ export function Editor3D({ areaId, canEdit }: { areaId: string; canEdit: boolean
     } catch (err) {
       if (err instanceof ApiError && err.status === 409) {
         setStale(true);
-        setTool(null);
+        chooseTool(null);
       } else setError(err instanceof Error ? err.message : String(err));
     } finally {
       sending.current = false;
@@ -413,6 +416,7 @@ export function Editor3D({ areaId, canEdit }: { areaId: string; canEdit: boolean
     } else if (tool.kind === "photo") {
       void showPhoto([point[0], point[1]]);
     } else if (tool.kind === "route") {
+      routeGate.current.cancel();
       stopWalk();
       setRouteStart([cm(point[0]), cm(point[1])]);
       setRouteResult(null);
@@ -422,7 +426,7 @@ export function Editor3D({ areaId, canEdit }: { areaId: string; canEdit: boolean
   }
 
   function clearPhoto() {
-    photoSeq.current++;
+    photoGate.current.cancel();
     if (photoObjectUrl.current) URL.revokeObjectURL(photoObjectUrl.current);
     photoObjectUrl.current = null;
     setPhoto(null);
@@ -430,11 +434,11 @@ export function Editor3D({ areaId, canEdit }: { areaId: string; canEdit: boolean
   }
 
   async function showPhoto(point: XY) {
-    const seq = ++photoSeq.current;
+    const current = photoGate.current.begin();
     setPhotoError(null);
     try {
       const response = await fetch(photoUrl(areaId, point));
-      if (seq !== photoSeq.current) return;
+      if (!current()) return;
       if (!response.ok) {
         clearPhoto();
         setPhotoError(response.status === 404 ? t("area.noScanPhotoYet")
@@ -442,13 +446,13 @@ export function Editor3D({ areaId, canEdit }: { areaId: string; canEdit: boolean
         return;
       }
       const blob = await response.blob();
-      if (seq !== photoSeq.current) return;
+      if (!current()) return;
       if (photoObjectUrl.current) URL.revokeObjectURL(photoObjectUrl.current);
       const url = URL.createObjectURL(blob);
       photoObjectUrl.current = url;
       setPhoto({ url, heading: response.headers.get("x-heading-deg") });
     } catch (err) {
-      if (seq === photoSeq.current) setPhotoError(err instanceof Error ? err.message : String(err));
+      if (current()) setPhotoError(err instanceof Error ? err.message : String(err));
     }
   }
 
@@ -464,15 +468,28 @@ export function Editor3D({ areaId, canEdit }: { areaId: string; canEdit: boolean
     setMarker(null);
   }
 
+  function resetRoute() {
+    routeGate.current.cancel();
+    setRouteStart(null);
+    setRouteRoomId(null);
+    setRouteResult(null);
+    setRouteError(null);
+    setRouteMessage(null);
+  }
+
   async function testRoute() {
-    if (!routeStart || routeRoomId === null) return;
+    const target = routeTargetId(rooms, routeRoomId);
+    if (!routeStart || target === null) return;
+    const current = routeGate.current.begin();
     stopWalk();
     setRouteError(null);
     setRouteMessage(null);
     // Di luar run(): 409 `bake is stale` dari /route adalah pesan untuk pengguna, bukan konflik revisi.
     try {
-      setRouteResult(await areaApi.route(areaId, routeStart, routeRoomId));
+      const result = await areaApi.route(areaId, routeStart, target);
+      if (current()) setRouteResult(result);
     } catch (err) {
+      if (!current()) return;
       setRouteResult(null);
       setRouteError(err instanceof Error ? err.message : String(err));
     }
@@ -589,7 +606,7 @@ export function Editor3D({ areaId, canEdit }: { areaId: string; canEdit: boolean
           marker={tool?.kind === "route" ? marker ?? routeStart : null} onPlace={place} onMoveRoom={moveRoom}
           onTransform={(key, before, patch) => edit(key, patch, before)} />
         {tool?.kind === "photo" ? <PhotoPanel photo={photo} error={photoError} />
-          : tool?.kind === "route" ? <RoutePanel rooms={rooms} start={routeStart} roomId={routeRoomId}
+          : tool?.kind === "route" ? <RoutePanel rooms={rooms} start={routeStart} roomId={routeTargetId(rooms, routeRoomId)}
           result={routeResult} error={routeError} message={routeMessage} onRoom={setRouteRoomId}
           onTest={() => void testRoute()} onSimulate={simulate} /> : <Inspector key={`${selected}:${draft.revision}:${activeRoom?.x}:${activeRoom?.y}:${activeRoom?.name}:${pendingRoom}`}
           object={active} room={activeRoom} pendingRoom={pendingRoom} canEdit={canEdit && !locked}
