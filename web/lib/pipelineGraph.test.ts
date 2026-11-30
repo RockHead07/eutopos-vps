@@ -6,7 +6,6 @@ import {
   derivePipelineGraph,
   detectMappingInputs,
   matchJobVersion,
-  // @ts-expect-error Node's type stripping requires the .ts extension.
 } from "./pipelineGraph.ts";
 import {
   buildPipelineWires,
@@ -14,7 +13,6 @@ import {
   type GraphLayoutMode,
   type Point2D,
   type TileRect,
-  // @ts-expect-error Node's type stripping requires the .ts extension.
 } from "./pipelineWires.ts";
 import type { Job, Version } from "./api";
 import type { GraphNodeId } from "./pipelineGraph";
