@@ -17,12 +17,23 @@ from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel, Field, StringConstraints
 from sqlmodel import select
 
-from server import auth, floorplan, navgraph, routegraph, uploads, walkable
-from server.db import PublishedGraph, Room, RouteEdit, WalkableStroke, active_version, iso_utc
+from server import auth, floorplan, navgraph, navmesh, routegraph, uploads, walkable
+from server.db import (
+    AreaNav,
+    MapVersion,
+    NavBake,
+    PublishedGraph,
+    Room,
+    RouteEdit,
+    WalkableStroke,
+    active_version,
+    iso_utc,
+)
 from server.floorplan import to_building
 
 router = APIRouter()
 _cache: dict = {}
+_sha_cache: dict[tuple[str, int, int], str] = {}
 
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
 XY = Annotated[list[float], Field(min_length=2, max_length=2)]
@@ -63,6 +74,7 @@ class RouteIn(BaseModel):
 
 def clear_cache() -> None:
     _cache.clear()
+    _sha_cache.clear()
 
 
 def _area(request: Request, area_id: str):
@@ -222,21 +234,26 @@ def _strokes(s, area_id: str) -> list[WalkableStroke]:
     return list(s.exec(q.order_by(WalkableStroke.id)).all())
 
 
+def plan_bounds(area_id: str, loc) -> tuple[float, float, float, float]:
+    """Batas 2D denah (minx, miny, maxx, maxy) di kerangka G dari meta denah area."""
+    m = _scene(area_id, loc)["meta"]
+    res = m["res_m"]
+    return (
+        m["origin_x"],
+        m["origin_y"],
+        m["origin_x"] + m["width"] * res,
+        m["origin_y"] + m["height"] * res,
+    )
+
+
 def _grid(s, area_id: str, loc) -> walkable.Grid:
     """Grid rencana (seed jalur scan + goresan kuas, dierosi); di-cache per area, align, goresan."""
-    m = _scene(area_id, loc)["meta"]
     rows = [{"mode": r.mode, "radius": r.radius, "points": r.points} for r in _strokes(s, area_id)]
     # Isi goresan ikut kunci: id bisa dipakai ulang setelah hapus (sqlite), id saja tidak cukup.
     digest = hashlib.sha1(json.dumps(rows).encode()).hexdigest()
     key = ("grid", area_id, json.dumps(loc.align, sort_keys=True), len(loc.model.images), digest)
     if key not in _cache:
-        res = m["res_m"]
-        bounds = (
-            m["origin_x"],
-            m["origin_y"],
-            m["origin_x"] + m["width"] * res,
-            m["origin_y"] + m["height"] * res,
-        )
+        bounds = plan_bounds(area_id, loc)
         try:
             _cache[key] = walkable.planning_grid(bounds, _sequences(area_id, loc), rows)
         except ValueError as e:
@@ -244,9 +261,83 @@ def _grid(s, area_id: str, loc) -> walkable.Grid:
     return _cache[key]
 
 
+def active_mesh(request: Request, s, area_id: str) -> Path | None:
+    """Jalur berkas mesh.glb untuk versi peta yang sedang dilayani, atau None bila tidak ada."""
+    ver_num = getattr(request.app.state, "map_version", None)
+    if ver_num is None:
+        return None
+    ver = s.exec(
+        select(MapVersion).where(MapVersion.area_id == area_id, MapVersion.version == ver_num)
+    ).first()
+    if ver is None:
+        return None
+    path = navmesh.mesh_path(ver.path)
+    return path if path.is_file() else None
+
+
+def mesh_sha(path: Path) -> str:
+    """SHA-256 berkas mesh, di-cache per (jalur, st_mtime_ns, st_size)."""
+    st = path.stat()
+    key = (str(path), st.st_mtime_ns, st.st_size)
+    if key not in _sha_cache:
+        _sha_cache[key] = navmesh.file_sha256(path)
+    return _sha_cache[key]
+
+
+def expected_grid(area_id: str, loc) -> walkable.Grid:
+    """Grid kosong yang diharapkan untuk bounds denah area; 409 bila terlalu besar."""
+    try:
+        return navmesh.expected_grid(plan_bounds(area_id, loc))
+    except ValueError as e:
+        raise HTTPException(409, "area too large for a walkable grid") from e
+
+
+def bake_state(s, request: Request, area_id: str, loc) -> tuple[str, walkable.Grid | None]:
+    """Status kesegaran draf bake (`missing`, `stale`, `fresh`) dan grid hasil decode bila ada."""
+    bake = s.get(NavBake, area_id)
+    if bake is None:
+        return "missing", None
+    decoded = walkable.decode(bake.grid)
+    nav = s.get(AreaNav, area_id)
+    current_rev = nav.nav_revision if nav is not None else 0
+    if bake.nav_revision < current_rev:
+        return "stale", decoded
+    mesh = active_mesh(request, s, area_id)
+    if mesh is None or bake.mesh_sha256 != mesh_sha(mesh):
+        return "stale", decoded
+    expected = expected_grid(area_id, loc)
+    try:
+        navmesh.validate_bake(bake.grid, expected)
+    except ValueError:
+        return "stale", decoded
+    return "fresh", decoded
+
+
+def active_grid(s, request: Request, area_id: str, loc) -> walkable.Grid:
+    """Grid aktif untuk rute uji dan terbit: `_grid` untuk scan, atau draf segar untuk mesh."""
+    nav = s.get(AreaNav, area_id)
+    if nav is None or nav.walkable_source != "mesh":
+        return _grid(s, area_id, loc)
+    state, grid = bake_state(s, request, area_id, loc)
+    if state != "fresh" or grid is None:
+        raise HTTPException(409, "bake is stale: bake again")
+    return grid
+
+
 @router.get("/api/areas/{area_id}/walkable")
 def get_walkable(area_id: str, request: Request, user: uploads.User, s: uploads.DB) -> dict:
-    grid = _grid(s, area_id, _aligned(request, area_id))
+    loc = _aligned(request, area_id)
+    nav = s.get(AreaNav, area_id)
+    source = nav.walkable_source if nav is not None else "scan"
+    revision = nav.nav_revision if nav is not None else 0
+    if source == "mesh":
+        state, grid = bake_state(s, request, area_id, loc)
+        if grid is None:
+            grid = expected_grid(area_id, loc)
+        b_state: str | None = state
+    else:
+        grid = _grid(s, area_id, loc)
+        b_state = None
     return {
         **walkable.encode(grid),
         "walkable_cells": int(grid.cells.sum()),
@@ -255,6 +346,9 @@ def get_walkable(area_id: str, request: Request, user: uploads.User, s: uploads.
             for r in _strokes(s, area_id)
         ],
         "warnings": walkable.room_warnings(grid, _rooms(s, area_id)),
+        "source": source,
+        "revision": revision,
+        "bake_state": b_state,
     }
 
 
@@ -300,7 +394,9 @@ def reset_strokes(area_id: str, user: uploads.User, s: uploads.DB) -> Response:
 def test_route(area_id: str, body: RouteIn, request: Request, user: uploads.User, s: uploads.DB):
     loc = _aligned(request, area_id)
     room = _room(s, area_id, body.room_id)
-    route = walkable.plan_route(_grid(s, area_id, loc), tuple(body.start), (room.x, room.y))
+    route = walkable.plan_route(
+        active_grid(s, request, area_id, loc), tuple(body.start), (room.x, room.y)
+    )
     return {"status": "unreachable"} if route is None else {"status": "ok", **route}
 
 
@@ -318,7 +414,7 @@ def publish_graph(area_id: str, request: Request, user: uploads.User, s: uploads
     rooms = _rooms(s, area_id)
     if not rooms:
         raise HTTPException(409, "add a room first")
-    grid = _grid(s, area_id, loc)
+    grid = active_grid(s, request, area_id, loc)
     if not grid.cells.any():
         raise HTTPException(409, "no walkable area to publish")
     targets = [{"id": f"R{r['id']}", "name": r["name"], "x": r["x"], "y": r["y"]} for r in rooms]

@@ -51,6 +51,7 @@ from server import (
     candidate_map,
     localize_log,
     maps_api,
+    nav_api,
     navgraph,
     uploads,
 )
@@ -133,6 +134,7 @@ app.include_router(uploads.router)
 app.include_router(maps_api.router)
 app.include_router(navgraph.router)
 app.include_router(area_api.router)
+app.include_router(nav_api.router)
 app.include_router(calibration_api.router)
 app.include_router(localize_log.router)
 
