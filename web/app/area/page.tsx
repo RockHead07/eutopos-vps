@@ -232,7 +232,7 @@ function AreaPage() {
           {t("editor3d.tab3d")}
         </Button>
       </div>
-      {view === "3d" ? <Editor3D key={id} areaId={id} /> : <>
+      {view === "3d" ? <Editor3D key={id} areaId={id} canEdit={admin} /> : <>
       {error && <p className="error">{error}</p>}
       {message && <p className="text-sm">{message}</p>}
       {published && (

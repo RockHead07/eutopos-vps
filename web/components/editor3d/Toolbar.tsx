@@ -1,0 +1,51 @@
+import { Button } from "@/components/ui/button";
+import { useT } from "@/lib/i18n";
+import type { PresetKind } from "@/lib/navbake/editorLogic";
+import { AddObjectMenu } from "./AddObjectMenu";
+import type { CameraAction, TransformMode, View } from "./Viewport";
+
+export function Toolbar({ canEdit, disabled, canPlace, hasSelection, undo, redo, mode, view,
+  preset, onMode, onPreset, onCamera, onUndo, onRedo, onDuplicate, onDelete }: {
+  canEdit: boolean;
+  disabled: boolean;
+  canPlace: boolean;
+  hasSelection: boolean;
+  undo: boolean;
+  redo: boolean;
+  mode: TransformMode;
+  view: View;
+  preset: PresetKind | null;
+  onMode(mode: TransformMode): void;
+  onPreset(preset: PresetKind): void;
+  onCamera(action: CameraAction): void;
+  onUndo(): void;
+  onRedo(): void;
+  onDuplicate(): void;
+  onDelete(): void;
+}) {
+  const t = useT();
+  return (
+    <div role="toolbar" aria-label={t("editor3d.toolbar")} className="flex flex-wrap items-center gap-1.5">
+      {canEdit && (
+        <>
+          {(["move", "rotate", "scale"] as const).map((item, index) => (
+            <Button key={item} size="sm" aria-pressed={mode === item} aria-keyshortcuts={["W", "E", "R"][index]}
+              variant={mode === item ? "default" : "outline"} disabled={disabled} onClick={() => onMode(item)}>
+              {t(`editor3d.${item}`)}
+            </Button>
+          ))}
+          <AddObjectMenu disabled={disabled || !canPlace} preset={preset} onChoose={onPreset} />
+          <Button size="sm" variant="outline" aria-keyshortcuts="Control+Z" disabled={disabled || !undo} onClick={onUndo}>{t("editor3d.undo")}</Button>
+          <Button size="sm" variant="outline" aria-keyshortcuts="Control+Y" disabled={disabled || !redo} onClick={onRedo}>{t("editor3d.redo")}</Button>
+          <Button size="sm" variant="outline" aria-keyshortcuts="Control+D" disabled={disabled || !hasSelection} onClick={onDuplicate}>{t("editor3d.duplicate")}</Button>
+          <Button size="sm" variant="outline" aria-keyshortcuts="Delete" disabled={disabled || !hasSelection} onClick={onDelete}>{t("editor3d.delete")}</Button>
+        </>
+      )}
+      <div className="ml-auto flex gap-1.5">
+        <Button size="sm" variant={view === "top" ? "default" : "outline"} aria-pressed={view === "top"} onClick={() => onCamera("top")}>{t("editor3d.top")}</Button>
+        <Button size="sm" variant={view === "iso" ? "default" : "outline"} aria-pressed={view === "iso"} onClick={() => onCamera("iso")}>{t("editor3d.iso")}</Button>
+        <Button size="sm" variant="outline" aria-keyshortcuts="F" disabled={!hasSelection} onClick={() => onCamera("focus")}>{t("editor3d.focus")}</Button>
+      </div>
+    </div>
+  );
+}

@@ -1,12 +1,20 @@
 import { useEffect, useRef, useState } from "react";
 import * as pc from "playcanvas";
-import { Button } from "@/components/ui/button";
+import type { CameraControls } from "playcanvas/scripts/esm/camera-controls.mjs";
 import { useFormatNumber, useT } from "@/lib/i18n";
 import type { BakeOutput } from "@/lib/navbake/bake";
-import { buildingToPlayCanvas } from "@/lib/splatAxes";
+import type { NavObjectInput } from "@/lib/navbake/commands";
+import { clampYaw } from "@/lib/navbake/editorLogic";
+import type { NavObjectData, Vec3 } from "@/lib/navbake/types";
+import { buildingToPlayCanvas, playCanvasToBuilding } from "@/lib/splatAxes";
 import { cellOn, decodeBits } from "@/lib/walkable";
 
-type View = "top" | "iso";
+export type View = "top" | "iso";
+export type TransformMode = "move" | "rotate" | "scale";
+export type CameraAction = View | "focus";
+export type MeshBounds = { min: Vec3; max: Vec3 };
+type Entry = { entity: pc.Entity; object: NavObjectData };
+type ObjectStyle = NavObjectData["role"] | "occluder";
 type CutMesh = {
   mesh: pc.Mesh;
   instances: pc.MeshInstance[];
@@ -63,34 +71,8 @@ function cutCeiling(cuts: CutMesh[], ceiling: number) {
 }
 
 function walkableLayer(app: pc.Application, result: BakeOutput) {
-  const { grid, floorZ } = result;
-  const { width, height } = grid;
-  const texture = new pc.Texture(app.graphicsDevice, {
-    width,
-    height,
-    format: pc.PIXELFORMAT_RGBA8,
-    mipmaps: false,
-    minFilter: pc.FILTER_NEAREST,
-    magFilter: pc.FILTER_NEAREST,
-    addressU: pc.ADDRESS_CLAMP_TO_EDGE,
-    addressV: pc.ADDRESS_CLAMP_TO_EDGE,
-  });
-  const pixels = texture.lock() as Uint8Array;
-  const bits = decodeBits(grid.bits);
-  for (let i = 0; i < width * height; i++) {
-    if (cellOn(bits, i)) pixels.set([38, 143, 255, 135], i * 4);
-  }
-  texture.unlock();
-
-  const [x, y] = grid.origin;
-  const x1 = x + width * grid.cell_m;
-  const y1 = y + height * grid.cell_m;
-  const positions = [[x, y], [x1, y], [x1, y1], [x, y1]].flatMap(([px, py]) => {
-    const v = buildingToPlayCanvas(new pc.Vec3(px, py, floorZ + 0.02));
-    return [v.x, v.y, v.z];
-  });
   const mesh = new pc.Mesh(app.graphicsDevice);
-  mesh.setPositions(positions);
+  mesh.setPositions(Array<number>(12).fill(0));
   mesh.setUvs(0, [0, 0, 1, 0, 1, 1, 0, 1]);
   mesh.setIndices([0, 1, 2, 0, 2, 3]);
   mesh.update();
@@ -99,48 +81,176 @@ function walkableLayer(app: pc.Application, result: BakeOutput) {
   material.useLighting = false;
   material.diffuse = new pc.Color(0, 0, 0);
   material.emissive = new pc.Color(1, 1, 1);
-  material.emissiveMap = texture;
-  material.opacityMap = texture;
   material.opacityMapChannel = "a";
   material.blendType = pc.BLEND_NORMAL;
   material.depthWrite = false;
-  material.update();
 
   const entity = new pc.Entity("Walkable preview");
-  entity.addComponent("render", { meshInstances: [new pc.MeshInstance(mesh, material, entity)] });
+  const instance = new pc.MeshInstance(mesh, material, entity);
+  instance.pick = false;
+  entity.addComponent("render", { meshInstances: [instance] });
   app.root.addChild(entity);
+  const layer = { entity, mesh, material, texture: null as pc.Texture | null, geometry: "" };
+  updateWalkable(app, layer, result);
+  return layer;
+}
+
+function updateWalkable(
+  app: pc.Application, layer: ReturnType<typeof walkableLayer>, result: BakeOutput,
+) {
+  const { grid, floorZ } = result;
+  const { width, height } = grid;
+  if (layer.texture?.width !== width || layer.texture?.height !== height) {
+    layer.texture?.destroy();
+    layer.texture = new pc.Texture(app.graphicsDevice, {
+      width,
+      height,
+      format: pc.PIXELFORMAT_RGBA8,
+      mipmaps: false,
+      minFilter: pc.FILTER_NEAREST,
+      magFilter: pc.FILTER_NEAREST,
+      addressU: pc.ADDRESS_CLAMP_TO_EDGE,
+      addressV: pc.ADDRESS_CLAMP_TO_EDGE,
+    });
+    layer.material.emissiveMap = layer.texture;
+    layer.material.opacityMap = layer.texture;
+    layer.material.update();
+  }
+  const texture = layer.texture;
+  const pixels = texture.lock() as Uint8Array;
+  const bits = decodeBits(grid.bits);
+  pixels.fill(0);
+  for (let i = 0; i < width * height; i++) {
+    if (cellOn(bits, i)) pixels.set([38, 143, 255, 135], i * 4);
+  }
+  texture.unlock();
+
+  const [x, y] = grid.origin;
+  const geometry = [x, y, width, height, grid.cell_m, floorZ].join(",");
+  if (geometry === layer.geometry) return;
+  layer.geometry = geometry;
+  const x1 = x + width * grid.cell_m;
+  const y1 = y + height * grid.cell_m;
+  const positions = [[x, y], [x1, y], [x1, y1], [x, y1]].flatMap(([px, py]) => {
+    const v = buildingToPlayCanvas(new pc.Vec3(px, py, floorZ + 0.02));
+    return [v.x, v.y, v.z];
+  });
+  layer.mesh.setPositions(positions);
+  layer.mesh.update();
+}
+
+const objectColors: Record<ObjectStyle, string> = {
+  walkable: "#7ad8ff", obstacle: "#f75f69", no_walk: "#f94c67",
+  ignore: "#be8cff", occluder: "#ffac52", none: "#b0bbc8",
+};
+
+function objectMaterial(app: pc.Application, style: ObjectStyle) {
+  const surface = document.createElement("canvas");
+  surface.width = surface.height = 64;
+  const ctx = surface.getContext("2d")!;
+  ctx.fillStyle = objectColors[style];
+  ctx.globalAlpha = style === "ignore" || style === "no_walk" ? 0.13 : 0.36;
+  ctx.fillRect(0, 0, 64, 64);
+  ctx.strokeStyle = objectColors[style];
+  ctx.globalAlpha = 0.9;
+  ctx.lineWidth = 3;
+  if (style === "no_walk") ctx.setLineDash([8, 5]);
+  ctx.strokeRect(2, 2, 60, 60);
+  if (style === "obstacle") {
+    for (let i = -64; i < 64; i += 12) {
+      ctx.beginPath();
+      ctx.moveTo(i, 64);
+      ctx.lineTo(i + 64, 0);
+      ctx.stroke();
+    }
+  }
+  const texture = new pc.Texture(app.graphicsDevice, { mipmaps: false });
+  texture.setSource(surface);
+  const material = new pc.StandardMaterial();
+  material.useLighting = false;
+  material.diffuse = new pc.Color(0, 0, 0);
+  material.emissive = new pc.Color(1, 1, 1);
+  material.emissiveMap = texture;
+  material.opacityMap = texture;
+  material.opacityMapChannel = "a";
+  material.depthWrite = false;
+  material.blendType = pc.BLEND_NORMAL;
+  material.update();
   return { texture, material };
 }
 
-export function Viewport({ mesh, maxZ, result }: {
+function applyTransform(entity: pc.Entity, object: NavObjectData) {
+  entity.setPosition(buildingToPlayCanvas(new pc.Vec3(...object.center)));
+  entity.setEulerAngles(0, object.yaw_deg, 0);
+  const [x, y, z] = object.size;
+  entity.setLocalScale(x, object.shape === "plane" ? 1 : z, y);
+}
+
+function transformPatch(entity: pc.Entity, before: NavObjectData, mode: TransformMode, floorZ: number): Partial<NavObjectInput> {
+  if (mode === "move") {
+    const p = playCanvasToBuilding(entity.getPosition());
+    const round = (n: number) => Math.round(n * 10000) / 10000;
+    return { center: [round(p.x), round(p.y), before.shape === "plane" ? floorZ : round(p.z)] };
+  }
+  if (mode === "rotate") {
+    const q = entity.getRotation();
+    const yaw = Math.atan2(2 * (q.w * q.y + q.x * q.z), 1 - 2 * (q.y * q.y + q.z * q.z));
+    return { yaw_deg: clampYaw(Math.round(yaw * 180 / Math.PI * 10000) / 10000) };
+  }
+  const { x, y, z } = entity.getLocalScale();
+  const snap = (value: number, base: number, max: number) =>
+    Math.abs(value - base) < 0.0001 ? base : Math.max(0.1, Math.min(max, Math.round(value * 10) / 10));
+  return { size: [snap(x, before.size[0], 100), snap(z, before.size[1], 100),
+    before.shape === "plane" ? 0 : snap(y, before.size[2], 20)] };
+}
+
+type Props = {
   mesh: ArrayBuffer;
-  maxZ: number;
-  result: BakeOutput;
-}) {
+  bounds: MeshBounds;
+  result?: BakeOutput;
+  objects: ReadonlyMap<string, NavObjectData>;
+  hidden: ReadonlySet<string>;
+  selected: string | null;
+  mode: TransformMode;
+  cameraAction: { type: CameraAction };
+  canEdit: boolean;
+  placing: boolean;
+  onPick(key: string | null): void;
+  onPlace(point: Vec3): void;
+  onTransform(key: string, before: NavObjectData, patch: Partial<NavObjectInput>): void;
+};
+
+export function Viewport(props: Props) {
+  const { mesh, bounds, result, objects, hidden, selected, mode, cameraAction, canEdit, placing } = props;
   const t = useT();
   const format = useFormatNumber();
   const canvas = useRef<HTMLCanvasElement>(null);
   const container = useRef<HTMLDivElement>(null);
-  const [view, setView] = useState<View>("iso");
-  const min = result.floorZ + 0.5;
-  const max = Math.max(min, maxZ);
-  const [ceiling, setCeiling] = useState(() => Math.min(max, result.floorZ + 2.3));
+  const [ceilingOffset, setCeilingOffset] = useState(2.3);
+  const floorZ = result?.floorZ ?? bounds.min[2];
+  const min = floorZ + 0.5;
+  const max = Math.max(min, bounds.max[2]);
+  const ceiling = Math.min(max, floorZ + ceilingOffset);
   const [error, setError] = useState<string | null>(null);
-  const cameraView = useRef<(view: View) => void>(null);
-  const updateCut = useRef<(height: number) => void>(null);
-  const viewRef = useRef(view);
-  const ceilingRef = useRef(ceiling);
+  const latest = useRef(props);
+  latest.current = props;
+  const cutHeight = useRef(ceiling);
+  cutHeight.current = ceiling;
+  const scene = useRef<{
+    cut(height: number): void;
+    draw(result: BakeOutput): void;
+    sync(): void;
+    frame(action: CameraAction): void;
+  }>(null);
 
   useEffect(() => {
-    viewRef.current = view;
-    cameraView.current?.(view);
-  }, [view]);
-
-  useEffect(() => {
-    ceilingRef.current = ceiling;
-    const timer = window.setTimeout(() => updateCut.current?.(ceiling), 150);
+    const timer = window.setTimeout(() => scene.current?.cut(ceiling), 150);
     return () => window.clearTimeout(timer);
   }, [ceiling]);
+
+  useEffect(() => { if (result) scene.current?.draw(result); }, [result]);
+  useEffect(() => { scene.current?.sync(); }, [objects, hidden, selected, mode, canEdit, placing]);
+  useEffect(() => { scene.current?.frame(cameraAction.type); }, [cameraAction]);
 
   useEffect(() => {
     const canvasNode = canvas.current;
@@ -148,105 +258,297 @@ export function Viewport({ mesh, maxZ, result }: {
     if (!canvasNode || !holder) return;
 
     let app: pc.Application | undefined;
+    let picker: pc.Picker | undefined;
     let observer: ResizeObserver | undefined;
     let blobUrl: string | undefined;
     let layer: ReturnType<typeof walkableLayer> | undefined;
     let destroyed = false;
-    try {
-      app = new pc.Application(canvasNode, {
-        graphicsDeviceOptions: { antialias: true },
-      });
+    let model: pc.Entity | undefined;
+    let cuts: CutMesh[] = [];
+    let gizmos: Record<TransformMode, pc.TransformGizmo> | undefined;
+    let detachInput: (() => void) | undefined;
+    const entries = new Map<string, Entry>();
+    const keys = new Map<pc.MeshInstance, string>();
+    const materials = new Map<ObjectStyle, ReturnType<typeof objectMaterial>>();
+
+    async function setup(canvasNode: HTMLCanvasElement, holder: HTMLDivElement) {
+      const { CameraControls: Controls } = await import("playcanvas/scripts/esm/camera-controls.mjs");
+      if (destroyed) return;
+      app = new pc.Application(canvasNode, { graphicsDeviceOptions: { antialias: true } });
       const engine = app;
       engine.setCanvasFillMode(pc.FILLMODE_NONE);
       engine.setCanvasResolution(pc.RESOLUTION_AUTO);
       engine.graphicsDevice.maxPixelRatio = Math.min(window.devicePixelRatio, 2);
       const camera = new pc.Entity("Editor camera");
-      camera.addComponent("camera", { clearColor: new pc.Color(0.08, 0.09, 0.12), fov: 45 });
+      camera.addComponent("camera", {
+        clearColor: new pc.Color(0.08, 0.09, 0.12), fov: 45, nearClip: 0.05, farClip: 500,
+      });
       engine.root.addChild(camera);
-      const { grid, floorZ } = result;
-      const widthM = grid.width * grid.cell_m;
-      const heightM = grid.height * grid.cell_m;
-      const focus = buildingToPlayCanvas(new pc.Vec3(
-        grid.origin[0] + widthM / 2, grid.origin[1] + heightM / 2, floorZ,
-      ));
-      cameraView.current = (next) => {
-        const cam = camera.camera!;
+      const cam = camera.camera!;
+      const lower = buildingToPlayCanvas(new pc.Vec3(...bounds.min));
+      const upper = buildingToPlayCanvas(new pc.Vec3(...bounds.max));
+      const center = new pc.Vec3().add2(lower, upper).mulScalar(0.5);
+      const span = new pc.Vec3(upper.x - lower.x, upper.y - lower.y, lower.z - upper.z);
+      camera.setPosition(center.clone().add(new pc.Vec3(10, 10, 10)));
+      camera.lookAt(center);
+      camera.addComponent("script");
+      const controls = camera.script!.create(Controls) as CameraControls & { rotateSpeed: number };
+      controls.enableFly = false;
+      controls.pitchRange = new pc.Vec2(-90, 90);
+      controls.zoomRange = new pc.Vec2(0.4, 180);
+      const rotateSpeed = controls.rotateSpeed;
+      let view: View = "iso";
+      let topRatio = 1;
+      const frame = (action: CameraAction) => {
+        const current = latest.current;
+        const focused = action === "focus" && current.selected ? entries.get(current.selected) : undefined;
+        if (action === "focus" && !focused) return;
+        if (action !== "focus") view = action;
+        const target = focused?.entity.getPosition().clone() ?? center;
+        const size = focused
+          ? new pc.Vec3(focused.object.size[0], focused.object.size[2], focused.object.size[1]).mulScalar(2)
+          : span;
         const aspect = Math.max(0.1, canvasNode.clientWidth / Math.max(1, canvasNode.clientHeight));
-        const fit = Math.max(widthM / aspect, heightM) * 0.57;
-        if (next === "top") {
+        if (view === "top") {
           cam.projection = pc.PROJECTION_ORTHOGRAPHIC;
+          const fit = Math.max(1, size.x / aspect, size.z) * 0.55;
+          const height = Math.max(fit, size.y + 2);
+          topRatio = fit / height;
           cam.orthoHeight = fit;
-          camera.setPosition(focus.clone().add(new pc.Vec3(0, maxZ - floorZ + 5, 0)));
-          camera.lookAt(focus, new pc.Vec3(0, 0, -1));
+          controls.rotateSpeed = 0;
+          controls.reset(target, target.clone().add(new pc.Vec3(0, height, 0.0001)));
         } else {
           cam.projection = pc.PROJECTION_PERSPECTIVE;
-          const retreat = Math.max(fit, Math.hypot(widthM, heightM) / 2) * 1.5;
-          camera.setPosition(focus.clone().add(new pc.Vec3(retreat * 0.6, retreat, retreat * 0.8)));
-          camera.lookAt(focus);
+          controls.rotateSpeed = rotateSpeed;
+          const direction = new pc.Vec3(0.6, 1, 0.8).normalize();
+          const right = new pc.Vec3().cross(pc.Vec3.UP, direction).normalize();
+          const up = new pc.Vec3().cross(direction, right);
+          const projected = (axis: pc.Vec3) =>
+            (size.x * Math.abs(axis.x) + size.y * Math.abs(axis.y) + size.z * Math.abs(axis.z)) / 2;
+          const distance = Math.max(projected(right) / aspect, projected(up)) / Math.tan(Math.PI / 8);
+          controls.reset(target, target.clone().add(direction.mulScalar(Math.max(2, distance * 1.12 + projected(direction) * 0.45))));
         }
       };
-      cameraView.current(viewRef.current);
+      engine.on("postupdate", () => {
+        if (view === "top") cam.orthoHeight = camera.getPosition().distance(controls.focusPoint) * topRatio;
+      });
       observer = new ResizeObserver(([entry]) => {
         const { width, height } = entry.contentRect;
-        if (!destroyed && width > 0 && height > 0) {
-          engine.resizeCanvas(width, height);
-          cameraView.current?.(viewRef.current);
-        }
+        if (!destroyed && width > 0 && height > 0) engine.resizeCanvas(width, height);
       });
       observer.observe(holder);
+      frame(latest.current.cameraAction.type);
+
+      const picking = new pc.Picker(engine, 1, 1, true);
+      picker = picking;
+      const gizmoLayer = pc.Gizmo.createLayer(engine);
+      cam.layers = [...cam.layers, gizmoLayer.id];
+      const move = new pc.TranslateGizmo(cam, gizmoLayer);
+      const rotate = new pc.RotateGizmo(cam, gizmoLayer);
+      const scale = new pc.ScaleGizmo(cam, gizmoLayer);
+      move.snap = rotate.snap = true;
+      move.snapIncrement = 0.1;
+      rotate.snapIncrement = 5;
+      for (const axis of ["x", "z", "xyz", "f"] as const) rotate.enableShape(axis, false);
+      gizmos = { move, rotate, scale };
+      let attached: { key: string; mode: TransformMode } | null = null;
+      let drag: { key: string; before: NavObjectData; entry: Entry } | null = null;
+      let ignoreClick = false;
+      for (const type of ["move", "rotate", "scale"] as const) {
+        gizmos[type].size = 0.8;
+        gizmos[type].on(pc.TransformGizmo.EVENT_TRANSFORMSTART, () => {
+          if (!attached) return;
+          const entry = entries.get(attached.key);
+          if (!entry) return;
+          drag = { key: attached.key, before: entry.object, entry };
+          ignoreClick = true;
+          controls.enabled = false;
+        });
+        gizmos[type].on(pc.TransformGizmo.EVENT_TRANSFORMMOVE, () => {
+          if (!drag) return;
+          if (type === "scale") {
+            const { before, entry } = drag;
+            const { size } = transformPatch(entry.entity, before, type, 0);
+            if (size) entry.entity.setLocalScale(size[0], before.shape === "plane" ? 1 : size[2], size[1]);
+          }
+        });
+        gizmos[type].on(pc.TransformGizmo.EVENT_TRANSFORMEND, () => {
+          if (!drag) return;
+          const { key, before, entry } = drag;
+          drag = null;
+          controls.enabled = true;
+          const patch = transformPatch(entry.entity, before, type, latest.current.result?.floorZ ?? before.center[2]);
+          applyTransform(entry.entity, before);
+          latest.current.onTransform(key, before, patch);
+        });
+      }
+
+      const sync = () => {
+        const current = latest.current;
+        const activeKey = current.canEdit && !current.placing && current.selected &&
+          !current.hidden.has(current.selected) && current.objects.has(current.selected) ? current.selected : null;
+        if (attached && (attached.key !== activeKey || attached.mode !== current.mode)) {
+          gizmos?.[attached.mode].detach();
+          attached = null;
+        }
+        for (const [key, entry] of entries) {
+          if (current.objects.has(key)) continue;
+          for (const instance of entry.entity.render?.meshInstances ?? []) keys.delete(instance);
+          entry.entity.destroy();
+          entries.delete(key);
+        }
+        for (const [key, object] of current.objects) {
+          let entry = entries.get(key);
+          if (!entry) {
+            const entity = new pc.Entity(object.name);
+            entity.addComponent("render", { type: object.shape });
+            engine.root.addChild(entity);
+            for (const instance of entity.render?.meshInstances ?? []) keys.set(instance, key);
+            entry = { entity, object };
+            entries.set(key, entry);
+          }
+          const style = object.occluder && object.role === "none" ? "occluder" : object.role;
+          if (!materials.has(style)) materials.set(style, objectMaterial(engine, style));
+          entry.entity.render!.material = materials.get(style)!.material;
+          entry.entity.enabled = !current.hidden.has(key);
+          if (drag?.key !== key) {
+            entry.object = object;
+            applyTransform(entry.entity, object);
+          }
+        }
+        const target = activeKey ? entries.get(activeKey) : undefined;
+        if (target && activeKey && (!attached || attached.key === activeKey)) {
+          const box = target.object.shape === "box";
+          for (const axis of ["y", "xy", "yz", "xyz"] as const) {
+            move.enableShape(axis, box);
+            scale.enableShape(axis, box);
+          }
+          if (!attached) {
+            gizmos?.[current.mode].attach(target.entity);
+            attached = { key: activeKey, mode: current.mode };
+          }
+        }
+        if (layer) layer.entity.enabled = !current.hidden.has("walkable");
+        if (model) model.enabled = !current.hidden.has("mesh");
+      };
+
+      let down: { x: number; y: number } | null = null;
+      let reading = false;
+      const onDown = (event: PointerEvent) => {
+        if (event.button !== 0) return;
+        down = { x: event.offsetX, y: event.offsetY };
+        ignoreClick = false;
+      };
+      const onUp = async (event: PointerEvent) => {
+        const start = down;
+        down = null;
+        if (event.button !== 0 || !start || ignoreClick || reading ||
+            Math.hypot(event.offsetX - start.x, event.offsetY - start.y) > 4) return;
+        const { placing, onPlace, onPick, result } = latest.current;
+        const w = canvasNode.clientWidth;
+        const h = canvasNode.clientHeight;
+        const x = Math.floor(event.offsetX);
+        const y = Math.floor(event.offsetY);
+        if (x < 0 || x >= w || y < 0 || y >= h) return;
+        reading = true;
+        try {
+          picking.resize(w, h);
+          const world = engine.scene.layers.getLayerById(pc.LAYERID_WORLD)!;
+          picking.prepare(cam, engine.scene, [world]);
+          if (placing && result) {
+            let point = await picking.getWorldPointAsync(x, y);
+            if (destroyed || !latest.current.placing) return;
+            if (!point) {
+              const near = cam.screenToWorld(x, y, cam.nearClip);
+              const ray = cam.screenToWorld(x, y, cam.farClip).sub(near);
+              const distance = (result.floorZ - near.y) / ray.y;
+              if (!Number.isFinite(distance) || distance < 0 || distance > 1) return;
+              point = near.add(ray.mulScalar(distance));
+            }
+            const g = playCanvasToBuilding(point);
+            onPlace([g.x, g.y, g.z]);
+          } else {
+            const [hit] = await picking.getSelectionAsync(x, y);
+            if (!destroyed) onPick(hit instanceof pc.MeshInstance ? keys.get(hit) ?? null : null);
+          }
+        } catch (err) {
+          if (!destroyed) setError(String(err));
+        } finally {
+          reading = false;
+        }
+      };
+      canvasNode.addEventListener("pointerdown", onDown, true);
+      canvasNode.addEventListener("pointerup", onUp);
+      detachInput = () => {
+        canvasNode.removeEventListener("pointerdown", onDown, true);
+        canvasNode.removeEventListener("pointerup", onUp);
+      };
+      scene.current = {
+        cut: (height) => cutCeiling(cuts, height),
+        draw: (next) => {
+          if (layer) updateWalkable(engine, layer, next);
+          else layer = walkableLayer(engine, next);
+          layer.entity.enabled = !latest.current.hidden.has("walkable");
+        },
+        sync,
+        frame,
+      };
+      sync();
+      if (latest.current.result) scene.current.draw(latest.current.result);
       engine.start();
 
       blobUrl = URL.createObjectURL(new Blob([mesh], { type: "model/gltf-binary" }));
       engine.assets.loadFromUrlAndFilename(blobUrl, "mesh.glb", "container", (err, asset) => {
         if (destroyed) return;
         if (err || !asset?.resource) {
-          setError(String(err ?? t("editor3d.meshError")));
+          setError(String(err ?? "GLB"));
           return;
         }
         try {
-          const model = (asset.resource as pc.ContainerResource).instantiateRenderEntity();
+          model = (asset.resource as pc.ContainerResource).instantiateRenderEntity();
           engine.root.addChild(model);
-          const cuts = ceilingMeshes(model);
-          updateCut.current = (height) => cutCeiling(cuts, height);
-          updateCut.current(ceilingRef.current);
-          layer = walkableLayer(engine, result);
+          cuts = ceilingMeshes(model);
+          cutCeiling(cuts, cutHeight.current);
+          model.enabled = !latest.current.hidden.has("mesh");
         } catch (err) {
           setError(String(err));
         }
       });
-    } catch (err) {
-      setError(String(err));
     }
+    void setup(canvasNode, holder).catch((err) => {
+      if (!destroyed) setError(String(err));
+    });
     return () => {
       destroyed = true;
       observer?.disconnect();
-      cameraView.current = updateCut.current = null;
+      detachInput?.();
+      scene.current = null;
+      picker?.destroy();
+      if (gizmos) for (const gizmo of Object.values(gizmos)) gizmo.destroy();
       layer?.material.destroy();
-      layer?.texture.destroy();
+      layer?.texture?.destroy();
+      for (const { material, texture } of materials.values()) {
+        material.destroy();
+        texture.destroy();
+      }
       app?.destroy();
       if (blobUrl) URL.revokeObjectURL(blobUrl);
     };
-  }, [mesh, maxZ, result, t]);
+  }, [mesh, bounds]);
 
   return (
     <section className="space-y-2">
       <div className="flex flex-wrap items-center gap-2">
-        <Button size="sm" variant={view === "top" ? "default" : "outline"} aria-pressed={view === "top"} onClick={() => setView("top")}>
-          {t("editor3d.top")}
-        </Button>
-        <Button size="sm" variant={view === "iso" ? "default" : "outline"} aria-pressed={view === "iso"} onClick={() => setView("iso")}>
-          {t("editor3d.iso")}
-        </Button>
         <label className="flex items-center gap-2 text-sm">
           {t("editor3d.ceiling")}
-          <input type="range" min={min} max={max} step="any" value={ceiling}
-            onChange={(event) => setCeiling(event.currentTarget.valueAsNumber)} />
+          <input type="range" min={min} max={max} step="any" value={ceiling} disabled={!result}
+            onChange={(event) => setCeilingOffset(event.currentTarget.valueAsNumber - floorZ)} />
           <output>{format(ceiling, 2)} m</output>
         </label>
       </div>
       {error && <p role="alert" className="error">{t("editor3d.error", { message: error })}</p>}
       <div ref={container} className="h-[60vh] min-h-80 overflow-hidden rounded-md border border-border bg-[#151820]">
-        <canvas ref={canvas} className="block h-full w-full" aria-label={t("editor3d.viewport")} />
+        <canvas ref={canvas} className={`block h-full w-full touch-none ${placing ? "cursor-crosshair" : ""}`} aria-label={t("editor3d.viewport")} />
       </div>
     </section>
   );
