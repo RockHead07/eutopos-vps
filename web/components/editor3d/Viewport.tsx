@@ -5,7 +5,7 @@ import type { Room, XY } from "@/lib/api";
 import { useFormatNumber, useT } from "@/lib/i18n";
 import type { BakeOutput } from "@/lib/navbake/bake";
 import type { NavObjectInput } from "@/lib/navbake/commands";
-import { clampYaw, roomKey } from "@/lib/navbake/editorLogic";
+import { clampYaw, roomKey, withinFootprint } from "@/lib/navbake/editorLogic";
 import type { NavObjectData, Vec3 } from "@/lib/navbake/types";
 import { buildingToPlayCanvas, playCanvasToBuilding } from "@/lib/splatAxes";
 import { cellOn, decodeBits } from "@/lib/walkable";
@@ -530,17 +530,20 @@ export function Viewport(props: Props) {
           picking.resize(w, h);
           const world = engine.scene.layers.getLayerById(pc.LAYERID_WORLD)!;
           picking.prepare(cam, engine.scene, [world]);
-          if (placing && result) {
+          if (placing) {
             let point = await picking.getWorldPointAsync(x, y);
             if (destroyed || !latest.current.placing) return;
             if (!point) {
+              // Tanpa hasil bake (POI, rute, foto), bidang cadangan memakai dasar mesh seperti `floorZ` komponen.
               const near = cam.screenToWorld(x, y, cam.nearClip);
               const ray = cam.screenToWorld(x, y, cam.farClip).sub(near);
-              const distance = (result.floorZ - near.y) / ray.y;
+              const distance = ((result?.floorZ ?? bounds.min[2]) - near.y) / ray.y;
               if (!Number.isFinite(distance) || distance < 0 || distance > 1) return;
               point = near.add(ray.mulScalar(distance));
             }
             const g = playCanvasToBuilding(point);
+            // Bidang cadangan tak terbatas: klik ke ruang kosong mengenai lantai jauh di luar gedung.
+            if (!withinFootprint([g.x, g.y], bounds)) return;
             onPlace([g.x, g.y, g.z]);
           } else {
             const [hit] = await picking.getSelectionAsync(x, y);
