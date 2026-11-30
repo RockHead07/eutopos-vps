@@ -48,7 +48,7 @@ Anti-tujuan:
 | C. Tahap di map build | Mesh menjadi tahap terakhir map build | Pemicu paling sederhana | Map build bertambah puluhan menit; mesh gagal menggagalkan peta; image worker tanpa OpenMVS dan PatchMatch CUDA |
 
 Audit 30 Nov atas A menghasilkan tiga syarat yang masuk ke keputusan di bawah: logika antrean GPU dipakai bersama,
-bukan disalin; image memakai base yang sama dengan splat; penghapusan job dan grafik pipeline ikut diperbarui.
+bukan disalin; image memakai base yang sama dengan splat (dicabut 30 Nov, lihat keputusan 5); penghapusan job dan grafik pipeline ikut diperbarui.
 Klaim sebelumnya bahwa B membatalkan cache pelatih splat dan bentrok di pycolmap ternyata bisa dihindari; B tetap
 ditolak karena alasan di tabel.
 
@@ -82,11 +82,17 @@ ditolak karena alasan di tabel.
    dan mesh memakainya. Perilaku splat tidak berubah (dijaga tes splat yang ada).
 4. **Urutan GPU.** Map build > mesh > splat: pekerja mesh dan splat sama-sama menunggu `map_work_pending` kosong dan
    memakai `gpu_lock` yang sama; tidak ada prioritas tambahan antara mesh dan splat (splat kini jarang).
-5. **Image.** `deploy/Dockerfile.mesh` dari base yang SAMA PERSIS dengan `Dockerfile.splat` (digest
-   `pytorch/pytorch:2.4.0-cuda12.1-cudnn9-devel@sha256:a55ff101...`) supaya lapisan base dibagi lewat cache; venv
-   Python 3.12 berisi `pycolmap-cuda12` (versi dikunci, sama dengan spike 10c: 4.2.1, `has_cuda` true), numpy,
+5. **Image.** `deploy/Dockerfile.mesh` dari base resmi `ubuntu:24.04` dengan digest dipin (diambil di Task 0); venv
+   Python 3.12 lewat uv (pola `Dockerfile.splat`) berisi `pycolmap-cuda12` (versi dikunci, sama dengan spike 10c: 4.2.1, `has_cuda` true), numpy,
    scipy, trimesh, embreex/pyembree setara spike 12b, dan dependensi layanan; binari resmi OpenMVS v2.4.0 (zip rilis
-   `OpenMVS_Ubuntu_x64.zip`, diverifikasi SHA-256) plus `libgomp1`. Service `mesh-worker` dengan profil compose
+   `OpenMVS_Ubuntu_x64.zip`, diverifikasi SHA-256) plus `libgomp1` dan pustaka sistem yang dibutuhkan wheel pycolmap
+   (minimal `libsm6`, `libice6`, `libx11-6`; daftar lengkap dari `ldd` di Task 0). CUDA runtime datang dari wheel pip
+   (`nvidia-cuda-runtime-cu12`), driver dari host lewat `--gpus all`; image `nvidia/cuda` hanya cadangan bila pycolmap
+   terbukti tidak menemukan pustaka CUDA. Revisi 30 Nov: base semula `pytorch/pytorch:2.4.0-cuda12.1-cudnn9-devel`
+   (sama dengan splat, demi cache) dicabut karena Task 0 G1 membuktikan binari OpenMVS v2.4.0 butuh `GLIBC_2.38` dan
+   `GLIBCXX_3.4.32`, sedangkan base itu Ubuntu 22.04 (glibc 2.35, `GLIBCXX_3.4.30`); pekerja mesh juga tidak memakai
+   torch, dan image prototipe di base itu berukuran 24,85 GB. Membangun OpenMVS dari source dan memisah dua image
+   ditolak (perawatan build sendiri; container di dalam container). Service `mesh-worker` dengan profil compose
    `mesh`, `mem_limit` sendiri, bind `/maps` dan `/data` seperti splat-worker.
 6. **Kerangka.** Mesh dibangun di kerangka G (metrik, z ke atas) memakai penyelarasan versi saat job dimulai; GLB
    ditulis Y-up dengan pemetaan G `(x, y, z)` ke `(x, z, -y)` (sama dengan `splatAxes` dan 12b). Metadata job
