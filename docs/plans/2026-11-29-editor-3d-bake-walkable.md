@@ -442,6 +442,13 @@ test("encodeBits matches server encode", () => {
     `class CommandStack { do(c: Command): Promise<void>; undo(): Promise<boolean>; redo(): Promise<boolean>;
     canUndo: boolean; canRedo: boolean }`. `do` mengosongkan tumpukan redo; galat dari `apply`/`revert` tidak mengubah
     tumpukan dan dilempar ke pemanggil.
+- Revisi 30 Nov (sebelum tiket Task 8): undo atas objek server punya dua jebakan yang tidak ditangani tumpukan generik:
+  (1) setiap penulisan butuh revisi terbaru, bukan revisi saat perintah dibuat; (2) undo "hapus" membuat objek baru
+  dengan id server BARU, sehingga redo atau undo lain yang memegang id lama gagal. Karena itu `commands.ts` juga memuat
+  `NavStore` (satu pemilik state objek di klien: `revision` dan `objects: Map<kunci klien, NavObjectData>`, dengan
+  `NavObjectData.id` = id server terkini) dan tiga pabrik perintah `addObjectCmd`, `editObjectCmd`, `deleteObjectCmd`
+  yang merujuk objek lewat kunci klien yang stabil dan selalu membaca `store.revision` saat dijalankan. Diuji dengan
+  API palsu.
 
 - [ ] **Step 1: Tulis tes** `do then undo reverts`, `redo cleared after new do`, `failed apply leaves stacks unchanged`,
   `undo on empty returns false`.
