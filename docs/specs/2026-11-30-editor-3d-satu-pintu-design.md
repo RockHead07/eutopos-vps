@@ -76,8 +76,9 @@ Setiap irisan satu PR kecil; 2D tetap berfungsi sampai irisan 4.
 ## 6. Bukan tujuan
 
 Tidak mengubah lokalisasi, format `/navgraph`, aplikasi HP, atau cara bake. Tidak menyunting area tanpa mesh. Editor
-tetap hanya untuk area yang sedang dilayani (`area_api._area`, 409 `area not served`); menyunting area lain perlu
-desain sendiri karena penyelarasan dan pemandangan dibaca dari localizer yang dimuat. Tidak
+tetap hanya untuk area yang sedang dilayani (`area_api._area`, 409 `area not served`); menyunting area yang belum
+dilayani masuk spec terpisah (keputusan Bagus 30 Nov), karena penyelarasan dan pemandangan dibaca dari localizer yang
+dimuat. Tidak
 membuat UI untuk `edits`. Tidak mengubah aturan terbit; spec `2026-11-30-terbit-satu-pintu-design.md` (draf ditahan)
 perlu ditulis ulang setelah spec ini disetujui, karena masalah dua tabnya hilang tetapi masalah pesan dan syarat
 terbitnya tetap.
