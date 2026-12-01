@@ -1,9 +1,7 @@
-"""Kerangka gedung, peta 2D, dan .glb untuk halaman area (spesifikasi 2026-10-21 bagian 5c, 5g)."""
+"""Kerangka gedung dan peta 2D untuk halaman area (spesifikasi 2026-10-21 bagian 5c, 5g)."""
 
 import io
-import json
 import math
-import struct
 
 import numpy as np
 import pytest
@@ -51,17 +49,3 @@ def test_floor_points_are_ignored():
     px = int((1.0 - meta["origin_x"]) / meta["res_m"])
     py = meta["height"] - 1 - int((2.0 - meta["origin_y"]) / meta["res_m"])
     assert img.getpixel((px, py)) == 255
-
-
-def test_glb_header_and_point_count():
-    glb = floorplan.points_glb(
-        np.array([[0.0, 0.0, 0.0], [1.0, 2.0, 3.0]]), np.array([[255, 0, 0], [0, 255, 0]])
-    )
-    magic, version, length = struct.unpack_from("<4sII", glb, 0)
-    assert (magic, version, length) == (b"glTF", 2, len(glb))
-    json_len, _ = struct.unpack_from("<II", glb, 12)
-    doc = json.loads(glb[20 : 20 + json_len])
-    prim = doc["meshes"][0]["primitives"][0]
-    assert prim["mode"] == 0
-    assert doc["accessors"][prim["attributes"]["POSITION"]]["count"] == 2
-    assert "COLOR_0" in prim["attributes"]

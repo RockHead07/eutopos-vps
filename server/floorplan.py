@@ -1,11 +1,9 @@
-"""Kerangka gedung G untuk halaman area: konversi dari model SfM, peta 2D, dan awan titik .glb.
+"""Kerangka gedung G untuk halaman area: konversi dari model SfM dan peta 2D.
 
 Rumus sama dengan Localizer.to_building: p_G = s * R(q_xyzw) * p + t dari align.json versi aktif.
 """
 
 import io
-import json
-import struct
 
 import numpy as np
 from PIL import Image
@@ -67,46 +65,3 @@ def render_floorplan(
         "height": int(height),
     }
     return buf.getvalue(), meta
-
-
-def points_glb(points_g: np.ndarray, colors: np.ndarray) -> bytes:
-    """Awan titik berwarna sebagai .glb (glTF 2.0, primitif POINTS). G (z atas) ke glTF (y atas)."""
-    g = np.asarray(points_g, dtype=float).reshape(-1, 3)
-    pos = np.stack([g[:, 0], g[:, 2], -g[:, 1]], axis=1).astype(np.float32)
-    col = (np.asarray(colors, dtype=float).reshape(-1, 3) / 255.0).astype(np.float32)
-    pos_bytes, col_bytes = pos.tobytes(), col.tobytes()
-    doc = {
-        "asset": {"version": "2.0", "generator": "eutopos"},
-        "scene": 0,
-        "scenes": [{"nodes": [0]}],
-        "nodes": [{"mesh": 0}],
-        "meshes": [{"primitives": [{"attributes": {"POSITION": 0, "COLOR_0": 1}, "mode": 0}]}],
-        "buffers": [{"byteLength": len(pos_bytes) + len(col_bytes)}],
-        "bufferViews": [
-            {"buffer": 0, "byteOffset": 0, "byteLength": len(pos_bytes)},
-            {"buffer": 0, "byteOffset": len(pos_bytes), "byteLength": len(col_bytes)},
-        ],
-        "accessors": [
-            {
-                "bufferView": 0,
-                "componentType": 5126,
-                "count": len(pos),
-                "type": "VEC3",
-                "min": pos.min(axis=0).tolist() if len(pos) else [0, 0, 0],
-                "max": pos.max(axis=0).tolist() if len(pos) else [0, 0, 0],
-            },
-            {"bufferView": 1, "componentType": 5126, "count": len(col), "type": "VEC3"},
-        ],
-    }
-    js = json.dumps(doc, separators=(",", ":")).encode()
-    js += b" " * (-len(js) % 4)
-    binary = pos_bytes + col_bytes
-    binary += b"\0" * (-len(binary) % 4)
-    total = 12 + 8 + len(js) + 8 + len(binary)
-    return (
-        struct.pack("<4sII", b"glTF", 2, total)
-        + struct.pack("<II", len(js), 0x4E4F534A)
-        + js
-        + struct.pack("<II", len(binary), 0x004E4942)
-        + binary
-    )

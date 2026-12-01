@@ -1,4 +1,4 @@
-"""API halaman area di dashboard: graf rute otomatis, ruangan, editan, uji rute, terbitkan.
+"""API halaman area di dashboard: graf rute otomatis, ruangan, grid walkable, uji rute, terbitkan.
 
 Spesifikasi `docs/specs/2026-10-21-dashboard-rute-otomatis-design.md` bagian 5 dan 6. Semua
 endpoint di bawah /api (Cloudflare Access + JWT); menulis dan menerbitkan hanya admin. Graf dasar
@@ -10,7 +10,7 @@ import json
 import math
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated
 
 import numpy as np
 from fastapi import APIRouter, HTTPException, Request, Response
@@ -49,22 +49,6 @@ class RoomPatch(BaseModel):
     name: Name | None = None
     x: float | None = None
     y: float | None = None
-
-
-class EditIn(BaseModel):
-    kind: Literal["add_edge", "remove_edge", "move_node"]
-    a: XY
-    b: XY
-
-
-class StrokeIn(BaseModel):
-    # Radius dan koordinat diperiksa di add_stroke: FastAPI tidak bisa menyajikan galat validasi
-    # yang memuat NaN (jadi 500), jadi NaN tidak boleh sampai ke validasi pydantic.
-    mode: Literal["paint", "erase"]
-    radius: float
-    points: list[Annotated[list[float], Field(min_length=2, max_length=2)]] = Field(
-        min_length=1, max_length=2000
-    )
 
 
 class RouteIn(BaseModel):
@@ -206,29 +190,6 @@ def delete_room(area_id: str, room_id: int, user: uploads.User, s: uploads.DB) -
     return Response(status_code=204)
 
 
-@router.post("/api/areas/{area_id}/edits", status_code=201)
-def add_edit(area_id: str, body: EditIn, request: Request, user: uploads.User, s: uploads.DB):
-    _write(request, user)
-    _area(request, area_id)
-    (ax, ay), (bx, by) = body.a, body.b
-    e = RouteEdit(area_id=area_id, kind=body.kind, ax=ax, ay=ay, bx=bx, by=by, created_by=user)
-    s.add(e)
-    s.commit()
-    return {"id": e.id, "kind": e.kind, "a": [e.ax, e.ay], "b": [e.bx, e.by]}
-
-
-@router.delete("/api/areas/{area_id}/edits/{edit_id}", status_code=204)
-def delete_edit(area_id: str, edit_id: int, user: uploads.User, s: uploads.DB) -> Response:
-    if not auth.is_admin(user):
-        raise HTTPException(403, "only admins can change rooms and routes")
-    e = s.get(RouteEdit, edit_id)
-    if e is None or e.area_id != area_id:
-        raise HTTPException(404, "edit not found")
-    s.delete(e)
-    s.commit()
-    return Response(status_code=204)
-
-
 def _strokes(s, area_id: str) -> list[WalkableStroke]:
     q = select(WalkableStroke).where(WalkableStroke.area_id == area_id)
     return list(s.exec(q.order_by(WalkableStroke.id)).all())
@@ -352,44 +313,6 @@ def get_walkable(area_id: str, request: Request, user: uploads.User, s: uploads.
     }
 
 
-@router.post("/api/areas/{area_id}/strokes", status_code=201)
-def add_stroke(area_id: str, body: StrokeIn, request: Request, user: uploads.User, s: uploads.DB):
-    _write(request, user)
-    _area(request, area_id)
-    if not 0.1 <= body.radius <= 3:  # NaN juga gagal di sini
-        raise HTTPException(422, "radius must be between 0.1 and 3")
-    if not all(math.isfinite(c) for p in body.points for c in p):
-        raise HTTPException(422, "coordinates must be finite numbers")
-    row = WalkableStroke(
-        area_id=area_id, mode=body.mode, radius=body.radius, points=body.points, created_by=user
-    )
-    s.add(row)
-    s.commit()
-    return {"id": row.id, "mode": row.mode, "radius": row.radius, "points_count": len(row.points)}
-
-
-@router.delete("/api/areas/{area_id}/strokes/{stroke_id}", status_code=204)
-def delete_stroke(area_id: str, stroke_id: int, user: uploads.User, s: uploads.DB) -> Response:
-    if not auth.is_admin(user):
-        raise HTTPException(403, "only admins can change the walkable area")
-    row = s.get(WalkableStroke, stroke_id)
-    if row is None or row.area_id != area_id:
-        raise HTTPException(404, "stroke not found")
-    s.delete(row)
-    s.commit()
-    return Response(status_code=204)
-
-
-@router.delete("/api/areas/{area_id}/strokes", status_code=204)
-def reset_strokes(area_id: str, user: uploads.User, s: uploads.DB) -> Response:
-    if not auth.is_admin(user):
-        raise HTTPException(403, "only admins can change the walkable area")
-    for row in _strokes(s, area_id):
-        s.delete(row)
-    s.commit()
-    return Response(status_code=204)
-
-
 @router.post("/api/areas/{area_id}/route")
 def test_route(area_id: str, body: RouteIn, request: Request, user: uploads.User, s: uploads.DB):
     loc = _aligned(request, area_id)
@@ -445,25 +368,6 @@ def _scene(area_id: str, loc):
         png, meta = floorplan.render_floorplan(xyz, cams)
         _cache[key] = {"imgs": imgs, "cams": cams, "xyz": xyz, "rgb": rgb, "png": png, "meta": meta}
     return _cache[key]
-
-
-@router.get("/api/areas/{area_id}/plan")
-def get_plan(area_id: str, request: Request, user: uploads.User) -> dict:
-    sc = _scene(area_id, _aligned(request, area_id))
-    trajectory = [[round(float(x), 3), round(float(y), 3)] for x, y, _ in sc["cams"]]
-    return {**sc["meta"], "trajectory": trajectory}
-
-
-@router.get("/api/areas/{area_id}/plan.png")
-def get_plan_png(area_id: str, request: Request, user: uploads.User) -> Response:
-    sc = _scene(area_id, _aligned(request, area_id))
-    return Response(sc["png"], media_type="image/png")
-
-
-@router.get("/api/areas/{area_id}/cloud.glb")
-def get_cloud(area_id: str, request: Request, user: uploads.User) -> Response:
-    sc = _scene(area_id, _aligned(request, area_id))
-    return Response(floorplan.points_glb(sc["xyz"], sc["rgb"]), media_type="model/gltf-binary")
 
 
 @router.get("/api/areas/{area_id}/photo")
