@@ -16,7 +16,7 @@ from pydantic import BaseModel
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import select
 
-from server import area_api, calibration, content_migration, uploads
+from server import area_api, calibration, content_migration, mesh_jobs, uploads
 from server.area_api import _write  # ponytail: aturan JSON + admin yang sama dengan area_api
 from server.db import (
     Alignment,
@@ -218,8 +218,10 @@ def _install(s, v, current, params, stats, set_id, source, user) -> dict:
         s.rollback()
         raise HTTPException(409, "another alignment was applied at the same time") from e
     area_api.clear_cache()
+    alignment_id = row.id
+    mesh_jobs.queue_mesh(s, v.id)
     republish = moved.pop("republish_required")
-    return {"alignment_id": row.id, "republish_required": republish, "moved": moved}
+    return {"alignment_id": alignment_id, "republish_required": republish, "moved": moved}
 
 
 @router.post("/api/calibration/{set_id}/apply")

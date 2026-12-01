@@ -1182,3 +1182,105 @@ def test_backfill_manage_report_cli(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(sys, "argv", ["manage", "report", "--job", str(job_id), "--force"])
     manage.main()
     assert capsys.readouterr().out.strip() == "1 laporan dibuat, 0 dilewati"
+
+
+def mesh_rows(session):
+    from server.db import MeshJob
+
+    return session.exec(select(MeshJob)).all()
+
+
+SAMPLE_MESH_ALIGN = {
+    "meter_from_model": {
+        "scale": 1.0,
+        "rotation_xyzw": [0.0, 0.0, 0.0, 1.0],
+        "translation": [0.0, 0.0, 0.0],
+    }
+}
+
+
+def test_build_finish_queues_mesh_when_aligned(session, tmp_path, monkeypatch):
+    from server import alignment, mesh_jobs
+
+    monkeypatch.setenv("EUTOPOS_MESH_AUTO", "1")
+    monkeypatch.setattr(alignment, "version_alignment", lambda s, v, root: SAMPLE_MESH_ALIGN)
+    data, maps, _, _, videos = make_inputs(tmp_path)
+    job = queued(session, videos)
+
+    worker.process(session, job, data, maps, runner=fake_runner([]), free_bytes=lambda p: 10**12)
+
+    assert job.status == "done", job.error
+    rows = mesh_rows(session)
+    assert [(r.map_version_id, r.status, r.align_hash) for r in rows] == [
+        (job.map_version_id, "queued", mesh_jobs.align_hash(SAMPLE_MESH_ALIGN))
+    ]
+
+
+def test_build_finish_survives_mesh_queue_error(session, tmp_path, monkeypatch, capsys):
+    from server import alignment
+
+    monkeypatch.setenv("EUTOPOS_MESH_AUTO", "1")
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("alignment read failed")
+
+    monkeypatch.setattr(alignment, "version_alignment", boom)
+    data, maps, _, _, videos = make_inputs(tmp_path)
+    job = queued(session, videos)
+
+    worker.process(session, job, data, maps, runner=fake_runner([]), free_bytes=lambda p: 10**12)
+
+    session.refresh(job)
+    assert (job.status, job.error) == ("done", None)
+    assert mesh_rows(session) == []
+    assert "warning: could not queue a mesh build" in capsys.readouterr().err
+
+
+def test_gate_reject_does_not_queue_mesh(session, tmp_path, monkeypatch):
+    from server import alignment
+
+    monkeypatch.setenv("EUTOPOS_MESH_AUTO", "1")
+    monkeypatch.setattr(alignment, "version_alignment", lambda s, v, root: SAMPLE_MESH_ALIGN)
+    job = run_gate_job(session, tmp_path, INSPECT_FAIL)
+    assert job.status == "failed"
+    assert mesh_rows(session) == []
+
+
+def test_purge_removes_mesh_workdir(session, tmp_path):
+    """Folder kerja mesh di data/jobs/<id>/mesh ikut dihapus saat job dihapus; frame tetap."""
+    data, maps = tmp_path / "data", tmp_path / "maps"
+    job, _version, _map_dir = finished_job(session, maps)
+    jobdir = data / "jobs" / str(job.id)
+    (jobdir / "dataset").mkdir(parents=True)
+    (jobdir / "dataset" / "f.jpg").write_text("jpg")
+    (jobdir / "mesh" / "depth").mkdir(parents=True)
+    (jobdir / "mesh" / "depth" / "frame.npy").write_text("depth")
+    jobs.request_delete(session, job)
+
+    worker.purge(session, job, maps, data=data)
+
+    assert not (jobdir / "mesh").exists()
+    assert (jobdir / "dataset" / "f.jpg").exists()
+    assert session.get(MapJob, job.id) is None
+
+
+def test_purge_never_follows_a_symlinked_mesh_folder(session, tmp_path):
+    """Folder mesh berupa symlink tidak diikuti: target tidak disentuh, penghapusan tetap jalan."""
+    data, maps = tmp_path / "data", tmp_path / "maps"
+    job, _version, map_dir = finished_job(session, maps)
+    jobdir = data / "jobs" / str(job.id)
+    jobdir.mkdir(parents=True)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "keep.txt").write_text("keep")
+    try:
+        (jobdir / "mesh").symlink_to(elsewhere, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("sistem ini tidak mengizinkan membuat symlink")
+    jobs.request_delete(session, job)
+
+    worker.purge(session, job, maps, data=data)
+
+    assert (elsewhere / "keep.txt").read_text() == "keep"
+    assert session.get(MapJob, job.id) is None
+    assert not map_dir.exists()

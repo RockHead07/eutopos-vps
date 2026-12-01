@@ -165,7 +165,7 @@ def test_mesh_import_cleans_temp_on_write_failure(mesh_cli, tmp_path, monkeypatc
     src = tmp_path / "source.glb"
     src.write_bytes(glb_bytes)
 
-    real_ntf = manage.NamedTemporaryFile
+    real_ntf = navmesh.NamedTemporaryFile
 
     class FailingTemp:
         def __init__(self, *args, **kwargs):
@@ -182,7 +182,7 @@ def test_mesh_import_cleans_temp_on_write_failure(mesh_cli, tmp_path, monkeypatc
         def write(self, _data):
             raise OSError("simulated disk full")
 
-    monkeypatch.setattr(manage, "NamedTemporaryFile", FailingTemp)
+    monkeypatch.setattr(navmesh, "NamedTemporaryFile", FailingTemp)
     monkeypatch.setattr(alignment, "version_alignment", lambda s, v, root: IDENTITY_ALIGN)
     monkeypatch.setattr(quick_align, "load_model", lambda sfm_dir: (_sample_cameras(), {}))
     monkeypatch.setattr(
@@ -194,3 +194,158 @@ def test_mesh_import_cleans_temp_on_write_failure(mesh_cli, tmp_path, monkeypatc
     assert "simulated disk full" in str(exc.value)
     assert list(map_dir.glob(".mesh-*.tmp")) == []
     assert not navmesh.mesh_path(map_dir).exists()
+
+
+def test_import_writes_done_row(mesh_cli, tmp_path, monkeypatch, capsys):
+    from sqlmodel import select
+
+    from server import mesh_jobs
+    from server.db import MeshJob
+
+    eng, ver_id, _ = mesh_cli
+    monkeypatch.delenv("EUTOPOS_MESH_AUTO", raising=False)
+    glb_bytes = _make_glb(_triangle_gltf([0.0, 0.0, -3.0], [3.0, 2.0, 0.0]))
+    src = tmp_path / "source.glb"
+    src.write_bytes(glb_bytes)
+
+    monkeypatch.setattr(alignment, "version_alignment", lambda s, v, root: IDENTITY_ALIGN)
+    monkeypatch.setattr(quick_align, "load_model", lambda sfm_dir: (_sample_cameras(), {}))
+    monkeypatch.setattr(
+        "sys.argv", ["manage", "mesh", "import", "--version", str(ver_id), str(src)]
+    )
+
+    manage.main()
+
+    out = capsys.readouterr().out
+    sha_line = next(line for line in out.splitlines() if line.startswith("sha256: "))
+    printed_sha = sha_line.split("sha256: ", 1)[1].strip()
+    with Session(eng) as s:
+        rows = s.exec(select(MeshJob).where(MeshJob.map_version_id == ver_id)).all()
+    assert len(rows) == 1
+    row = rows[0]
+    assert row.status == "done"
+    assert row.stage == "import"
+    assert row.align_hash == mesh_jobs.align_hash(IDENTITY_ALIGN)
+    assert row.summary == {"source": "import", "sha256": printed_sha}
+    assert row.error is None
+    assert row.started_at is None
+    assert row.finished_at is not None
+
+
+def test_import_overwrites_queued_row(mesh_cli, tmp_path, monkeypatch):
+    from sqlmodel import select
+
+    from server import mesh_jobs
+    from server.db import MeshJob
+
+    eng, ver_id, _ = mesh_cli
+    with Session(eng) as s:
+        s.add(MeshJob(map_version_id=ver_id, status="queued", align_hash="oldhash", error="prev"))
+        s.commit()
+
+    glb_bytes = _make_glb(_triangle_gltf([0.0, 0.0, -3.0], [3.0, 2.0, 0.0]))
+    src = tmp_path / "source.glb"
+    src.write_bytes(glb_bytes)
+
+    monkeypatch.setattr(alignment, "version_alignment", lambda s, v, root: IDENTITY_ALIGN)
+    monkeypatch.setattr(quick_align, "load_model", lambda sfm_dir: (_sample_cameras(), {}))
+    monkeypatch.setattr(
+        "sys.argv", ["manage", "mesh", "import", "--version", str(ver_id), str(src)]
+    )
+
+    manage.main()
+
+    expected_sha = hashlib.sha256(glb_bytes).hexdigest()
+    with Session(eng) as s:
+        rows = s.exec(select(MeshJob).where(MeshJob.map_version_id == ver_id)).all()
+    assert len(rows) == 1
+    row = rows[0]
+    assert row.status == "done"
+    assert row.stage == "import"
+    assert row.align_hash == mesh_jobs.align_hash(IDENTITY_ALIGN)
+    assert row.summary == {"source": "import", "sha256": expected_sha}
+    assert row.error is None
+    assert row.started_at is None
+    assert row.finished_at is not None
+
+
+def test_import_refuses_while_running(mesh_cli, tmp_path, monkeypatch):
+    from sqlmodel import select
+
+    from server.db import MeshJob
+
+    eng, ver_id, map_dir = mesh_cli
+    with Session(eng) as s:
+        s.add(
+            MeshJob(
+                map_version_id=ver_id,
+                status="running",
+                stage="reconstruct",
+                align_hash="running-hash",
+            )
+        )
+        s.commit()
+
+    glb_bytes = _make_glb(_triangle_gltf([0.0, 0.0, -3.0], [3.0, 2.0, 0.0]))
+    src = tmp_path / "source.glb"
+    src.write_bytes(glb_bytes)
+
+    monkeypatch.setattr(alignment, "version_alignment", lambda s, v, root: IDENTITY_ALIGN)
+    monkeypatch.setattr(quick_align, "load_model", lambda sfm_dir: (_sample_cameras(), {}))
+    monkeypatch.setattr(
+        "sys.argv", ["manage", "mesh", "import", "--version", str(ver_id), str(src)]
+    )
+
+    with pytest.raises(SystemExit) as exc:
+        manage.main()
+    assert f"a mesh build is running for version {ver_id}; wait for it to finish" in str(exc.value)
+    assert not navmesh.mesh_path(map_dir).exists()
+    with Session(eng) as s:
+        row = s.exec(select(MeshJob).where(MeshJob.map_version_id == ver_id)).one()
+    assert (row.status, row.stage, row.align_hash) == ("running", "reconstruct", "running-hash")
+
+
+def test_import_row_then_alignment_change_requeues(mesh_cli, tmp_path, monkeypatch):
+    from sqlmodel import select
+
+    from server import mesh_jobs
+    from server.db import MapJob, MeshJob
+
+    eng, ver_id, _ = mesh_cli
+    with Session(eng) as s:
+        s.add(MapJob(area_id="floor10", map_version_id=ver_id, created_by="test", status="done"))
+        s.commit()
+
+    monkeypatch.setenv("EUTOPOS_MESH_AUTO", "1")
+    glb_bytes = _make_glb(_triangle_gltf([0.0, 0.0, -3.0], [3.0, 2.0, 0.0]))
+    src = tmp_path / "source.glb"
+    src.write_bytes(glb_bytes)
+
+    monkeypatch.setattr(alignment, "version_alignment", lambda s, v, root: IDENTITY_ALIGN)
+    monkeypatch.setattr(quick_align, "load_model", lambda sfm_dir: (_sample_cameras(), {}))
+    monkeypatch.setattr(
+        "sys.argv", ["manage", "mesh", "import", "--version", str(ver_id), str(src)]
+    )
+    manage.main()
+
+    with Session(eng) as s:
+        same = mesh_jobs.queue_mesh(s, ver_id)
+        assert same is not None
+        assert same.status == "done"
+        assert same.stage == "import"
+        assert same.align_hash == mesh_jobs.align_hash(IDENTITY_ALIGN)
+
+    changed_align = {
+        "meter_from_model": {
+            "scale": 2.0,
+            "rotation_xyzw": [0.0, 0.0, 0.0, 1.0],
+            "translation": [0.0, 0.0, 0.0],
+        }
+    }
+    monkeypatch.setattr(alignment, "version_alignment", lambda s, v, root: changed_align)
+    with Session(eng) as s:
+        requeued = mesh_jobs.queue_mesh(s, ver_id)
+        assert requeued is not None
+        row = s.exec(select(MeshJob).where(MeshJob.map_version_id == ver_id)).one()
+        assert row.status == "queued"
+        assert row.align_hash == mesh_jobs.align_hash(changed_align)

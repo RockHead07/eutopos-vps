@@ -28,6 +28,8 @@ from server import (
     frame_package,
     gate,
     jobs,
+    mesh_jobs,
+    mesh_pipeline,
     scan_report,
     splat_jobs,
     splat_pipeline,
@@ -387,6 +389,7 @@ def process(
                 set_status(session, version.id, "ready", commit=False)
             jobs.finish(session, job, version.id, summary)
             queue_splat(session, version.id)
+            mesh_jobs.queue_mesh(session, version.id)
     except Exception as e:  # pekerjaan gagal, pekerja tetap hidup untuk pekerjaan berikutnya
         session.rollback()
         # Privasi: video unggahan tidak boleh tertinggal walau pekerjaan gagal sebelum ekstraksi.
@@ -407,9 +410,9 @@ def purge(
 
     Folder frame di data/jobs/<id> sengaja dibiarkan: itu masukan yang bisa membangun ulang peta
     (video unggahan sudah dibuang setelah ekstraksi). Folder kerja splat (data/jobs/<id>/splat,
-    PLY ratusan MB yang tertinggal bila pembangunan 3D gagal) ikut dihapus. Folder peta hanya
-    dihapus kalau tepat <maps>/<area>/job-<id>; jalur lain berarti baris database rusak dan
-    pekerjaan ditandai gagal.
+    PLY ratusan MB yang tertinggal bila pembangunan 3D gagal) dan folder kerja mesh
+    (data/jobs/<id>/mesh) ikut dihapus. Folder peta hanya dihapus kalau tepat
+    <maps>/<area>/job-<id>; jalur lain berarti baris database rusak dan pekerjaan ditandai gagal.
     """
     root = maps.resolve()
     map_dir = (maps / job.area_id / f"job-{job.id}").resolve()
@@ -424,6 +427,9 @@ def purge(
         splat_work = splat_pipeline.work_dir(data, job.id)  # jalurnya turunan id bilangan bulat
         if splat_work.is_dir() and not splat_work.is_symlink():
             shutil.rmtree(splat_work)
+        mesh_work = mesh_pipeline.work_dir(data, job.id)  # jalurnya turunan id bilangan bulat
+        if mesh_work.is_dir() and not mesh_work.is_symlink():
+            shutil.rmtree(mesh_work)
         uids = [v["upload_id"] for v in job.videos if isinstance(v, dict) and v.get("upload_id")]
         delete_upload_files(uids, uploads)
         session.delete(job)
