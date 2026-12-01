@@ -469,14 +469,6 @@ export type AreaGraph = {
   unmatched_edits: number[];
   published_at: string | null;
 };
-export type PlanMeta = {
-  origin_x: number;
-  origin_y: number;
-  res_m: number;
-  width: number;
-  height: number;
-  trajectory: XY[];
-};
 export type StrokeMode = "paint" | "erase";
 export type WalkableData = {
   cell_m: number;
@@ -496,26 +488,16 @@ export type RouteResult =
   | { status: "unreachable" };
 
 const area = (id: string) => `/api/areas/${encodeURIComponent(id)}`;
-export const planImageUrl = (id: string) => `${area(id)}/plan.png`;
 export const photoUrl = (id: string, [x, y]: XY) => `${area(id)}/photo?x=${x}&y=${y}`;
 
 export const areaApi = {
   graph: (id: string) => call<AreaGraph>(`${area(id)}/graph`),
-  plan: (id: string) => call<PlanMeta>(`${area(id)}/plan`),
   addRoom: (id: string, room: Omit<Room, "id">) =>
     call<Room>(`${area(id)}/rooms`, { method: "POST", body: JSON.stringify(room) }),
   editRoom: (id: string, roomId: number, patch: Partial<Omit<Room, "id">>) =>
     call<Room>(`${area(id)}/rooms/${roomId}`, { method: "PATCH", body: JSON.stringify(patch) }),
   deleteRoom: (id: string, roomId: number) => call<void>(`${area(id)}/rooms/${roomId}`, { method: "DELETE" }),
-  addEdit: (id: string, edit: Omit<RouteEdit, "id">) =>
-    call<RouteEdit>(`${area(id)}/edits`, { method: "POST", body: JSON.stringify(edit) }),
-  deleteEdit: (id: string, editId: number) => call<void>(`${area(id)}/edits/${editId}`, { method: "DELETE" }),
   walkable: (id: string) => call<WalkableData>(`${area(id)}/walkable`),
-  addStroke: (id: string, stroke: { mode: StrokeMode; radius: number; points: XY[] }) =>
-    call<{ id: number }>(`${area(id)}/strokes`, { method: "POST", body: JSON.stringify(stroke) }),
-  deleteStroke: (id: string, strokeId: number) =>
-    call<void>(`${area(id)}/strokes/${strokeId}`, { method: "DELETE" }),
-  resetStrokes: (id: string) => call<void>(`${area(id)}/strokes`, { method: "DELETE" }),
   route: (id: string, from: XY, roomId: number) =>
     call<RouteResult>(`${area(id)}/route`, { method: "POST", body: JSON.stringify({ from, room_id: roomId }) }),
   publish: (id: string) =>

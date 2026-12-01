@@ -1,6 +1,6 @@
 import { useT } from "@/lib/i18n";
 
-/** Panel foto scan terdekat dari titik yang diklik di viewport, dengan arah kamera seperti tab 2D. */
+/** Panel foto scan terdekat dari titik yang diklik di viewport, dengan arah kamera dari header `x-heading-deg`. */
 export function PhotoPanel({ photo, error }: {
   photo: { url: string; heading: string | null } | null;
   error: string | null;
