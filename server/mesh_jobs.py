@@ -164,3 +164,34 @@ def status_for(session: Session, version: MapVersion) -> dict:
         "waiting_alignment": waiting_alignment,
         "reason": reason,
     }
+
+
+def record_import(session: Session, version_id: int, align: dict, sha: str) -> MeshJob:
+    """Catat hasil impor mesh manual sebagai pekerjaan selesai untuk versi ini."""
+    job = _existing(session, version_id)
+    if job is not None and job.status == "running":
+        raise ValueError(f"a mesh build is running for version {version_id}; wait for it to finish")
+    digest = align_hash(align)
+    summary = {"source": "import", "sha256": sha}
+    now = datetime.now(UTC)
+    if job is None:
+        job = MeshJob(
+            map_version_id=version_id,
+            status="done",
+            stage="import",
+            align_hash=digest,
+            summary=summary,
+            error=None,
+            started_at=None,
+            finished_at=now,
+        )
+    else:
+        job.status = "done"
+        job.stage = "import"
+        job.align_hash = digest
+        job.summary = summary
+        job.error = None
+        job.started_at = None
+        job.finished_at = now
+    _save(session, job)
+    return job

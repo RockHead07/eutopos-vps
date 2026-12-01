@@ -22,12 +22,12 @@ import argparse
 import json
 import os
 from pathlib import Path
-from tempfile import NamedTemporaryFile, TemporaryDirectory
+from tempfile import TemporaryDirectory
 
 import numpy as np
 from sqlmodel import Session, select
 
-from server import alignment, floorplan, jobs, navgraph, navmesh, quick_align
+from server import alignment, floorplan, jobs, mesh_jobs, navgraph, navmesh, quick_align
 from server.db import (
     DEFAULT_ORG_SLUG,
     Alignment,
@@ -35,6 +35,7 @@ from server.db import (
     Building,
     MapJob,
     MapVersion,
+    MeshJob,
     Organization,
     engine_from_env,
     publish,
@@ -124,6 +125,8 @@ def _quick_align(args: argparse.Namespace, session: Session) -> None:
                 print(f"dipasang: {path}")
             if dashboard is not None:
                 _warn_dashboard_alignment(version.id, dashboard.id)
+            if mesh_job := mesh_jobs.queue_mesh(session, version.id):
+                print(f"mesh: {mesh_job.status} (job {mesh_job.id})")
     except (OSError, RuntimeError, ValueError) as exc:
         raise SystemExit(str(exc)) from exc
 
@@ -132,10 +135,13 @@ def _mesh_import(args: argparse.Namespace, session: Session) -> None:
     version = session.get(MapVersion, args.version)
     if version is None:
         raise SystemExit(f"versi peta id {args.version} tidak ada")
-    tmp_path: Path | None = None
+    # ponytail: pekerja mesh bisa mengklaim job di jeda antara pemeriksaan ini dan penulisan
+    # berkas; batas ini diterima tanpa kunci tambahan.
+    existing = session.exec(select(MeshJob).where(MeshJob.map_version_id == version.id)).first()
+    if existing is not None and existing.status == "running":
+        raise SystemExit(f"a mesh build is running for version {version.id}; wait for it to finish")
     try:
         data = args.path.read_bytes()
-        bmin, bmax = navmesh.glb_bounds(data)
         align = alignment.version_alignment(session, version, navgraph.maps_root())
         if align is None:
             raise ValueError(f"versi peta id {version.id} belum diselaraskan")
@@ -143,28 +149,12 @@ def _mesh_import(args: argparse.Namespace, session: Session) -> None:
         centers, _ = quick_align.load_model(run_dir(map_dir) / "sfm")
         cams_model = np.array(list(centers.values()), dtype=float).reshape(-1, 3)
         cams_g = floorplan.to_building(cams_model, align["meter_from_model"])
-        cov = navmesh.coverage(bmin, bmax, cams_g)
-        if cov < navmesh.MIN_MESH_COVERAGE:
-            raise ValueError(
-                f"cakupan kamera terlalu rendah: {cov:.3f} "
-                f"(< {navmesh.MIN_MESH_COVERAGE:.2f}, {len(cams_g)} kamera)"
-            )
-        dst = navmesh.mesh_path(map_dir)
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        with NamedTemporaryFile(
-            dir=dst.parent, prefix=".mesh-", suffix=".tmp", delete=False
-        ) as tmp:
-            tmp_path = Path(tmp.name)
-            tmp.write(data)
-        os.replace(tmp_path, dst)
-        tmp_path = None
-        sha = navmesh.file_sha256(dst)
-        print(f"mesh: {dst}")
-        print(f"sha256: {sha}")
-        print(f"coverage: {cov:.3f} ({len(cams_g)} kamera)")
+        result = navmesh.place_mesh(data, map_dir, cams_g)
+        mesh_jobs.record_import(session, version.id, align, result["sha256"])
+        print(f"mesh: {navmesh.mesh_path(map_dir)}")
+        print(f"sha256: {result['sha256']}")
+        print(f"coverage: {result['coverage']:.3f} ({result['cameras']} kamera)")
     except (OSError, RuntimeError, ValueError) as exc:
-        if tmp_path is not None:
-            tmp_path.unlink(missing_ok=True)
         raise SystemExit(str(exc)) from exc
 
 
@@ -354,6 +344,9 @@ def main():
                     f"align.json ikut dimuat saat versi id {v.id} diterbitkan (dashboard atau "
                     "'manage publish')."
                 )
+            if a.align:
+                if mesh_job := mesh_jobs.queue_mesh(s, v.id):
+                    print(f"mesh: {mesh_job.status} (job {mesh_job.id})")
         else:
             for v in s.exec(select(MapVersion).order_by(MapVersion.area_id, MapVersion.version)):
                 print(f"id {v.id}  {v.area_id} v{v.version}  {v.status:9}  {v.path}")

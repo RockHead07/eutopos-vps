@@ -7,8 +7,10 @@ Modul murni tanpa FastAPI dan tanpa database.
 import hashlib
 import json
 import math
+import os
 import struct
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 
 import numpy as np
 
@@ -233,3 +235,36 @@ def file_sha256(path: Path) -> str:
         while chunk := f.read(_CHUNK_BYTES):
             h.update(chunk)
     return h.hexdigest()
+
+
+def place_mesh(
+    data: bytes,
+    version_path: str | Path,
+    cams_g,
+    *,
+    tmp_prefix: str = ".mesh-",
+) -> dict:
+    """Validasi bounds serta cakupan kamera GLB, lalu tulis atomik ke `mesh.glb`."""
+    bmin, bmax = glb_bounds(data)
+    cov = coverage(bmin, bmax, cams_g)
+    if cov < MIN_MESH_COVERAGE:
+        raise ValueError(
+            f"cakupan kamera terlalu rendah: {cov:.3f} "
+            f"(< {MIN_MESH_COVERAGE:.2f}, {len(cams_g)} kamera)"
+        )
+    dst = mesh_path(version_path)
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path: Path | None = None
+    try:
+        with NamedTemporaryFile(
+            dir=dst.parent, prefix=tmp_prefix, suffix=".tmp", delete=False
+        ) as tmp:
+            tmp_path = Path(tmp.name)
+            tmp.write(data)
+        os.replace(tmp_path, dst)
+        tmp_path = None
+    except BaseException:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
+        raise
+    return {"sha256": file_sha256(dst), "coverage": cov, "cameras": len(cams_g)}

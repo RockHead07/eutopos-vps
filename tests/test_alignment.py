@@ -501,3 +501,71 @@ def test_quick_align_cli_requires_install_even_if_out_points_to_align(quick_alig
     with pytest.raises(SystemExit, match="--install"):
         manage.main()
     assert destination.read_bytes() == before
+
+
+def test_manage_align_queues_mesh(tmp_path, monkeypatch, capsys):
+    from sqlmodel import select
+
+    from server import mesh_jobs
+    from server.db import Area, MapJob, MeshJob
+    from tests.conftest import make_building
+
+    map_dir, _area_dir, src = layout(tmp_path)
+    engine = create_engine(f"sqlite:///{tmp_path / 'db.sqlite'}")
+    SQLModel.metadata.create_all(engine)
+    with Session(engine) as s:
+        bld = make_building(s)
+        s.add(Area(id="floor10", name="Lantai 10", building_id=bld.id))
+        s.commit()
+        vid = publish(s, register(s, "floor10", "Lantai 10", str(map_dir)).id).id
+        s.add(MapJob(area_id="floor10", map_version_id=vid, created_by="cli", status="done"))
+        s.commit()
+    monkeypatch.setattr(manage, "engine_from_env", lambda: engine)
+    monkeypatch.setenv("EUTOPOS_MAPS_ROOT", str(tmp_path / "maps"))
+    monkeypatch.setenv("EUTOPOS_MESH_AUTO", "1")
+    monkeypatch.setattr(
+        "sys.argv",
+        ["manage", "align", "--version", str(vid), "--align", str(src / "align.json")],
+    )
+    manage.main()
+    out = capsys.readouterr().out
+    with Session(engine) as s:
+        rows = s.exec(select(MeshJob).where(MeshJob.map_version_id == vid)).all()
+    assert len(rows) == 1
+    row = rows[0]
+    assert row.status == "queued"
+    assert row.align_hash == mesh_jobs.align_hash(GOOD_ALIGN)
+    assert f"mesh: queued (job {row.id})" in out
+
+    # Pemasangan navgraph saja tidak boleh memanggil queue_mesh.
+    monkeypatch.setattr(
+        "sys.argv",
+        ["manage", "align", "--version", str(vid), "--navgraph", str(src / "navgraph.json")],
+    )
+    manage.main()
+    nav_out = capsys.readouterr().out
+    assert "mesh:" not in nav_out
+
+
+def test_quick_align_install_queues_mesh(quick_align_cli, monkeypatch, capsys):
+    from sqlmodel import select
+
+    from server import mesh_jobs
+    from server.db import MapJob, MeshJob
+
+    engine, vid, destination, argv = quick_align_cli
+    with Session(engine) as s:
+        s.add(MapJob(area_id="floor10", map_version_id=vid, created_by="cli", status="done"))
+        s.commit()
+    monkeypatch.setenv("EUTOPOS_MESH_AUTO", "1")
+    monkeypatch.setattr("sys.argv", [*argv, "--install"])
+    manage.main()
+    out = capsys.readouterr().out
+    installed = alignment.AlignFile(destination).get()
+    with Session(engine) as s:
+        rows = s.exec(select(MeshJob).where(MeshJob.map_version_id == vid)).all()
+    assert len(rows) == 1
+    row = rows[0]
+    assert row.status == "queued"
+    assert row.align_hash == mesh_jobs.align_hash(installed)
+    assert f"mesh: queued (job {row.id})" in out

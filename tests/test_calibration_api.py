@@ -349,3 +349,69 @@ def test_revert_moves_content_back(client):
     assert room_xy(client) != pytest.approx((3.0, 1.0), abs=0.1)
     client.post(f"/api/alignments/{first}/revert", json={"base_alignment_id": second})
     assert room_xy(client) == pytest.approx((3.0, 1.0), abs=1e-6)
+
+
+def test_calibration_apply_queues_mesh(client, monkeypatch):
+    from server import mesh_jobs
+    from server.db import MapJob, MeshJob
+
+    with Session(client.engine) as s:
+        s.add(MapJob(area_id="floor10", map_version_id=1, created_by="test", status="done"))
+        s.commit()
+
+    monkeypatch.delenv("EUTOPOS_MESH_AUTO", raising=False)
+    sid = ready_set(client)
+    first_resp = apply(client, sid)
+    assert first_resp.status_code == 200, first_resp.text
+    first_id = first_resp.json()["alignment_id"]
+    with Session(client.engine) as s:
+        assert s.exec(select(MeshJob)).all() == []
+
+    monkeypatch.setenv("EUTOPOS_MESH_AUTO", "1")
+    other = ready_set(client, sim=other_truth())
+    second_resp = apply(client, other, base=first_id)
+    assert second_resp.status_code == 200, second_resp.text
+    expected_hash = mesh_jobs.align_hash(served(client))
+    with Session(client.engine) as s:
+        rows = s.exec(select(MeshJob)).all()
+    assert [(r.map_version_id, r.status, r.align_hash) for r in rows] == [
+        (1, "queued", expected_hash)
+    ]
+
+
+def test_calibration_revert_queues_mesh(client, monkeypatch):
+    from server import mesh_jobs
+    from server.db import MapJob, MeshJob
+
+    with Session(client.engine) as s:
+        s.add(MapJob(area_id="floor10", map_version_id=1, created_by="test", status="done"))
+        s.commit()
+
+    monkeypatch.setenv("EUTOPOS_MESH_AUTO", "1")
+    first_id = apply(client, ready_set(client)).json()["alignment_id"]
+    first_params = served(client)
+    second_id = apply(client, ready_set(client, sim=other_truth()), base=first_id).json()[
+        "alignment_id"
+    ]
+    second_params = served(client)
+    old_hash = mesh_jobs.align_hash(second_params)
+    reverted_hash = mesh_jobs.align_hash(first_params)
+    assert old_hash != reverted_hash
+
+    with Session(client.engine) as s:
+        row = s.exec(select(MeshJob).where(MeshJob.map_version_id == 1)).first()
+        if row is None:
+            row = MeshJob(map_version_id=1, status="done", align_hash=old_hash)
+        else:
+            row.status = "done"
+            row.align_hash = old_hash
+        s.add(row)
+        s.commit()
+
+    r = client.post(f"/api/alignments/{first_id}/revert", json={"base_alignment_id": second_id})
+    assert r.status_code == 200, r.text
+    with Session(client.engine) as s:
+        rows = s.exec(select(MeshJob)).all()
+    assert [(row.map_version_id, row.status, row.align_hash) for row in rows] == [
+        (1, "queued", reverted_hash)
+    ]
