@@ -71,7 +71,7 @@ $switch = @{ revision = $settings.revision; source = 'mesh' } | ConvertTo-Json -
 Invoke-RestMethod -Method Patch -Uri "$base/nav-settings" -ContentType 'application/json' -Body $switch
 ```
 
-- [ ] Buka [area uji lokal](http://127.0.0.1:8765/area/?id=floor10-dev), pilih 3D, tunggu status bake dan panel
+- [ ] Buka [area uji lokal](http://127.0.0.1:8765/area/?id=floor10-dev), tunggu status bake dan panel
   Masalah siap. Pastikan ada dua POI, nol objek, dan Radiologi berjarak sekitar 2,3 m serta terputus.
 - [ ] Pastikan `GET /nav-published` mengembalikan `walkable: null` dan `published_at: null`. Mulai dari Iso dengan
   pilihan kosong. Peserta melanjutkan T1 sampai T4 di sesi yang sama.
