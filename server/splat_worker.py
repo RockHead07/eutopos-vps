@@ -9,7 +9,6 @@ import os
 import re
 import shutil
 import subprocess
-import sys
 import time
 from datetime import UTC, datetime
 from pathlib import Path
@@ -17,10 +16,10 @@ from uuid import uuid4
 
 from sqlmodel import select
 
-from server import splat_jobs, splat_pipeline
+from server import gpu_jobs, splat_jobs, splat_pipeline
 from server.db import MapJob, MapVersion, SplatJob, engine_from_env
+from server.gpu_jobs import map_work_pending as map_work_pending
 from server.gpu_lock import gpu_lock
-from server.jobs import ERROR_MAX
 from server.worker import (
     DATA,
     MAPS,
@@ -222,39 +221,11 @@ def process(
         except Exception:
             pass  # Cleanup is best effort after the successful database commit.
     except Exception as exc:
-        try:
-            session.rollback()
-            msg = str(exc)[: ERROR_MAX // 2]
-            try:
-                tail = log_tail(log) if log is not None else ""
-            except Exception:
-                tail = ""
-            tail = tail[-(ERROR_MAX - len(msg) - 1) :]
-            splat_jobs.fail(session, job, f"{msg}\n{tail}".strip())
-        except Exception as failure:
-            # A deleted version may have CASCADE-deleted this job during training.
-            try:
-                session.rollback()
-            except Exception:
-                pass
-            detail = " ".join(str(failure).splitlines())
-            print(
-                f"warning: could not mark splat job failed: {detail}", file=sys.stderr, flush=True
-            )
-
-
-def map_work_pending(session) -> bool:
-    return (
-        session.exec(select(MapJob.id).where(MapJob.status.in_(["queued", "running"]))).first()
-        is not None
-    )
+        gpu_jobs.fail_with_log(session, splat_jobs.fail, job, exc, log, "splat", tail=log_tail)
 
 
 def claim_when_idle(session) -> SplatJob | None:
-    # A map queue that never empties can starve splats; accepted for v1.
-    if map_work_pending(session):
-        return None
-    return splat_jobs.claim_next(session)
+    return gpu_jobs.claim_when_idle(session, splat_jobs.claim_next)
 
 
 def main() -> None:
