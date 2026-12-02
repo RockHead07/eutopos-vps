@@ -1,5 +1,5 @@
-# Konteks build: pyproject.toml, uv.lock, server/, spike/, web/ (dashboard), tests/ dan tiga berkas deploy/
-# (autodeploy.sh, compose.yaml, Dockerfile.splat; ketiganya hanya dipakai tahap test).
+# Konteks build: pyproject.toml, uv.lock, server/, spike/, web/ (dashboard), tests/ dan empat berkas deploy/
+# (autodeploy.sh, compose.yaml, Dockerfile.splat, Dockerfile.mesh; keempatnya hanya dipakai tahap test).
 *
 !pyproject.toml
 !uv.lock
@@ -10,6 +10,7 @@
 !deploy/autodeploy.sh
 !deploy/compose.yaml
 !deploy/Dockerfile.splat
+!deploy/Dockerfile.mesh
 **/__pycache__
 web/node_modules
 web/.next
