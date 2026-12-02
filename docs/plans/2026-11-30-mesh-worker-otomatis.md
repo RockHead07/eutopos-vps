@@ -364,3 +364,8 @@ Step 0 dan task ini unduhan pertama masih terlalu lama.
 - [ ] `deploy/.env`: tambah `mesh` ke `COMPOSE_PROFILES`, `EUTOPOS_MESH_AUTO=1`, `EUTOPOS_SPLAT_AUTO=0`.
 - [ ] Bangun ulang mesh v3 lewat tombol, lalu bandingkan dengan HASIL Task 0; buka editor 3D di dashboard.
 - [ ] Satu map build baru dari aplikasi capture: mesh terantre dan selesai otomatis.
+- [ ] Setelah bangun ulang v3: `/tmp` di kontainer `mesh-worker` tidak berisi berkas `*.log.INFO.*` (glog ke stderr
+  lewat `GLOG_logtostderr=1`), dan `log.txt` job memuat baris log COLMAP. Uji 5c menemukan glog menulis dua berkas
+  per job ke `/tmp` kontainer.
+- [ ] Catatan: `place_mesh` menulis `mesh.glb` dengan mode 600 (berkas sementara). Aman selama semua layanan UID
+  1000; ubah ke 644 bila ada pembaca dengan UID lain.
