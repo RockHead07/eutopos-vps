@@ -84,13 +84,15 @@ function JobDetail() {
     [job, versions],
   );
 
-  // Perbarui jam tiap detik saat job atau Splat aktif agar durasi berjalan dan deteksi data terlambat tetap segar.
+  // Perbarui jam tiap detik saat job, Splat, atau mesh aktif agar durasi berjalan dan deteksi data terlambat tetap segar.
   const needsTick =
     job?.status === "running" ||
     job?.status === "uploading" ||
     job?.status === "queued" ||
     matchedVersion?.splat_status === "running" ||
     matchedVersion?.splat_status === "queued" ||
+    matchedVersion?.mesh_status === "running" ||
+    matchedVersion?.mesh_status === "queued" ||
     Boolean(error) ||
     (hasMapVersion && Boolean(versionsError));
 
@@ -156,7 +158,10 @@ function JobDetail() {
     hasMapVersion &&
     (Boolean(versionsError) ||
       (versionsUpdatedAt !== null &&
-        (matchedVersion?.splat_status === "running" || matchedVersion?.splat_status === "queued") &&
+        (matchedVersion?.splat_status === "running" ||
+          matchedVersion?.splat_status === "queued" ||
+          matchedVersion?.mesh_status === "running" ||
+          matchedVersion?.mesh_status === "queued") &&
         now - versionsUpdatedAt > STALE_AFTER_MS));
 
   const durationStr = formatDuration(job.started_at, job.finished_at, {

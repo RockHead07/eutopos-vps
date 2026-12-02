@@ -53,6 +53,13 @@ function baseVersion(overrides: Partial<Version> = {}): Version {
     splat_stage: null,
     splat_error: null,
     splat_summary: null,
+    mesh_status: null,
+    mesh_stage: null,
+    mesh_error: null,
+    mesh_finished_at: null,
+    mesh_stale: false,
+    mesh_waiting_alignment: false,
+    mesh_reason: null,
     ...overrides,
   };
 }
@@ -86,7 +93,7 @@ function syntheticTiles(layout: GraphLayoutMode): { tiles: Record<GraphNodeId, T
         reject: makeTile(col(4), row(3)),
         hold: makeTile(col(5), row(3)),
         pass: makeTile(col(6), row(3)),
-        splat: makeTile(col(5), row(4)),
+        mesh: makeTile(col(5), row(4)),
         publish: makeTile(col(6), row(4)),
       },
     };
@@ -108,7 +115,7 @@ function syntheticTiles(layout: GraphLayoutMode): { tiles: Record<GraphNodeId, T
         reject: makeTile(col(0), row(3)),
         hold: makeTile(col(1), row(3)),
         pass: makeTile(col(2), row(3)),
-        splat: makeTile(col(1), row(4)),
+        mesh: makeTile(col(1), row(4)),
         publish: makeTile(col(2), row(4)),
       },
     };
@@ -228,7 +235,7 @@ test("failed before gate stops animation, marks failed stage, leaves subsequent 
   assert.equal(model.nodes.build.reasonText, "command failed (exit 1): run.py");
   assert.equal(model.nodes.inspect.state, "pending");
   assert.equal(model.nodes.publish.state, "off");
-  assert.equal(model.nodes.splat.state, "off");
+  assert.equal(model.nodes.mesh.state, "off");
 });
 
 test("align skipped and align failed continue to gate and remain distinct from legacy missing align", () => {
@@ -294,7 +301,7 @@ test("gate reject stops post-reconstruction outputs and highlights only reject b
   assert.equal(model.nodes.hold.state, "off");
   assert.equal(model.nodes.pass.state, "off");
   assert.equal(model.nodes.publish.state, "off");
-  assert.equal(model.nodes.splat.state, "off");
+  assert.equal(model.nodes.mesh.state, "off");
 });
 
 test("a gate execution error leaves all decision branches unselected", () => {
@@ -311,12 +318,12 @@ test("a gate execution error leaves all decision branches unselected", () => {
   assert.equal(model.nodes.gate.statusCode, "failed");
   assert.equal(model.nodes.gate.reasonText, "Test photo worker stopped");
   assert.equal(model.wires.find((wire) => wire.id === "align-gate")?.state, "failed");
-  for (const id of ["reject", "hold", "pass", "splat", "publish"] as const) {
+  for (const id of ["reject", "hold", "pass", "mesh", "publish"] as const) {
     assert.equal(model.nodes[id].state, "off");
   }
 });
 
-test("gate hold highlights hold branch while preserving actual version and splat status", () => {
+test("gate hold highlights hold branch while preserving actual version and mesh status", () => {
   const job = baseJob({
     status: "done",
     stage: "gate",
@@ -335,7 +342,7 @@ test("gate hold highlights hold branch while preserving actual version and splat
   assert.equal(model.outputOrigin, "hold");
   assert.equal(model.nodes.hold.state, "warn");
   assert.equal(model.nodes.publish.statusCode, "version_candidate");
-  assert.equal(model.nodes.splat.statusCode, "splat_not_scheduled");
+  assert.equal(model.nodes.mesh.statusCode, "mesh_not_scheduled");
 });
 
 test("publish node shows published ONLY when matched version is published, and unknown when unavailable", () => {
@@ -369,7 +376,7 @@ test("publish failure preserves completed reconstruction stage history", () => {
   assert.equal(model.nodes.publish.state, "failed");
 });
 
-test("splat animates wire ONLY when running outside gpu_wait", () => {
+test("mesh animates wire ONLY when running with a stage", () => {
   const job = baseJob({
     status: "done",
     stage: "gate",
@@ -380,23 +387,35 @@ test("splat animates wire ONLY when running outside gpu_wait", () => {
     },
   });
 
-  const gpuWait = derivePipelineGraph({
+  const queued = derivePipelineGraph({
     job,
-    version: baseVersion({ splat_status: "running", splat_stage: "gpu_wait" }),
+    version: baseVersion({ mesh_status: "queued" }),
   });
-  assert.equal(gpuWait.wires.filter((w) => w.animated).length, 0);
+  assert.equal(queued.wires.filter((w) => w.animated).length, 0);
 
-  const train = derivePipelineGraph({
+  const starting = derivePipelineGraph({
     job,
-    version: baseVersion({ splat_status: "running", splat_stage: "train" }),
+    version: baseVersion({ mesh_status: "running", mesh_stage: null }),
+  });
+  assert.equal(starting.wires.filter((w) => w.animated).length, 0);
+
+  const dense = derivePipelineGraph({
+    job,
+    version: baseVersion({ mesh_status: "running", mesh_stage: "dense" }),
   });
   assert.deepEqual(
-    train.wires.filter((w) => w.animated).map((w) => w.id),
-    ["pass-splat"],
+    dense.wires.filter((w) => w.animated).map((w) => w.id),
+    ["pass-mesh"],
   );
+
+  const done = derivePipelineGraph({
+    job,
+    version: baseVersion({ mesh_status: "done", mesh_stage: "place" }),
+  });
+  assert.equal(done.wires.filter((w) => w.animated).length, 0);
 });
 
-test("stage_seconds preserves zero values and map totals stay separate from 3D training time", () => {
+test("stage_seconds preserves zero values and map totals", () => {
   const job = baseJob({
     status: "done",
     stage: "gate",
@@ -418,15 +437,14 @@ test("stage_seconds preserves zero values and map totals stay separate from 3D t
   });
   const version = baseVersion({
     status: "published",
-    splat_status: "done",
-    has_splat: true,
-    splat_summary: { gaussians: 250_000, psnr: 25.1, ssim: 0.85, lpips: 0.21, train_seconds: 960, built_at: "2026-11-27T01:40:00Z" },
+    mesh_status: "done",
+    mesh_stage: "place",
+    mesh_finished_at: "2026-11-27T01:40:00Z",
   });
   const model = derivePipelineGraph({ job, version });
   assert.equal(model.nodes.register.recordedSeconds, 0);
   assert.equal(model.timings.reconstructSeconds, 180);
   assert.equal(model.timings.totalSinceQueueSeconds, 222);
-  assert.equal(model.timings.splatTrainSeconds, 960);
 });
 
 test("stale polling pauses wire animation while preserving last known state", () => {
@@ -436,7 +454,7 @@ test("stale polling pauses wire animation while preserving last known state", ()
   assert.equal(staleModel.hasAnimatedWire, false);
 });
 
-test("version poll failure pauses Build 3D wire while job polling remains healthy", () => {
+test("version poll failure pauses Build 3D mesh wire while job polling remains healthy", () => {
   const job = baseJob({
     status: "done",
     stage: "gate",
@@ -446,13 +464,13 @@ test("version poll failure pauses Build 3D wire while job polling remains health
       gate: { decision: "publish", reasons: [], queries: 10, accepted: 10 },
     },
   });
-  const version = baseVersion({ status: "published", splat_status: "running", splat_stage: "train" });
+  const version = baseVersion({ status: "published", mesh_status: "running", mesh_stage: "dense" });
 
   const healthy = derivePipelineGraph({ job, version, isStale: false, isVersionStale: false });
-  assert.equal(healthy.nodes.splat.state, "active");
+  assert.equal(healthy.nodes.mesh.state, "active");
   assert.deepEqual(
     healthy.wires.filter((w) => w.animated).map((w) => w.id),
-    ["pass-splat"],
+    ["pass-mesh"],
   );
 
   const versionStale = derivePipelineGraph({
@@ -465,13 +483,13 @@ test("version poll failure pauses Build 3D wire while job polling remains health
   assert.equal(versionStale.isStale, false);
   assert.equal(versionStale.isVersionStale, true);
   assert.equal(versionStale.nodes.publish.statusCode, "version_published");
-  assert.equal(versionStale.nodes.splat.state, "active");
-  assert.equal(versionStale.wires.find((w) => w.id === "pass-splat")?.state, "active");
-  assert.equal(versionStale.wires.find((w) => w.id === "pass-splat")?.animated, false);
+  assert.equal(versionStale.nodes.mesh.state, "active");
+  assert.equal(versionStale.wires.find((w) => w.id === "pass-mesh")?.state, "active");
+  assert.equal(versionStale.wires.find((w) => w.id === "pass-mesh")?.animated, false);
   assert.equal(versionStale.hasAnimatedWire, false);
 });
 
-test("splat_status failed with has_splat true shows failed state and reason while noting existing asset separately", () => {
+test("mesh_status failed shows failed state, stage, finished time, and first error line", () => {
   const job = baseJob({
     status: "done",
     stage: "gate",
@@ -483,23 +501,21 @@ test("splat_status failed with has_splat true shows failed state and reason whil
   });
   const version = baseVersion({
     status: "published",
-    has_splat: true,
-    splat_status: "failed",
-    splat_stage: "train",
-    splat_error: "CUDA out of memory during rebuild\ntraceback...",
-    splat_summary: null,
+    mesh_status: "failed",
+    mesh_stage: "dense",
+    mesh_error: "CUDA out of memory during rebuild\ntraceback...",
+    mesh_finished_at: "2026-11-27T01:40:00Z",
   });
 
   const model = derivePipelineGraph({ job, version });
-  assert.equal(model.nodes.splat.state, "failed");
-  assert.equal(model.nodes.splat.statusCode, "splat_failed");
-  assert.equal(model.nodes.splat.splatStage, "train");
-  assert.equal(model.nodes.splat.splatTrainSeconds, null);
-  assert.equal(model.nodes.splat.reasonText, "CUDA out of memory during rebuild");
-  assert.equal(model.nodes.splat.hasExistingSplatAsset, true);
-  assert.equal(model.wires.find((w) => w.id === "pass-splat")?.state, "failed");
-  assert.equal(model.wires.find((w) => w.id === "pass-splat")?.animated, false);
-  assert.equal(model.defaultSelectedNode, "splat");
+  assert.equal(model.nodes.mesh.state, "failed");
+  assert.equal(model.nodes.mesh.statusCode, "mesh_failed");
+  assert.equal(model.nodes.mesh.meshStage, "dense");
+  assert.equal(model.nodes.mesh.meshFinishedAt, "2026-11-27T01:40:00Z");
+  assert.equal(model.nodes.mesh.reasonText, "CUDA out of memory during rebuild");
+  assert.equal(model.wires.find((w) => w.id === "pass-mesh")?.state, "failed");
+  assert.equal(model.wires.find((w) => w.id === "pass-mesh")?.animated, false);
+  assert.equal(model.defaultSelectedNode, "mesh");
 });
 
 test("buildPipelineWires emits zero overlapping shared segments across wide, medium, and narrow layouts", () => {
@@ -623,4 +639,178 @@ test("buildPipelineWires routes side rails strictly outside wide text labels", (
   });
   const videoBranch = medGeom.baseSegments.find((s) => s.id === "video-branch")!;
   assert.ok(videoBranch.points[1][0] < medCopies.video!.left, `Expected video-branch leftRail (${videoBranch.points[1][0]}) < copy.left (${medCopies.video!.left})`);
+});
+
+function donePublishedJob(overrides: Partial<Job> = {}): Job {
+  return baseJob({
+    status: "done",
+    stage: "gate",
+    map_version_id: 10,
+    summary: {
+      align: { status: "applied" },
+      gate: { decision: "publish", reasons: [], queries: 10, accepted: 10 },
+    },
+    ...overrides,
+  });
+}
+
+test("mesh node: queued -> wait / mesh_queued", () => {
+  const model = derivePipelineGraph({
+    job: donePublishedJob(),
+    version: baseVersion({ mesh_status: "queued" }),
+  });
+  assert.equal(model.nodes.mesh.state, "wait");
+  assert.equal(model.nodes.mesh.statusCode, "mesh_queued");
+  assert.equal(model.wires.find((w) => w.id === "pass-mesh")?.animated, false);
+});
+
+test("mesh node: running with stage -> active / mesh_running", () => {
+  const model = derivePipelineGraph({
+    job: donePublishedJob(),
+    version: baseVersion({ mesh_status: "running", mesh_stage: "texture" }),
+  });
+  assert.equal(model.nodes.mesh.state, "active");
+  assert.equal(model.nodes.mesh.statusCode, "mesh_running");
+  assert.equal(model.nodes.mesh.meshStage, "texture");
+  assert.equal(model.wires.find((w) => w.id === "pass-mesh")?.state, "active");
+  assert.equal(model.wires.find((w) => w.id === "pass-mesh")?.animated, true);
+});
+
+test("mesh node: running without stage -> wait / mesh_starting", () => {
+  const model = derivePipelineGraph({
+    job: donePublishedJob(),
+    version: baseVersion({ mesh_status: "running", mesh_stage: null }),
+  });
+  assert.equal(model.nodes.mesh.state, "wait");
+  assert.equal(model.nodes.mesh.statusCode, "mesh_starting");
+  assert.equal(model.wires.find((w) => w.id === "pass-mesh")?.animated, false);
+});
+
+test("mesh node: failed -> failed / mesh_failed with first error line", () => {
+  const model = derivePipelineGraph({
+    job: donePublishedJob(),
+    version: baseVersion({
+      mesh_status: "failed",
+      mesh_stage: "dense",
+      mesh_error: "insufficient free VRAM\nsecond line",
+      mesh_finished_at: "2026-11-27T02:00:00Z",
+    }),
+  });
+  assert.equal(model.nodes.mesh.state, "failed");
+  assert.equal(model.nodes.mesh.statusCode, "mesh_failed");
+  assert.equal(model.nodes.mesh.reasonText, "insufficient free VRAM");
+  assert.equal(model.nodes.mesh.meshStage, "dense");
+  assert.equal(model.nodes.mesh.meshFinishedAt, "2026-11-27T02:00:00Z");
+});
+
+test("mesh node: done and stale -> warn / mesh_stale", () => {
+  const model = derivePipelineGraph({
+    job: donePublishedJob(),
+    version: baseVersion({
+      mesh_status: "done",
+      mesh_stage: "place",
+      mesh_finished_at: "2026-11-27T02:00:00Z",
+      mesh_stale: true,
+    }),
+  });
+  assert.equal(model.nodes.mesh.state, "warn");
+  assert.equal(model.nodes.mesh.statusCode, "mesh_stale");
+  assert.equal(model.nodes.mesh.meshStage, "place");
+  assert.equal(model.nodes.mesh.meshFinishedAt, "2026-11-27T02:00:00Z");
+  assert.equal(model.wires.find((w) => w.id === "pass-mesh")?.state, "warn");
+  assert.equal(model.wires.find((w) => w.id === "pass-mesh")?.animated, false);
+});
+
+test("mesh node: done and fresh -> done / mesh_done", () => {
+  const model = derivePipelineGraph({
+    job: donePublishedJob(),
+    version: baseVersion({
+      mesh_status: "done",
+      mesh_stage: "place",
+      mesh_finished_at: "2026-11-27T02:00:00Z",
+      mesh_stale: false,
+    }),
+  });
+  assert.equal(model.nodes.mesh.state, "done");
+  assert.equal(model.nodes.mesh.statusCode, "mesh_done");
+  assert.equal(model.nodes.mesh.meshStage, "place");
+  assert.equal(model.nodes.mesh.meshFinishedAt, "2026-11-27T02:00:00Z");
+  assert.equal(model.wires.find((w) => w.id === "pass-mesh")?.state, "done");
+  assert.equal(model.wires.find((w) => w.id === "pass-mesh")?.animated, false);
+});
+
+test("mesh node: null and waiting alignment -> wait / mesh_waiting_alignment", () => {
+  const model = derivePipelineGraph({
+    job: donePublishedJob(),
+    version: baseVersion({
+      mesh_status: null,
+      mesh_waiting_alignment: true,
+      mesh_reason: "mesh_waiting_alignment",
+    }),
+  });
+  assert.equal(model.nodes.mesh.state, "wait");
+  assert.equal(model.nodes.mesh.statusCode, "mesh_waiting_alignment");
+  assert.equal(model.wires.find((w) => w.id === "pass-mesh")?.state, "idle");
+  assert.equal(model.wires.find((w) => w.id === "pass-mesh")?.animated, false);
+});
+
+test("mesh node: null and mesh_no_frames -> optional / mesh_no_frames", () => {
+  const model = derivePipelineGraph({
+    job: donePublishedJob(),
+    version: baseVersion({
+      mesh_status: null,
+      mesh_waiting_alignment: false,
+      mesh_reason: "mesh_no_frames",
+    }),
+  });
+  assert.equal(model.nodes.mesh.state, "optional");
+  assert.equal(model.nodes.mesh.statusCode, "mesh_no_frames");
+  assert.equal(model.wires.find((w) => w.id === "pass-mesh")?.state, "off");
+  assert.equal(model.wires.find((w) => w.id === "pass-mesh")?.animated, false);
+});
+
+test("mesh node: null otherwise -> optional / mesh_not_scheduled, and no map_version_id -> optional / mesh_optional", () => {
+  const notScheduled = derivePipelineGraph({
+    job: donePublishedJob(),
+    version: baseVersion({ mesh_status: null, mesh_waiting_alignment: false, mesh_reason: null }),
+  });
+  assert.equal(notScheduled.nodes.mesh.state, "optional");
+  assert.equal(notScheduled.nodes.mesh.statusCode, "mesh_not_scheduled");
+
+  const noVersion = derivePipelineGraph({
+    job: donePublishedJob({ map_version_id: null }),
+    version: null,
+  });
+  assert.equal(noVersion.nodes.mesh.state, "optional");
+  assert.equal(noVersion.nodes.mesh.statusCode, "mesh_optional");
+});
+
+test("splat status never changes the Build 3D node", () => {
+  const job = donePublishedJob();
+  const splatCases: Array<Partial<Version>> = [
+    { has_splat: false, splat_status: null, splat_stage: null, splat_error: null },
+    { has_splat: false, splat_status: "queued", splat_stage: null, splat_error: null },
+    { has_splat: false, splat_status: "running", splat_stage: "train", splat_error: null },
+    { has_splat: true, splat_status: "running", splat_stage: "train", splat_error: null },
+    { has_splat: false, splat_status: "failed", splat_stage: "train", splat_error: "splat oom" },
+    { has_splat: true, splat_status: "failed", splat_stage: "train", splat_error: "splat oom" },
+    { has_splat: false, splat_status: "done", splat_stage: "place", splat_error: null },
+    { has_splat: true, splat_status: "done", splat_stage: "place", splat_error: null },
+  ];
+
+  for (const fixedMesh of [
+    { mesh_status: null, mesh_stage: null, mesh_error: null, mesh_finished_at: null, mesh_stale: false, mesh_waiting_alignment: false, mesh_reason: null } as Partial<Version>,
+    { mesh_status: "done", mesh_stage: "place", mesh_error: null, mesh_finished_at: "2026-11-27T02:00:00Z", mesh_stale: false, mesh_waiting_alignment: false, mesh_reason: null } as Partial<Version>,
+  ]) {
+    const baseline = derivePipelineGraph({ job, version: baseVersion({ ...fixedMesh, ...splatCases[0] }) });
+    const { matchedVersion: _baseVer, ...baseMeshNode } = baseline.nodes.mesh;
+    const baseWire = baseline.wires.find((w) => w.id === "pass-mesh");
+
+    for (const sc of splatCases.slice(1)) {
+      const m = derivePipelineGraph({ job, version: baseVersion({ ...fixedMesh, ...sc }) });
+      const { matchedVersion: _curVer, ...curMeshNode } = m.nodes.mesh;
+      assert.deepEqual(curMeshNode, baseMeshNode);
+      assert.deepEqual(m.wires.find((w) => w.id === "pass-mesh"), baseWire);
+    }
+  }
 });

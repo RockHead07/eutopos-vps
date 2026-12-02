@@ -24,7 +24,7 @@ export const GRAPH_NODE_ORDER = [
   "hold",
   "pass",
   "publish",
-  "splat",
+  "mesh",
 ] as const;
 
 export type GraphNodeId = (typeof GRAPH_NODE_ORDER)[number];
@@ -81,12 +81,10 @@ export type GraphNodeModel = {
   gateSummary?: GateSummary | null;
   /** Versi aktual yang cocok untuk node Publikasi / Ditahan / Build 3D. */
   matchedVersion?: Version | null;
-  /** Tahap Splat saat berjalan/gagal (misalnya `gpu_wait`, `train`). */
-  splatStage?: string | null;
-  /** Durasi training 3D terpisah dari total peta (`splat_summary.train_seconds`). */
-  splatTrainSeconds?: number | null;
-  /** True bila versi masih memiliki aset Splat 3D dari build sebelumnya (misalnya saat rebuild gagal). */
-  hasExistingSplatAsset?: boolean;
+  /** Tahap mesh saat berjalan/gagal/selesai (misalnya `dense`, `texture`, `place`). */
+  meshStage?: string | null;
+  /** Waktu selesai job mesh (ISO string) bila tersedia. */
+  meshFinishedAt?: string | null;
 };
 
 export type GraphTimings = {
@@ -98,8 +96,6 @@ export type GraphTimings = {
   totalSinceQueueSeconds: number | null;
   /** Durasi berjalan sejak `started_at` saat job berstatus `running`. */
   runningSinceStartSeconds: number | null;
-  /** Durasi training 3D terpisah dari total peta. */
-  splatTrainSeconds: number | null;
 };
 
 export type PipelineSummaryTone = "ok" | "live" | "warn" | "bad" | "idle";
@@ -262,7 +258,6 @@ function firstErrorLine(error: string | null | undefined): string | null {
 
 export function derivePipelineTimings(
   job: Job,
-  version: Version | null,
   nowMs?: number,
 ): GraphTimings {
   const proc = job.summary?.report?.processing;
@@ -288,17 +283,12 @@ export function derivePipelineTimings(
     }
   }
 
-  const splatTrainSeconds = isFiniteNumber(version?.splat_summary?.train_seconds)
-    ? version.splat_summary.train_seconds
-    : null;
-
   return {
     queueSeconds,
     gpuWaitSeconds,
     reconstructSeconds,
     totalSinceQueueSeconds,
     runningSinceStartSeconds,
-    splatTrainSeconds,
   };
 }
 
@@ -320,7 +310,7 @@ export function derivePipelineGraph(input: DerivePipelineGraphInput): PipelineGr
   const align = job.summary?.align ?? null;
   const gate = extractGateSummary(job);
   const buildSubsteps = extractBuildSubsteps(job);
-  const timings = derivePipelineTimings(job, version, nowMs);
+  const timings = derivePipelineTimings(job, nowMs);
 
   const publishFailedAtJobStage = status === "failed" && stage === "publish";
   const gateDecision = gate?.decision ?? null;
@@ -554,59 +544,67 @@ export function derivePipelineGraph(input: DerivePipelineGraphInput): PipelineGr
     }
   }
 
-  // 5. Keluaran Build 3D (status job Splat independen)
-  let splatState: NodeVisualState = "pending";
-  let splatStatusCode = "waiting_map";
-  let splatReason: string | null = null;
-  let splatStage: string | null = null;
+  // 5. Keluaran Build 3D (status job mesh independen)
+  let meshState: NodeVisualState = "pending";
+  let meshStatusCode = "waiting_map";
+  let meshReason: string | null = null;
+  let meshStage: string | null = null;
+  let meshFinishedAt: string | null = null;
 
   if (isGateRejected) {
-    splatState = "off";
-    splatStatusCode = "blocked_by_gate";
+    meshState = "off";
+    meshStatusCode = "blocked_by_gate";
   } else if (status === "failed" && !publishFailedAtJobStage) {
-    splatState = "off";
-    splatStatusCode = "not_reached";
+    meshState = "off";
+    meshStatusCode = "not_reached";
   } else if (!jobFinishedWithoutReject && !publishFailedAtJobStage) {
-    splatState = "pending";
-    splatStatusCode = "waiting_map";
+    meshState = "pending";
+    meshStatusCode = "waiting_map";
   } else if (job.map_version_id == null) {
-    splatState = "optional";
-    splatStatusCode = "splat_optional";
+    meshState = "optional";
+    meshStatusCode = "mesh_optional";
   } else if (version === null) {
     if (versionLoading && !versionError) {
-      splatState = "wait";
-      splatStatusCode = "version_loading";
+      meshState = "wait";
+      meshStatusCode = "version_loading";
     } else {
-      splatState = "unknown";
-      splatStatusCode = "version_unknown";
-      splatReason = versionError ?? null;
+      meshState = "unknown";
+      meshStatusCode = "version_unknown";
+      meshReason = versionError ?? null;
     }
   } else {
-    splatStage = version.splat_stage ?? null;
-    if (version.splat_status === "queued") {
-      splatState = "wait";
-      splatStatusCode = "splat_queued";
-    } else if (version.splat_status === "running") {
-      if (version.splat_stage === "gpu_wait") {
-        splatState = "wait";
-        splatStatusCode = "splat_gpu_wait";
-      } else if (version.splat_stage) {
-        splatState = "active";
-        splatStatusCode = "splat_running";
+    meshStage = version.mesh_stage ?? null;
+    meshFinishedAt = version.mesh_finished_at ?? null;
+    if (version.mesh_status === "queued") {
+      meshState = "wait";
+      meshStatusCode = "mesh_queued";
+    } else if (version.mesh_status === "running") {
+      if (version.mesh_stage) {
+        meshState = "active";
+        meshStatusCode = "mesh_running";
       } else {
-        splatState = "wait";
-        splatStatusCode = "splat_starting";
+        meshState = "wait";
+        meshStatusCode = "mesh_starting";
       }
-    } else if (version.splat_status === "failed") {
-      splatState = "failed";
-      splatStatusCode = "splat_failed";
-      splatReason = firstErrorLine(version.splat_error);
-    } else if (version.splat_status === "done" || version.has_splat) {
-      splatState = "done";
-      splatStatusCode = "splat_done";
+    } else if (version.mesh_status === "failed") {
+      meshState = "failed";
+      meshStatusCode = "mesh_failed";
+      meshReason = firstErrorLine(version.mesh_error);
+    } else if (version.mesh_status === "done" && version.mesh_stale) {
+      meshState = "warn";
+      meshStatusCode = "mesh_stale";
+    } else if (version.mesh_status === "done") {
+      meshState = "done";
+      meshStatusCode = "mesh_done";
+    } else if (version.mesh_status == null && version.mesh_waiting_alignment) {
+      meshState = "wait";
+      meshStatusCode = "mesh_waiting_alignment";
+    } else if (version.mesh_status == null && version.mesh_reason === "mesh_no_frames") {
+      meshState = "optional";
+      meshStatusCode = "mesh_no_frames";
     } else {
-      splatState = "optional";
-      splatStatusCode = "splat_not_scheduled";
+      meshState = "optional";
+      meshStatusCode = "mesh_not_scheduled";
     }
   }
 
@@ -742,19 +740,18 @@ export function derivePipelineGraph(input: DerivePipelineGraphInput): PipelineGr
       reasonCodes: [],
       matchedVersion: version,
     },
-    splat: {
-      id: "splat",
+    mesh: {
+      id: "mesh",
       group: "output",
-      state: splatState,
+      state: meshState,
       recordedSeconds: null,
       showStageDuration: false,
-      statusCode: splatStatusCode,
-      reasonText: splatReason,
+      statusCode: meshStatusCode,
+      reasonText: meshReason,
       reasonCodes: [],
       matchedVersion: version,
-      splatStage,
-      splatTrainSeconds: timings.splatTrainSeconds,
-      hasExistingSplatAsset: Boolean(version?.has_splat),
+      meshStage,
+      meshFinishedAt,
     },
   };
 
@@ -851,21 +848,23 @@ export function derivePipelineGraph(input: DerivePipelineGraphInput): PipelineGr
     publishWireState = gateDecision === "hold" ? "warn" : "done";
   }
 
-  let splatWireState: WireVisualState = "idle";
-  let splatWireAnimated = false;
+  let meshWireState: WireVisualState = "idle";
+  let meshWireAnimated = false;
   if (isGateRejected || (status === "failed" && !publishFailedAtJobStage)) {
-    splatWireState = "off";
-  } else if (splatState === "active") {
-    splatWireState = "active";
-    splatWireAnimated = !isStale && !isVersionStale;
-  } else if (splatState === "done") {
-    splatWireState = "done";
-  } else if (splatState === "failed") {
-    splatWireState = "failed";
-  } else if (splatState === "wait") {
-    splatWireState = "idle";
-  } else if (splatState === "optional") {
-    splatWireState = "off";
+    meshWireState = "off";
+  } else if (meshState === "active") {
+    meshWireState = "active";
+    meshWireAnimated = !isStale && !isVersionStale;
+  } else if (meshState === "done") {
+    meshWireState = "done";
+  } else if (meshState === "warn") {
+    meshWireState = "warn";
+  } else if (meshState === "failed") {
+    meshWireState = "failed";
+  } else if (meshState === "wait") {
+    meshWireState = "idle";
+  } else if (meshState === "optional") {
+    meshWireState = "off";
   }
 
   wires.push(
@@ -877,11 +876,11 @@ export function derivePipelineGraph(input: DerivePipelineGraphInput): PipelineGr
       animated: false,
     },
     {
-      id: `${outputOrigin}-splat`,
+      id: `${outputOrigin}-mesh`,
       from: outputOrigin,
-      to: "splat",
-      state: splatWireState,
-      animated: splatWireAnimated,
+      to: "mesh",
+      state: meshWireState,
+      animated: meshWireAnimated,
     },
   );
 
@@ -942,8 +941,8 @@ export function derivePipelineGraph(input: DerivePipelineGraphInput): PipelineGr
     defaultSelectedNode = "publish";
   } else if (status === "failed" && isCoreStage(stage)) {
     defaultSelectedNode = stage;
-  } else if (splatState === "active" || splatState === "failed") {
-    defaultSelectedNode = "splat";
+  } else if (meshState === "active" || meshState === "failed") {
+    defaultSelectedNode = "mesh";
   } else if (gateDecision === "hold") {
     defaultSelectedNode = "hold";
   } else if (status === "done") {

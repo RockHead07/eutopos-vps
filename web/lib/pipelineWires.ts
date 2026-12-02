@@ -285,9 +285,9 @@ export function buildPipelineWires(params: {
   const gHold = wireById.get("gate-hold");
   const gPass = wireById.get("gate-pass");
   const pubSpec = wireById.get(`${outputOrigin}-publish`);
-  const splatSpec = wireById.get(`${outputOrigin}-splat`);
+  const meshSpec = wireById.get(`${outputOrigin}-mesh`);
   const legacyBypassActive =
-    !outputsBlockedByGate && outputOrigin === "gate" && Boolean(pubSpec && splatSpec && tiles.publish && tiles.splat);
+    !outputsBlockedByGate && outputOrigin === "gate" && Boolean(pubSpec && meshSpec && tiles.publish && tiles.mesh);
   let legacyWideGateRailX: number | null = null;
   let legacyMedGateRailX: number | null = null;
 
@@ -299,7 +299,7 @@ export function buildPipelineWires(params: {
     const og = outerOf("gate")!;
     const gateBranchState = higherState(gPass.state, gHold.state, gReject.state);
     const outBranchState =
-      legacyBypassActive && pubSpec && splatSpec ? higherState(pubSpec.state, splatSpec.state) : "off";
+      legacyBypassActive && pubSpec && meshSpec ? higherState(pubSpec.state, meshSpec.state) : "off";
 
     if (layout === "wide") {
       const pg = getPort("gate", "r")!;
@@ -359,13 +359,13 @@ export function buildPipelineWires(params: {
   // 4. Cabang keluaran pasca-rekonstruksi (Publikasi peta & Build 3D), berhenti saat ditolak di Gate
   const toTile = tiles[outputOrigin];
   const tPub = tiles.publish;
-  const tSplat = tiles.splat;
+  const tMesh = tiles.mesh;
 
-  if (!outputsBlockedByGate && pubSpec && splatSpec && toTile && tPub && tSplat) {
+  if (!outputsBlockedByGate && pubSpec && meshSpec && toTile && tPub && tMesh) {
     if (layout === "wide" || layout === "medium") {
       const pPub = getPort("publish", "t")!;
-      const pSplat = getPort("splat", "t")!;
-      const busY = gapBusY(["reject", "hold", "pass"], ["splat", "publish"]);
+      const pMesh = getPort("mesh", "t")!;
+      const busY = gapBusY(["reject", "hold", "pass"], ["mesh", "publish"]);
       const oOrig = outerOf(outputOrigin)!;
 
       if (outputOrigin === "pass") {
@@ -375,12 +375,12 @@ export function buildPipelineWires(params: {
         addSeg(
           "output-trunk",
           [pOrig, [railX, toTile.cy], [railX, busY], [tPub.cx, busY]],
-          higherState(pubSpec.state, splatSpec.state),
+          higherState(pubSpec.state, meshSpec.state),
         );
         addSeg("output-publish", [[tPub.cx, busY], pPub], pubSpec.state);
-        addSeg("output-splat", [[tPub.cx, busY], [tSplat.cx, busY], pSplat], splatSpec.state);
-        if (splatSpec.animated) {
-          addFlow(splatSpec.id, [pOrig, [railX, toTile.cy], [railX, busY], [tSplat.cx, busY], pSplat]);
+        addSeg("output-mesh", [[tPub.cx, busY], [tMesh.cx, busY], pMesh], meshSpec.state);
+        if (meshSpec.animated) {
+          addFlow(meshSpec.id, [pOrig, [railX, toTile.cy], [railX, busY], [tMesh.cx, busY], pMesh]);
         }
       } else if (outputOrigin === "hold") {
         const pOrig = getPort("hold", "r")!;
@@ -389,11 +389,11 @@ export function buildPipelineWires(params: {
           oPass && oPass.left - oOrig.right >= 6
             ? (oOrig.right + oPass.left) / 2
             : oOrig.right + 12;
-        addSeg("output-trunk", [pOrig, [midX, toTile.cy], [midX, busY]], higherState(pubSpec.state, splatSpec.state));
-        addSeg("output-splat", [[midX, busY], [tSplat.cx, busY], pSplat], splatSpec.state);
+        addSeg("output-trunk", [pOrig, [midX, toTile.cy], [midX, busY]], higherState(pubSpec.state, meshSpec.state));
+        addSeg("output-mesh", [[midX, busY], [tMesh.cx, busY], pMesh], meshSpec.state);
         addSeg("output-publish", [[midX, busY], [tPub.cx, busY], pPub], pubSpec.state);
-        if (splatSpec.animated) {
-          addFlow(splatSpec.id, [pOrig, [midX, toTile.cy], [midX, busY], [tSplat.cx, busY], pSplat]);
+        if (meshSpec.animated) {
+          addFlow(meshSpec.id, [pOrig, [midX, toTile.cy], [midX, busY], [tMesh.cx, busY], pMesh]);
         }
       } else {
         // Job lama tanpa Gate: lanjut dari ujung stub Gate lewat rel luar tanpa tumpang tindih stroke
@@ -408,12 +408,12 @@ export function buildPipelineWires(params: {
           addSeg(
             "output-trunk",
             [startPt, [railX, toTile.cy], [railX, busY], [tPub.cx, busY]],
-            higherState(pubSpec.state, splatSpec.state),
+            higherState(pubSpec.state, meshSpec.state),
           );
           addSeg("output-publish", [[tPub.cx, busY], pPub], pubSpec.state);
-          addSeg("output-splat", [[tPub.cx, busY], [tSplat.cx, busY], pSplat], splatSpec.state);
-          if (splatSpec.animated) {
-            addFlow(splatSpec.id, [pOrig, [railX, toTile.cy], [railX, busY], [tSplat.cx, busY], pSplat]);
+          addSeg("output-mesh", [[tPub.cx, busY], [tMesh.cx, busY], pMesh], meshSpec.state);
+          if (meshSpec.animated) {
+            addFlow(meshSpec.id, [pOrig, [railX, toTile.cy], [railX, busY], [tMesh.cx, busY], pMesh]);
           }
         } else {
           const pOrig = getPort("gate", "l")!;
@@ -425,13 +425,13 @@ export function buildPipelineWires(params: {
           );
           addSeg(
             "output-trunk",
-            [startPt, [railX, toTile.cy], [railX, busY], [tSplat.cx, busY]],
-            higherState(pubSpec.state, splatSpec.state),
+            [startPt, [railX, toTile.cy], [railX, busY], [tMesh.cx, busY]],
+            higherState(pubSpec.state, meshSpec.state),
           );
-          addSeg("output-splat", [[tSplat.cx, busY], pSplat], splatSpec.state);
-          addSeg("output-publish", [[tSplat.cx, busY], [tPub.cx, busY], pPub], pubSpec.state);
-          if (splatSpec.animated) {
-            addFlow(splatSpec.id, [pOrig, [railX, toTile.cy], [railX, busY], [tSplat.cx, busY], pSplat]);
+          addSeg("output-mesh", [[tMesh.cx, busY], pMesh], meshSpec.state);
+          addSeg("output-publish", [[tMesh.cx, busY], [tPub.cx, busY], pPub], pubSpec.state);
+          if (meshSpec.animated) {
+            addFlow(meshSpec.id, [pOrig, [railX, toTile.cy], [railX, busY], [tMesh.cx, busY], pMesh]);
           }
         }
       }
@@ -439,19 +439,19 @@ export function buildPipelineWires(params: {
       // Narrow / mobile: keluar dari port bawah origin -> rel kiri luar (-22 px) -> cabang ke Publikasi dan Build 3D
       const pOrig = getPort(outputOrigin, "b")!;
       const pPub = getPort("publish", "l")!;
-      const pSplat = getPort("splat", "l")!;
+      const pMesh = getPort("mesh", "l")!;
       const dropY = toTile.bottom + 6;
-      const railX = Math.max(6, Math.min(toTile.left, tPub.left, tSplat.left) - 22);
+      const railX = Math.max(6, Math.min(toTile.left, tPub.left, tMesh.left) - 22);
 
       addSeg(
         "output-trunk",
         [pOrig, [toTile.cx, dropY], [railX, dropY], [railX, tPub.cy]],
-        higherState(pubSpec.state, splatSpec.state),
+        higherState(pubSpec.state, meshSpec.state),
       );
       addSeg("output-publish", [[railX, tPub.cy], pPub], pubSpec.state);
-      addSeg("output-splat", [[railX, tPub.cy], [railX, tSplat.cy], pSplat], splatSpec.state);
-      if (splatSpec.animated) {
-        addFlow(splatSpec.id, [pOrig, [toTile.cx, dropY], [railX, dropY], [railX, tSplat.cy], pSplat]);
+      addSeg("output-mesh", [[railX, tPub.cy], [railX, tMesh.cy], pMesh], meshSpec.state);
+      if (meshSpec.animated) {
+        addFlow(meshSpec.id, [pOrig, [toTile.cx, dropY], [railX, dropY], [railX, tMesh.cy], pMesh]);
       }
     }
   }

@@ -4,7 +4,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import type { ReactNode } from "react";
 import { Panel } from "@/components/Panel";
 import type { Job, Version } from "@/lib/api";
-import { useFormatNumber, useLocale, useT } from "@/lib/i18n";
+import { useFormatDate, useFormatNumber, useLocale, useT } from "@/lib/i18n";
 import type { TranslationKey } from "@/lib/i18n";
 import {
   GRAPH_NODE_ORDER,
@@ -124,7 +124,7 @@ function nodeTitle(id: GraphNodeId, t: (k: TranslationKey) => string): string {
     hold: "pgraph.node.hold",
     pass: "pgraph.node.pass",
     publish: "pgraph.node.publish",
-    splat: "pgraph.node.splat",
+    mesh: "pgraph.node.mesh",
   };
   return t(map[id]);
 }
@@ -143,7 +143,7 @@ function nodeDesc(id: GraphNodeId, t: (k: TranslationKey) => string): string {
     hold: "pgraph.desc.hold",
     pass: "pgraph.desc.pass",
     publish: "pgraph.desc.publish",
-    splat: "pgraph.desc.splat",
+    mesh: "pgraph.desc.mesh",
   };
   return t(map[id]);
 }
@@ -213,23 +213,27 @@ function translateStatusCode(
       return t("pgraph.status.rejected");
     case "publish_failed":
       return t("pgraph.status.publishFailed");
-    case "splat_queued":
-      return t("splat.status.queued");
-    case "splat_gpu_wait":
-      return t("pgraph.status.waitingGpu");
-    case "splat_running":
-      return node.splatStage
-        ? t("pgraph.status.splatStage", { stage: node.splatStage })
-        : t("splat.status.running");
-    case "splat_starting":
-      return t("splat.status.running");
-    case "splat_done":
+    case "mesh_queued":
+      return t("mesh.status.queued");
+    case "mesh_running":
+      return node.meshStage
+        ? t("pgraph.status.meshStage", { stage: node.meshStage })
+        : t("mesh.status.running");
+    case "mesh_starting":
+      return t("mesh.status.running");
+    case "mesh_done":
       return t("pipeline.completed");
-    case "splat_failed":
+    case "mesh_stale":
+      return t("pgraph.status.meshStale");
+    case "mesh_failed":
       return t("pipeline.failed");
-    case "splat_optional":
+    case "mesh_waiting_alignment":
+      return t("mesh.status.waitingAlignment");
+    case "mesh_no_frames":
+      return t("pgraph.status.meshNoFrames");
+    case "mesh_optional":
       return t("pgraph.status.optional");
-    case "splat_not_scheduled":
+    case "mesh_not_scheduled":
       return t("pgraph.status.notScheduled");
     default:
       return t("pipeline.pending");
@@ -279,9 +283,6 @@ function compactMetaText(
     if (node.state === "pending") return `${sym} ${dur}`;
     return `${sym} ${statusLabel} · ${dur}`;
   }
-  if (node.id === "splat" && node.state === "done" && node.splatTrainSeconds != null) {
-    return `${sym} ${formatSecondsText(node.splatTrainSeconds, t, fmt)}`;
-  }
   return `${sym} ${statusLabel}`;
 }
 
@@ -309,6 +310,7 @@ export function PipelineStageIndicator({
   const t = useT();
   const { locale } = useLocale();
   const fmt = useFormatNumber();
+  const formatDate = useFormatDate();
   const reducedMotion = usePrefersReducedMotion();
   const [userPaused, setUserPaused] = useState(false);
 
@@ -487,9 +489,6 @@ export function PipelineStageIndicator({
     const stageDur = node.showStageDuration ? formatSecondsText(node.recordedSeconds, t, fmt) : null;
     const ariaParts = [title, statusLabel];
     if (stageDur) ariaParts.push(stageDur);
-    else if (node.id === "splat" && node.splatTrainSeconds != null) {
-      ariaParts.push(formatSecondsText(node.splatTrainSeconds, t, fmt));
-    }
 
     return (
       <button
@@ -659,7 +658,7 @@ export function PipelineStageIndicator({
 
             <h3 className="sr-only">{t("pgraph.group.outputs")}</h3>
             {renderNode("publish")}
-            {renderNode("splat")}
+            {renderNode("mesh")}
           </div>
         </div>
 
@@ -782,48 +781,30 @@ export function PipelineStageIndicator({
             </dl>
           )}
 
-          {selectedNode.id === "splat" && selectedNode.state === "failed" && selectedNode.hasExistingSplatAsset && (
-            <p className="pgraph-detail-meta" data-existing-splat-note="true">
-              {t("pgraph.detail.existingSplatAssetNote")}
+          {selectedNode.id === "mesh" && selectedNode.statusCode === "mesh_stale" && (
+            <p className="pgraph-detail-meta" data-mesh-stale-note="true">
+              {t("pgraph.detail.meshStaleNote")}
             </p>
           )}
 
-          {selectedNode.id === "splat" && (
+          {selectedNode.id === "mesh" && (selectedNode.meshStage || selectedNode.meshFinishedAt) && (
             <dl className="pgraph-substeps">
-              {selectedNode.state === "failed" && selectedNode.hasExistingSplatAsset && (
-                <div>
-                  <dt>{t("pgraph.detail.previousSplatAsset")}</dt>
-                  <dd>{t("pgraph.detail.previousSplatAssetAvailable")}</dd>
-                </div>
-              )}
-              {selectedNode.splatStage && (
+              {selectedNode.meshStage && (
                 <div>
                   <dt>
                     {selectedNode.state === "failed"
-                      ? t("pgraph.detail.splatFailedStage")
-                      : selectedNode.state === "done"
-                        ? t("pgraph.detail.splatLastStage")
-                        : t("pgraph.detail.splatStage")}
+                      ? t("pgraph.detail.meshFailedStage")
+                      : selectedNode.state === "done" || selectedNode.state === "warn"
+                        ? t("pgraph.detail.meshLastStage")
+                        : t("pgraph.detail.meshStage")}
                   </dt>
-                  <dd className="font-mono">{selectedNode.splatStage}</dd>
+                  <dd className="font-mono">{selectedNode.meshStage}</dd>
                 </div>
               )}
-              {selectedNode.splatTrainSeconds != null && (
+              {selectedNode.meshFinishedAt && (
                 <div>
-                  <dt>{t("pgraph.detail.splatTrainTime")}</dt>
-                  <dd className="num">{formatSecondsText(selectedNode.splatTrainSeconds, t, fmt)}</dd>
-                </div>
-              )}
-              {selectedNode.matchedVersion?.splat_summary?.gaussians != null && (
-                <div>
-                  <dt>{t("maps.splatGaussians")}</dt>
-                  <dd className="num">{fmt(selectedNode.matchedVersion.splat_summary.gaussians, 0)}</dd>
-                </div>
-              )}
-              {selectedNode.matchedVersion?.splat_summary?.psnr != null && (
-                <div>
-                  <dt>PSNR</dt>
-                  <dd className="num">{fmt(selectedNode.matchedVersion.splat_summary.psnr, 2)} dB</dd>
+                  <dt>{t("pgraph.detail.meshFinishedAt")}</dt>
+                  <dd className="num">{formatDate(selectedNode.meshFinishedAt)}</dd>
                 </div>
               )}
             </dl>
