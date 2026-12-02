@@ -329,6 +329,8 @@ export const id: Record<TranslationKey, string> = {
   "area.pageTitle": "Ruangan dan rute · {id}",
   "editor3d.meshMissing": "Area ini belum punya mesh",
   "editor3d.updating": "Memperbarui",
+  "editor3d.downloading": "Mengunduh mesh {loaded} / {total} MB",
+  "editor3d.downloadingUnknown": "Mengunduh mesh {loaded} MB",
   "editor3d.baked": "{cells} sel walkable · {area} m² · Lantai {floor} m · Bake {ms} ms",
   "editor3d.error": "Galat editor 3D: {message}",
   "editor3d.workerError": "Worker bake gagal",

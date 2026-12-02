@@ -325,6 +325,8 @@ export const en = {
   "area.pageTitle": "Rooms and routes · {id}",
   "editor3d.meshMissing": "This area has no mesh yet",
   "editor3d.updating": "Updating",
+  "editor3d.downloading": "Downloading mesh {loaded} / {total} MB",
+  "editor3d.downloadingUnknown": "Downloading mesh {loaded} MB",
   "editor3d.baked": "{cells} walkable cells · {area} m² · Floor {floor} m · Bake {ms} ms",
   "editor3d.error": "3D editor error: {message}",
   "editor3d.workerError": "Bake worker failed",

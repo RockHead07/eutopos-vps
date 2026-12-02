@@ -5,13 +5,15 @@ Semua endpoint memakai gerbang `_aligned` dari `server/area_api.py`; penulisan m
 optimistik pada `AreaNav.nav_revision` dan hanya diizinkan untuk admin.
 """
 
+import functools
+import gzip
 import math
 from datetime import UTC, datetime
 from pathlib import Path
 from statistics import median
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 from sqlalchemy import update
@@ -371,16 +373,84 @@ def patch_nav_settings(
     return _settings_dict(nav, grid, mesh_file, _camera_z_median(area_id, loc))
 
 
+def _accepts_gzip(request: Request) -> bool:
+    header = request.headers.get("accept-encoding", "")
+    for part in header.split(","):
+        tokens = [p.strip().lower() for p in part.split(";") if p.strip()]
+        if not tokens or tokens[0] != "gzip":
+            continue
+        q = 1.0
+        for param in tokens[1:]:
+            if param.startswith("q="):
+                try:
+                    q = float(param[2:])
+                except ValueError:
+                    q = 0.0
+        if q > 0:
+            return True
+    return False
+
+
+def _etag_matches(if_none_match: str | None, etag: str) -> bool:
+    if not if_none_match:
+        return False
+    for raw in if_none_match.split(","):
+        tag = raw.strip()
+        if tag == "*" or tag == etag or tag == f"W/{etag}":
+            return True
+    return False
+
+
+# Dua entri (sekitar 8 MB per mesh): kompresi sekali per isi berkas. lru_cache aman antar-thread,
+# penting karena endpoint ini berjalan di threadpool. sha ikut kunci, jadi berkas baru = entri baru.
+@functools.lru_cache(maxsize=2)
+def _mesh_gzip_bytes(path: str, sha: str) -> bytes:
+    """Kompresi gzip berkas mesh di memori (cache terbatas per jalur dan sha)."""
+    return gzip.compress(Path(path).read_bytes(), compresslevel=6, mtime=0)
+
+
 @router.get("/api/areas/{area_id}/mesh.glb")
-def get_mesh_glb(area_id: str, request: Request, user: uploads.User, s: uploads.DB) -> FileResponse:
+def get_mesh_glb(
+    area_id: str,
+    request: Request,
+    user: uploads.User,
+    s: uploads.DB,
+    sha: str | None = None,
+) -> Response:
     area_api._aligned(request, area_id)
     mesh_file = area_api.active_mesh(request, s, area_id)
     if mesh_file is None:
         raise HTTPException(404, "mesh not available")
+    current_sha = area_api.mesh_sha(mesh_file)
+    size = mesh_file.stat().st_size
+    etag = f'"{current_sha}"'
+    cache_control = "private, max-age=31536000, immutable" if sha == current_sha else "no-cache"
+    if _etag_matches(request.headers.get("if-none-match"), etag):
+        return Response(
+            status_code=304,
+            headers={
+                "ETag": etag,
+                "Cache-Control": cache_control,
+                "Vary": "Accept-Encoding",
+            },
+        )
+    headers = {
+        "ETag": etag,
+        "Cache-Control": cache_control,
+        "X-Mesh-Sha256": current_sha,
+        "X-Mesh-Size": str(size),
+        "Vary": "Accept-Encoding",
+    }
+    if _accepts_gzip(request):
+        return Response(
+            content=_mesh_gzip_bytes(str(mesh_file), current_sha),
+            media_type="model/gltf-binary",
+            headers={**headers, "Content-Encoding": "gzip"},
+        )
     return FileResponse(
         mesh_file,
         media_type="model/gltf-binary",
-        headers={"X-Mesh-Sha256": area_api.mesh_sha(mesh_file)},
+        headers=headers,
     )
 
 

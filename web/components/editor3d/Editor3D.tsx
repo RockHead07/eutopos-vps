@@ -18,6 +18,7 @@ import {
 } from "@/lib/navbake/editorLogic";
 import { glbTriangles } from "@/lib/navbake/glb";
 import { latestGate } from "@/lib/latestGate";
+import { readWithProgress } from "@/lib/meshDownload";
 import { arrived, pointAlong, WALK_MPS } from "@/lib/routeWalk";
 import type { NavObjectData, Vec3 } from "@/lib/navbake/types";
 import type { WorkerResponse } from "@/lib/navbake/worker";
@@ -27,7 +28,7 @@ import { ProblemsPanel } from "./ProblemsPanel";
 import { PhotoPanel } from "./PhotoPanel";
 import { PublishDialog } from "./PublishDialog";
 import { RoutePanel } from "./RoutePanel";
-import { StatusBar } from "./StatusBar";
+import { StatusBar, type MeshDownloadProgress } from "./StatusBar";
 import { Toolbar } from "./Toolbar";
 import { Viewport, type CameraAction, type CameraRequest, type MeshBounds, type TransformMode, type View } from "./Viewport";
 
@@ -69,6 +70,7 @@ export function Editor3D({ areaId, canEdit }: { areaId: string; canEdit: boolean
   const [publishedAt, setPublishedAt] = useState<string | null>(null);
   const [updating, setUpdating] = useState(true);
   const [loading, setLoading] = useState(true);
+  const [download, setDownload] = useState<MeshDownloadProgress | null>(null);
   const [error, setError] = useState<string>();
   const [bakeError, setBakeError] = useState<string>();
   const [stale, setStale] = useState(false);
@@ -134,6 +136,7 @@ export function Editor3D({ areaId, canEdit }: { areaId: string; canEdit: boolean
     abort.current = controller;
     const { signal } = controller;
     setLoading(true);
+    setDownload(null);
     setError(undefined);
     chooseTool(null);
     resetRoute();
@@ -147,10 +150,23 @@ export function Editor3D({ areaId, canEdit }: { areaId: string; canEdit: boolean
         if (meshCache.current && meshCache.current.sha === nextSettings.mesh.sha256) {
           nextMesh = meshCache.current;
         } else {
-          const response = await fetch(navApi.meshUrl(areaId), { signal });
+          setDownload({ loaded: 0, total: null });
+          let lastProgressAt = 0;
+          const response = await fetch(navApi.meshUrl(areaId, nextSettings.mesh.sha256), { signal });
           if (!response.ok) throw new Error(t("editor3d.httpError", { status: response.status }));
-          const mesh = await response.arrayBuffer();
+          const mesh = await readWithProgress(
+            response,
+            (loaded, total) => {
+              const now = performance.now();
+              if (now - lastProgressAt >= 100 || (total !== null && loaded >= total)) {
+                lastProgressAt = now;
+                setDownload({ loaded, total });
+              }
+            },
+            signal,
+          );
           if (signal.aborted) return;
+          setDownload(null);
           const geometry = glbTriangles(mesh);
           nextMesh = { ...geometry, mesh, bounds: boundsOf(geometry.positionsG), sha: nextSettings.mesh.sha256 };
           setResult(undefined);
@@ -171,7 +187,10 @@ export function Editor3D({ areaId, canEdit }: { areaId: string; canEdit: boolean
     } catch (err) {
       if (!signal.aborted) setError(err instanceof Error ? err.message : String(err));
     } finally {
-      if (!signal.aborted) setLoading(false);
+      if (!signal.aborted) {
+        setDownload(null);
+        setLoading(false);
+      }
     }
   }
 
@@ -566,7 +585,7 @@ export function Editor3D({ areaId, canEdit }: { areaId: string; canEdit: boolean
   });
 
   if (!data && settings && !settings.mesh.available) return <p>{t("editor3d.meshMissing")}</p>;
-  if (!data) return <StatusBar error={error} />;
+  if (!data) return <StatusBar error={error} download={download} />;
 
   return (
     <section className="space-y-3">

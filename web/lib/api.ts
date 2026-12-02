@@ -565,7 +565,8 @@ export const navApi = {
       method: "PATCH",
       body: JSON.stringify(patch),
     }),
-  meshUrl: (id: string) => `${area(id)}/mesh.glb`,
+  meshUrl: (id: string, sha: string | null = null) =>
+    sha ? `${area(id)}/mesh.glb?sha=${encodeURIComponent(sha)}` : `${area(id)}/mesh.glb`,
   check: (id: string, grid: NavGrid) =>
     call<NavCheck>(`${area(id)}/walkable/check`, {
       method: "POST",
