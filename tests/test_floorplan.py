@@ -49,3 +49,19 @@ def test_floor_points_are_ignored():
     px = int((1.0 - meta["origin_x"]) / meta["res_m"])
     py = meta["height"] - 1 - int((2.0 - meta["origin_y"]) / meta["res_m"])
     assert img.getpixel((px, py)) == 255
+
+
+def test_to_model_inverts_to_building():
+    rng = np.random.default_rng(7)
+    q = np.array([0.23, -0.51, 0.37, 0.74])
+    q /= np.linalg.norm(q)
+    m = {"scale": 0.43, "rotation_xyzw": q.tolist(), "translation": [3.1, -0.9, 1.34]}
+    pts_model = rng.uniform(-10.0, 10.0, size=(25, 3))
+
+    pts_g = floorplan.to_building(pts_model, m)
+    back = floorplan.to_model(pts_g, m)
+    np.testing.assert_allclose(back, pts_model, atol=1e-9)
+
+    rot = floorplan.rotation_matrix(m)
+    np.testing.assert_allclose(rot @ rot.T, np.eye(3), atol=1e-9)
+    np.testing.assert_allclose(np.linalg.det(rot), 1.0, atol=1e-9)

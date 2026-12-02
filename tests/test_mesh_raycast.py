@@ -69,3 +69,15 @@ def test_visible_counts_occluded_by_wall():
     )
     assert counts.dtype == np.uint16
     assert counts.tolist() == [1, 0]
+
+
+def test_save_ply_then_load_mesh_round_trip(tmp_path):
+    vertices, faces = _wall_at_x(2.0)
+    ply_path = tmp_path / "wall.ply"
+    mesh_raycast.save_ply(ply_path, vertices, faces)
+    assert ply_path.is_file() and ply_path.stat().st_size > 0
+    loaded_v, loaded_f = mesh_raycast.load_mesh(ply_path)
+    assert loaded_v.dtype == np.float64
+    assert loaded_f.dtype == np.int64
+    np.testing.assert_allclose(loaded_v, vertices, atol=1e-6)
+    np.testing.assert_array_equal(loaded_f, faces)
