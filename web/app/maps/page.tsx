@@ -27,7 +27,7 @@ import {
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Icon, VersionBadge } from "@/lib/Icon";
 import Link from "@/lib/Link";
-import { api, type Job, type Version } from "@/lib/api";
+import { api, ApiError, type Job, type Version } from "@/lib/api";
 import { PageHead } from "@/lib/PageHead";
 import { Rows } from "@/lib/Rows";
 import { usePoll } from "@/lib/usePoll";
@@ -231,6 +231,39 @@ export default function MapsPage() {
     }
   }
 
+  async function rebuildMesh(id: number, version: number) {
+    if (!window.confirm(t("mesh.rebuildConfirm", { version }))) return;
+    setError(null);
+    setMessage(null);
+    try {
+      await api.rebuildMesh(id);
+      setMessage(t("mesh.rebuildQueued", { version }));
+      const optimistic = (v: Version): Version => ({
+        ...v,
+        mesh_status: "queued",
+        mesh_stage: null,
+        mesh_error: null,
+        mesh_stale: false,
+        mesh_waiting_alignment: false,
+      });
+      setSelectedVersion((prev) => (prev && prev.id === id ? optimistic(prev) : prev));
+      setLocalVersions((prev) =>
+        prev ? prev.map((v) => (v.id === id ? optimistic(v) : v)) : null
+      );
+      setTick((t) => t + 1);
+    } catch (e) {
+      const err = e as Error;
+      const code = e instanceof ApiError ? e.code : undefined;
+      const codeMap: Record<string, TranslationKey> = {
+        mesh_version_inactive: "mesh.error.versionInactive",
+        mesh_no_frames: "mesh.error.noFrames",
+        mesh_not_aligned: "mesh.error.notAligned",
+        mesh_busy: "mesh.error.busy",
+      };
+      setError(code && codeMap[code] ? t(codeMap[code]) : err.message);
+    }
+  }
+
   const s = service.data;
   return (
     <>
@@ -377,6 +410,22 @@ export default function MapsPage() {
                                   {t(`splat.status.${v.splat_status}` as TranslationKey)}
                                 </StatusBadge>
                               )}
+                            {v.mesh_status === "queued" && (
+                              <StatusBadge status="queued">{t("mesh.status.queued")}</StatusBadge>
+                            )}
+                            {v.mesh_status === "running" && (
+                              <StatusBadge status="running">
+                                {v.mesh_stage
+                                  ? t("mesh.status.runningStage", { stage: v.mesh_stage })
+                                  : t("mesh.status.running")}
+                              </StatusBadge>
+                            )}
+                            {v.mesh_status === "failed" && (
+                              <StatusBadge status="failed">{t("mesh.status.failed")}</StatusBadge>
+                            )}
+                            {v.mesh_status === "done" && v.mesh_stale && (
+                              <StatusBadge status="queued">{t("mesh.status.stale")}</StatusBadge>
+                            )}
                           </div>
                         </TableCell>
                         <TableCell className="text-left max-[959px]:hidden">
@@ -460,6 +509,16 @@ export default function MapsPage() {
                                   }
                                 >
                                   {t("splat.rebuild")}
+                                </DropdownMenuItem>
+                              ) : null}
+                              {me?.is_admin && v.job_id ? (
+                                <DropdownMenuItem
+                                  onClick={() => rebuildMesh(v.id, v.version)}
+                                  disabled={
+                                    v.mesh_status === "queued" || v.mesh_status === "running"
+                                  }
+                                >
+                                  {t("mesh.rebuild")}
                                 </DropdownMenuItem>
                               ) : null}
                               <DropdownMenuItem
@@ -711,6 +770,53 @@ export default function MapsPage() {
                             </span>
                           )}
                         </dd>
+
+                        <dt className="text-muted-foreground">{t("mesh.statusLabel")}</dt>
+                        <dd className="flex flex-col gap-1 items-start">
+                          {selectedVersion.mesh_status === "queued" ? (
+                            <StatusBadge status="queued">{t("mesh.status.queued")}</StatusBadge>
+                          ) : selectedVersion.mesh_status === "running" ? (
+                            <StatusBadge status="running">
+                              {selectedVersion.mesh_stage
+                                ? t("mesh.status.runningStage", { stage: selectedVersion.mesh_stage })
+                                : t("mesh.status.running")}
+                            </StatusBadge>
+                          ) : selectedVersion.mesh_status === "failed" ? (
+                            <StatusBadge status="failed">{t("mesh.status.failed")}</StatusBadge>
+                          ) : selectedVersion.mesh_status === "done" && selectedVersion.mesh_stale ? (
+                            <StatusBadge status="queued">{t("mesh.status.stale")}</StatusBadge>
+                          ) : selectedVersion.mesh_status === "done" ? (
+                            <StatusBadge status="done">{t("mesh.status.done")}</StatusBadge>
+                          ) : selectedVersion.mesh_waiting_alignment ? (
+                            <StatusBadge status="queued">{t("mesh.status.waitingAlignment")}</StatusBadge>
+                          ) : (
+                            <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-muted text-muted-foreground">
+                              {t("maps.no")}
+                            </span>
+                          )}
+                          {selectedVersion.mesh_stage && (
+                            <span className="text-xs text-muted-foreground font-mono">
+                              {t("mesh.detail.stage", { stage: selectedVersion.mesh_stage })}
+                            </span>
+                          )}
+                          {selectedVersion.mesh_finished_at && (
+                            <span className="text-xs text-muted-foreground tabular-nums">
+                              {t("mesh.detail.finishedAt", {
+                                date: formatDate(selectedVersion.mesh_finished_at),
+                              })}
+                            </span>
+                          )}
+                          {selectedVersion.mesh_status === "done" && selectedVersion.mesh_stale && (
+                            <span className="text-xs text-muted-foreground">
+                              {t("mesh.detail.staleHint")}
+                            </span>
+                          )}
+                          {selectedVersion.mesh_status == null && selectedVersion.mesh_waiting_alignment && (
+                            <span className="text-xs text-muted-foreground">
+                              {t("mesh.detail.waitingAlignmentHint")}
+                            </span>
+                          )}
+                        </dd>
                       </dl>
                     ) : (
                       <p className="text-xs text-muted-foreground">
@@ -723,6 +829,12 @@ export default function MapsPage() {
                     <JobFailureDiagnosis
                       error={selectedVersion.splat_error}
                       stage={selectedVersion.splat_stage}
+                    />
+                  )}
+                  {selectedVersion.mesh_status === "failed" && selectedVersion.mesh_error && (
+                    <JobFailureDiagnosis
+                      error={selectedVersion.mesh_error}
+                      stage={selectedVersion.mesh_stage}
                     />
                   )}
                 </div>
@@ -756,6 +868,21 @@ export default function MapsPage() {
                       }
                     >
                       {t("splat.rebuild")}
+                    </Button>
+                  ) : null}
+                  {me?.is_admin && selectedVersion.job_id ? (
+                    <Button
+                      variant="outline"
+                      className="rounded-full cursor-pointer"
+                      onClick={() =>
+                        rebuildMesh(selectedVersion.id, selectedVersion.version)
+                      }
+                      disabled={
+                        selectedVersion.mesh_status === "queued" ||
+                        selectedVersion.mesh_status === "running"
+                      }
+                    >
+                      {t("mesh.rebuild")}
                     </Button>
                   ) : null}
                   <Button

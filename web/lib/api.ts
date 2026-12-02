@@ -209,6 +209,13 @@ export type Version = {
     train_seconds: number | null;
     built_at: string | null;
   } | null;
+  mesh_status: "queued" | "running" | "done" | "failed" | null;
+  mesh_stage: string | null;
+  mesh_error: string | null;
+  mesh_finished_at: string | null;
+  mesh_stale: boolean;
+  mesh_waiting_alignment: boolean;
+  mesh_reason: "mesh_no_frames" | "mesh_waiting_alignment" | null;
 };
 
 export type SplatView = {
@@ -665,6 +672,8 @@ export const api = {
     call<SplatViews>(`/api/versions/${versionId}/splat/views`),
   rebuildSplat: (id: number) =>
     call<{ status: string }>(`/api/versions/${id}/splat/rebuild`, post({})),
+  rebuildMesh: (id: number) =>
+    call<{ status: string }>(`/api/versions/${id}/mesh/rebuild`, post({})),
   publish: (id: number) =>
     call<{ version: Version; reload: "started" | "other_area" }>(`/api/versions/${id}/publish`, {
       method: "POST",

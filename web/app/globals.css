@@ -356,7 +356,7 @@ main { max-width: 1200px; margin: 0 auto; padding: 0.5rem 1rem 3rem; display: gr
 /* Saat animasi dijeda / reduced motion / stale, kabel aktif tetap menonjol statis */
 .pgraph[data-motion-paused="true"] .pgraph-wire[data-state="active"],
 .pgraph[data-version-stale="true"] .pgraph-wire[data-segment-id="output-trunk"][data-state="active"],
-.pgraph[data-version-stale="true"] .pgraph-wire[data-segment-id="output-splat"][data-state="active"] {
+.pgraph[data-version-stale="true"] .pgraph-wire[data-segment-id="output-mesh"][data-state="active"] {
   stroke: var(--pg-live);
   stroke-width: 1.5;
 }
@@ -391,7 +391,7 @@ main { max-width: 1200px; margin: 0 auto; padding: 0.5rem 1rem 3rem; display: gr
     ".       extract build inspect register align gate"
     "zip     .       .     .       .        .     ."
     ".       .       .     .       reject   hold  pass"
-    ".       .       .     .       .        splat publish";
+    ".       .       .     .       .        mesh  publish";
   gap: 22px 14px;
   align-items: start;
 }
@@ -555,7 +555,7 @@ main { max-width: 1200px; margin: 0 auto; padding: 0.5rem 1rem 3rem; display: gr
       "extract build   inspect"
       "gate    align   register"
       "reject  hold    pass"
-      ".       splat   publish";
+      ".       mesh    publish";
     gap: 22px 16px;
   }
 }
@@ -582,7 +582,7 @@ main { max-width: 1200px; margin: 0 auto; padding: 0.5rem 1rem 3rem; display: gr
       "hold"
       "pass"
       "publish"
-      "splat";
+      "mesh";
     gap: 12px 0;
   }
   .pgraph-node {
