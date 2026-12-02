@@ -990,3 +990,332 @@ def test_version_navigation_readiness_and_building(client, tmp_path):
     assert row5["navigation_ready"] is True
 
     assert client.db.exec(select(SplatJob)).all() == []
+
+
+# --- Task 6: mesh status & rebuild API tests ---
+
+
+def _apply_alignment(client, version_id: int, scale: float = 1.0) -> dict:
+    from sqlmodel import select
+
+    params = {
+        "meter_from_model": {
+            "scale": scale,
+            "rotation_xyzw": [0.0, 0.0, 0.0, 1.0],
+            "translation": [0.0, 0.0, 0.0],
+        },
+        "reference_points": 4,
+        "residual_median_m": 0.05,
+    }
+    for old in client.db.exec(
+        select(Alignment).where(
+            Alignment.map_version_id == version_id, Alignment.status == "applied"
+        )
+    ).all():
+        old.status = "superseded"
+        client.db.add(old)
+    client.db.flush()
+    client.db.add(
+        Alignment(
+            map_version_id=version_id,
+            params=params,
+            stats={},
+            status="applied",
+            source="fit",
+            created_by="dev@local",
+        )
+    )
+    client.db.commit()
+    return params
+
+
+@pytest.mark.parametrize("status", ["queued", "running", "done", "failed"])
+def test_versions_report_mesh_status(client, status):
+    from server import mesh_jobs
+
+    v = make_version(client)
+    _apply_alignment(client, v.id)
+
+    mj = mesh_jobs.queue_mesh(client.db, v.id, force=True)
+    if status == "queued":
+        mesh_jobs.set_stage(client.db, mj, "inputs")
+        mj.error = "stale error"
+        client.db.add(mj)
+        client.db.commit()
+        expected_stage = "inputs"
+    elif status == "running":
+        claimed = mesh_jobs.claim_next(client.db)
+        mesh_jobs.set_stage(client.db, claimed, "dense")
+        claimed.error = "stale error"
+        client.db.add(claimed)
+        client.db.commit()
+        expected_stage = "dense"
+    elif status == "done":
+        claimed = mesh_jobs.claim_next(client.db)
+        mesh_jobs.set_stage(client.db, claimed, "place")
+        mesh_jobs.finish(client.db, claimed, {"triangles": 100})
+        claimed.error = "stale error"
+        client.db.add(claimed)
+        client.db.commit()
+        expected_stage = "place"
+    else:
+        claimed = mesh_jobs.claim_next(client.db)
+        mesh_jobs.set_stage(client.db, claimed, "dense")
+        mesh_jobs.fail(client.db, claimed, "low vram")
+        expected_stage = "dense"
+
+    row = next(r for r in client.get("/api/versions").json() if r["id"] == v.id)
+    assert row["mesh_status"] == status
+    assert row["mesh_stage"] == expected_stage
+    assert row["mesh_error"] == ("low vram" if status == "failed" else None)
+    assert (row["mesh_finished_at"] is not None) == (status in {"done", "failed"})
+    assert row["mesh_stale"] is False
+    assert row["mesh_waiting_alignment"] is False
+    assert row["mesh_reason"] is None
+
+
+def test_versions_mesh_fields_without_a_row(client):
+    v_aligned = make_version(client)
+    _apply_alignment(client, v_aligned.id)
+    v_unaligned = make_version(client)
+    v_no_job = make_version(client, job=False)
+
+    rows = {r["id"]: r for r in client.get("/api/versions").json()}
+
+    aligned = rows[v_aligned.id]
+    assert aligned["mesh_status"] is None
+    assert aligned["mesh_stage"] is None
+    assert aligned["mesh_error"] is None
+    assert aligned["mesh_finished_at"] is None
+    assert aligned["mesh_stale"] is False
+    assert aligned["mesh_waiting_alignment"] is False
+    assert aligned["mesh_reason"] is None
+
+    unaligned = rows[v_unaligned.id]
+    assert unaligned["mesh_status"] is None
+    assert unaligned["mesh_stage"] is None
+    assert unaligned["mesh_error"] is None
+    assert unaligned["mesh_finished_at"] is None
+    assert unaligned["mesh_stale"] is False
+    assert unaligned["mesh_waiting_alignment"] is True
+    assert unaligned["mesh_reason"] == "mesh_waiting_alignment"
+
+    no_job = rows[v_no_job.id]
+    assert no_job["mesh_status"] is None
+    assert no_job["mesh_reason"] == "mesh_no_frames"
+
+
+def test_versions_mesh_stale_after_alignment_change(client):
+    from server import mesh_jobs
+
+    v = make_version(client)
+    _apply_alignment(client, v.id, scale=1.0)
+    mesh_jobs.queue_mesh(client.db, v.id, force=True)
+    claimed = mesh_jobs.claim_next(client.db)
+    mesh_jobs.finish(client.db, claimed, {"triangles": 100})
+
+    row_before = next(r for r in client.get("/api/versions").json() if r["id"] == v.id)
+    assert row_before["mesh_status"] == "done"
+    assert row_before["mesh_stale"] is False
+
+    _apply_alignment(client, v.id, scale=2.0)
+
+    row_after = next(r for r in client.get("/api/versions").json() if r["id"] == v.id)
+    assert row_after["mesh_status"] == "done"
+    assert row_after["mesh_stale"] is True
+
+
+@pytest.mark.parametrize("prev_status", ["done", "failed"])
+def test_rebuild_mesh_queues_a_done_or_failed_job(client, monkeypatch, prev_status):
+    from sqlmodel import select
+
+    from server import mesh_jobs
+    from server.db import MeshJob
+
+    monkeypatch.delenv("EUTOPOS_MESH_AUTO", raising=False)
+    v = make_version(client)
+    _apply_alignment(client, v.id, scale=1.0)
+    mesh_jobs.queue_mesh(client.db, v.id, force=True)
+    claimed = mesh_jobs.claim_next(client.db)
+    if prev_status == "failed":
+        mesh_jobs.fail(client.db, claimed, "bad run")
+    else:
+        mesh_jobs.finish(client.db, claimed, {"triangles": 100})
+    new_align = _apply_alignment(client, v.id, scale=1.5)
+
+    r = client.post(f"/api/versions/{v.id}/mesh/rebuild", json={})
+    assert r.status_code == 202
+    assert r.json() == {"status": "queued"}
+
+    client.db.expire_all()
+    updated = client.db.exec(select(MeshJob).where(MeshJob.map_version_id == v.id)).first()
+    assert updated.status == "queued"
+    assert updated.error is None
+    assert updated.align_hash == mesh_jobs.align_hash(new_align)
+
+
+def test_rebuild_mesh_creates_a_row_when_none(client, monkeypatch):
+    from sqlmodel import select
+
+    from server import mesh_jobs
+    from server.db import MeshJob
+
+    monkeypatch.delenv("EUTOPOS_MESH_AUTO", raising=False)
+    v = make_version(client)
+    align = _apply_alignment(client, v.id, scale=1.2)
+    assert client.db.exec(select(MeshJob).where(MeshJob.map_version_id == v.id)).first() is None
+
+    r = client.post(f"/api/versions/{v.id}/mesh/rebuild", json={})
+    assert r.status_code == 202
+    assert r.json() == {"status": "queued"}
+
+    client.db.expire_all()
+    rows = client.db.exec(select(MeshJob).where(MeshJob.map_version_id == v.id)).all()
+    assert len(rows) == 1
+    assert rows[0].status == "queued"
+    assert rows[0].error is None
+    assert rows[0].align_hash == mesh_jobs.align_hash(align)
+
+
+def test_rebuild_mesh_requires_admin(client, monkeypatch):
+    from sqlmodel import select
+
+    from server.db import MeshJob
+
+    v = make_version(client)
+    _apply_alignment(client, v.id)
+    as_guest(client, monkeypatch)
+
+    r = client.post(f"/api/versions/{v.id}/mesh/rebuild", json={})
+    assert r.status_code == 403
+    assert r.json()["detail"] == "only admins can rebuild the mesh"
+    assert client.db.exec(select(MeshJob)).all() == []
+
+
+def test_rebuild_mesh_requires_login(client, monkeypatch):
+    from sqlmodel import select
+
+    from server.db import MeshJob
+
+    v = make_version(client)
+    _apply_alignment(client, v.id)
+    monkeypatch.delenv("EUTOPOS_DEV_NO_AUTH", raising=False)
+    monkeypatch.setenv("CF_ACCESS_TEAM_DOMAIN", "https://test.cloudflareaccess.com")
+    monkeypatch.setenv("CF_ACCESS_AUD", "test-aud")
+
+    r = client.post(f"/api/versions/{v.id}/mesh/rebuild", json={})
+    assert r.status_code == 401
+    assert client.db.exec(select(MeshJob)).all() == []
+
+
+def test_rebuild_mesh_rejects_a_cross_site_form(client):
+    from sqlmodel import select
+
+    from server.db import MeshJob
+
+    v = make_version(client)
+    _apply_alignment(client, v.id)
+
+    r = client.post(
+        f"/api/versions/{v.id}/mesh/rebuild",
+        content=b"{}",
+        headers={"Content-Type": "text/plain"},
+    )
+    assert r.status_code == 415
+    assert client.db.exec(select(MeshJob)).all() == []
+
+
+def test_rebuild_mesh_404_for_unknown_version(client):
+    from sqlmodel import select
+
+    from server.db import MeshJob
+
+    r = client.post("/api/versions/999/mesh/rebuild", json={})
+    assert r.status_code == 404
+    assert r.json()["detail"] == "version not found"
+    assert client.db.exec(select(MeshJob)).all() == []
+
+
+@pytest.mark.parametrize(
+    ("case", "expected_code"),
+    [
+        ("no_frames", "mesh_no_frames"),
+        ("not_aligned", "mesh_not_aligned"),
+        ("busy_queued", "mesh_busy"),
+        ("busy_running", "mesh_busy"),
+        ("inactive_rejected", "mesh_version_inactive"),
+        ("inactive_retired", "mesh_version_inactive"),
+    ],
+)
+def test_rebuild_mesh_conflicts(client, case, expected_code):
+    from sqlmodel import select
+
+    from server import mesh_jobs
+    from server.db import MeshJob
+
+    if case == "no_frames":
+        v = make_version(client, job=False)
+        _apply_alignment(client, v.id)
+        before = None
+    elif case == "not_aligned":
+        v = make_version(client)
+        before = None
+    elif case == "busy_queued":
+        v = make_version(client)
+        _apply_alignment(client, v.id)
+        mj = mesh_jobs.queue_mesh(client.db, v.id, force=True)
+        before = (mj.id, mj.status, mj.stage, mj.align_hash)
+    elif case == "busy_running":
+        v = make_version(client)
+        _apply_alignment(client, v.id)
+        mesh_jobs.queue_mesh(client.db, v.id, force=True)
+        mj = mesh_jobs.claim_next(client.db)
+        mesh_jobs.set_stage(client.db, mj, "dense")
+        before = (mj.id, mj.status, mj.stage, mj.align_hash)
+    else:
+        v = make_version(client)
+        _apply_alignment(client, v.id)
+        v.status = "rejected" if case == "inactive_rejected" else "retired"
+        client.db.add(v)
+        client.db.commit()
+        before = None
+
+    r = client.post(f"/api/versions/{v.id}/mesh/rebuild", json={})
+    assert r.status_code == 409
+    assert r.json()["detail"]["code"] == expected_code
+
+    client.db.expire_all()
+    row = client.db.exec(select(MeshJob).where(MeshJob.map_version_id == v.id)).first()
+    if before is None:
+        assert row is None
+    else:
+        assert (row.id, row.status, row.stage, row.align_hash) == before
+
+
+def test_rebuild_mesh_refused_while_its_job_is_being_deleted(client):
+    from sqlmodel import select
+
+    from server.db import MeshJob
+
+    v = make_version(client)
+    _apply_alignment(client, v.id)
+    j = client.db.exec(select(MapJob).where(MapJob.map_version_id == v.id)).first()
+    jobs.request_delete(client.db, j)
+
+    r = client.post(f"/api/versions/{v.id}/mesh/rebuild", json={})
+    assert r.status_code == 409
+    assert "deleted" in r.json()["detail"]
+    assert client.db.exec(select(MeshJob)).all() == []
+
+
+def test_rebuild_mesh_returns_500_when_queue_returns_none(client, monkeypatch):
+    from server import mesh_jobs
+
+    v = make_version(client)
+    _apply_alignment(client, v.id)
+    monkeypatch.setattr(mesh_jobs, "queue_mesh", lambda *args, **kwargs: None)
+
+    c = TestClient(client.app, raise_server_exceptions=False)
+    r = c.post(f"/api/versions/{v.id}/mesh/rebuild", json={})
+    assert r.status_code == 500
+    assert r.json()["detail"] == "mesh job could not be queued"
