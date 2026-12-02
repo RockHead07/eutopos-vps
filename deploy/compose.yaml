@@ -42,6 +42,9 @@ services:
       EUTOPOS_ADMINS: ${EUTOPOS_ADMINS:-}
       # Rahasia kanal hook tusd -> api. Kosong = hook ditutup (503).
       TUS_HOOK_SECRET: ${TUS_HOOK_SECRET:-}
+      # Antre pekerjaan mesh otomatis setelah kalibrasi diterapkan. Hidupkan (1) HANYA bersama
+      # profil mesh, kalau tidak antrean mesh menumpuk tanpa pekerja. Lihat README bagian 10.
+      EUTOPOS_MESH_AUTO: ${EUTOPOS_MESH_AUTO:-0}
     volumes:
       # Bind panjang dengan create_host_path: false: kalau EUTOPOS_MAPS_DIR salah, compose menolak
       # menyala. Bentuk pendek diam-diam membuat folder kosong, dan layanan gagal memuat peta.
@@ -82,6 +85,9 @@ services:
       # Antre pekerjaan 3D otomatis setelah peta jadi. Hidupkan (1) HANYA bersama profil splat,
       # kalau tidak antrean 3D menumpuk tanpa pekerja. Lihat README bagian 10.
       EUTOPOS_SPLAT_AUTO: ${EUTOPOS_SPLAT_AUTO:-0}
+      # Antre pekerjaan mesh otomatis setelah peta jadi. Hidupkan (1) HANYA bersama profil mesh,
+      # kalau tidak antrean mesh menumpuk tanpa pekerja. Lihat README bagian 10.
+      EUTOPOS_MESH_AUTO: ${EUTOPOS_MESH_AUTO:-0}
     volumes:
       # Pekerja menulis peta baru, jadi /maps baca tulis (api tetap baca saja).
       - type: bind
@@ -117,6 +123,38 @@ services:
     # yang dimatikan kernel, bukan VM tempat api dan worker berjalan.
     mem_limit: "8g"
     memswap_limit: "8g"
+    environment:
+      DATABASE_URL: postgresql+psycopg://eutopos:${POSTGRES_PASSWORD}@db:5432/eutopos
+    volumes:
+      - type: bind
+        source: ${EUTOPOS_MAPS_DIR:?isi EUTOPOS_MAPS_DIR di deploy/.env}
+        target: /maps
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${EUTOPOS_DATA_DIR:?isi EUTOPOS_DATA_DIR di deploy/.env}
+        target: /data
+        bind:
+          create_host_path: false
+    healthcheck:
+      disable: true
+    depends_on:
+      api:
+        condition: service_started
+    restart: unless-stopped
+
+  mesh-worker:
+    # Opt-in: aktifkan dengan COMPOSE_PROFILES memuat mesh di deploy/.env (atau --profile mesh).
+    # Lihat README bagian 10.
+    profiles: ["mesh"]
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.mesh
+    init: true
+    # Batas RAM kontainer: Task 0b terukur puncak cgroup 8,28 GiB di tahap dense ditambah 25 persen
+    # (dibulatkan ke atas per GiB). Bila melonjak, hanya kontainer ini yang dihentikan kernel.
+    mem_limit: "11g"
+    memswap_limit: "11g"
     environment:
       DATABASE_URL: postgresql+psycopg://eutopos:${POSTGRES_PASSWORD}@db:5432/eutopos
     volumes:

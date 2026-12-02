@@ -20,11 +20,24 @@ def _matrix(q_xyzw) -> np.ndarray:
     )
 
 
+def rotation_matrix(meter_from_model: dict) -> np.ndarray:
+    """Matriks rotasi 3x3 dari kerangka model ke kerangka gedung G."""
+    return _matrix(meter_from_model["rotation_xyzw"])
+
+
 def to_building(xyz: np.ndarray, meter_from_model: dict) -> np.ndarray:
     """Titik N x 3 kerangka model ke G (meter menurut align.json)."""
     m = meter_from_model
-    rot = _matrix(m["rotation_xyzw"])
+    rot = rotation_matrix(m)
     return m["scale"] * (np.asarray(xyz, dtype=float) @ rot.T) + np.asarray(m["translation"])
+
+
+def to_model(xyz_g: np.ndarray, meter_from_model: dict) -> np.ndarray:
+    """Balikan eksak to_building: titik N x 3 kerangka gedung G ke kerangka model."""
+    m = meter_from_model
+    rot = rotation_matrix(m)
+    shifted = np.asarray(xyz_g, dtype=float) - np.asarray(m["translation"], dtype=float)
+    return (shifted / float(m["scale"])) @ rot
 
 
 def render_floorplan(

@@ -4,10 +4,27 @@ Hanya diimpor oleh image pekerja mesh yang memasang trimesh dan embreex.
 """
 
 from collections.abc import Callable
+from pathlib import Path
 
 import numpy as np
 import trimesh
 from trimesh.ray.ray_pyembree import RayMeshIntersector
+
+
+def load_mesh(path: Path) -> tuple[np.ndarray, np.ndarray]:
+    """Muat berkas mesh (misalnya raw.ply OpenMVS) sebagai array float64 dan int64."""
+    mesh = trimesh.load(path, force="mesh", process=False)
+    return np.asarray(mesh.vertices, dtype=np.float64), np.asarray(mesh.faces, dtype=np.int64)
+
+
+def save_ply(path: Path, vertices: np.ndarray, faces: np.ndarray) -> None:
+    """Simpan mesh sebagai berkas PLY biner tanpa mengubah urutan vertex atau muka."""
+    mesh = trimesh.Trimesh(
+        vertices=np.asarray(vertices, dtype=np.float64),
+        faces=np.asarray(faces, dtype=np.int64),
+        process=False,
+    )
+    mesh.export(path, file_type="ply")
 
 
 def first_hit(

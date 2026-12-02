@@ -416,3 +416,12 @@ Layanan ini memuat gsplat 1.5.3, `@playcanvas/splat-transform` 3.10.3, dan modul
   docker build -f deploy/Dockerfile.splat -t eutopos-splat-worker:dev .
   ```
 * **Migrasi database**: Memerlukan migrasi `0007_splat_job.py`. Migrasi diterapkan otomatis oleh layanan `api` saat container `api` dinyalakan ulang sesudah deploy.
+
+### Pekerja Mesh (mesh-worker)
+
+Layanan `mesh-worker` membangun `mesh.glb` bertekstur (resep 12b: pycolmap-cuda12 4.2.1 dan OpenMVS v2.4.0) untuk setiap versi peta yang sudah selaras agar editor 3D langsung bisa dipakai.
+
+* **Status di produksi**: opt-in dan tidak aktif sampai Bagus menyalakannya. Layanan memakai profil `mesh`, jadi `autodeploy.sh` tidak membangun atau menyalakannya secara bawaan.
+* **Mengaktifkan**: sertakan `mesh` di `COMPOSE_PROFILES` dan setel `EUTOPOS_MESH_AUTO=1` di `deploy/.env` (selalu bersamaan; menyalakan `EUTOPOS_MESH_AUTO=1` tanpa pekerja membuat antrean menumpuk).
+* **Kebutuhan sumber daya**: ukuran image sekitar 2 GB; batas memori kontainer 11 GB (`mem_limit` dan `memswap_limit`).
+* **Impor manual (`manage mesh import`)**: mesh yang diimpor lewat CLI dicatat sebagai pekerjaan `done` (`stage = "import"`) dengan hash penyelarasan saat itu, sehingga tidak ditimpa otomatis dan hanya dibangun ulang bila penyelarasan berubah atau admin meminta bangun ulang.
