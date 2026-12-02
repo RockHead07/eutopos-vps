@@ -14,6 +14,7 @@ from server import (
     alignment,
     auth,
     jobs,
+    mesh_jobs,
     navgraph,
     splat_frame,
     splat_jobs,
@@ -22,7 +23,7 @@ from server import (
     system,
     uploads,
 )
-from server.db import Area, Building, MapJob, MapVersion, SplatJob, publish
+from server.db import Area, Building, MapJob, MapVersion, MeshJob, SplatJob, publish
 
 MAPS_ROOT = Path("/maps")  # jalur peta di dalam container (deploy/compose.yaml)
 PLOTLY_JS = Path(plotly.__file__).parent / "package_data" / "plotly.min.js"
@@ -53,6 +54,13 @@ class VersionOut(BaseModel):
     splat_stage: str | None = None
     splat_error: str | None = None
     splat_summary: SplatSummaryOut | None = None
+    mesh_status: str | None = None
+    mesh_stage: str | None = None
+    mesh_error: str | None = None
+    mesh_finished_at: str | None = None
+    mesh_stale: bool = False
+    mesh_waiting_alignment: bool = False
+    mesh_reason: str | None = None
     building_id: int
     building_name: str
     navigation_ready: bool
@@ -113,6 +121,8 @@ def _out(s, v: MapVersion, area_buildings: dict[str, tuple[int, str]] | None = N
         and navgraph.graph_exists(s, v.area_id, root=MAPS_ROOT)
     )
 
+    mesh = mesh_jobs.status_for(s, v)
+
     return VersionOut(
         **v.model_dump(
             include={"id", "area_id", "version", "status", "created_at", "published_by"}
@@ -124,6 +134,13 @@ def _out(s, v: MapVersion, area_buildings: dict[str, tuple[int, str]] | None = N
         splat_stage=splat_job.stage if splat_job else None,
         splat_error=splat_job.error if (splat_job and splat_job.status == "failed") else None,
         splat_summary=splat_summary,
+        mesh_status=mesh["status"],
+        mesh_stage=mesh["stage"],
+        mesh_error=mesh["error"] if mesh["status"] == "failed" else None,
+        mesh_finished_at=mesh["finished_at"],
+        mesh_stale=mesh["stale"],
+        mesh_waiting_alignment=mesh["waiting_alignment"],
+        mesh_reason=mesh["reason"],
         building_id=building_id,
         building_name=building_name,
         navigation_ready=navigation_ready,
@@ -230,6 +247,57 @@ def rebuild_splat(version_id: int, request: Request, user: uploads.User, s: uplo
         if msg == "map version not found":
             raise HTTPException(404, "version not found") from e
         raise
+    return {"status": "queued"}
+
+
+@router.post("/api/versions/{version_id}/mesh/rebuild", status_code=202)
+def rebuild_mesh(version_id: int, request: Request, user: uploads.User, s: uploads.DB) -> dict:
+    if request.headers.get("content-type", "").split(";")[0].strip() != "application/json":
+        raise HTTPException(415, "send with Content-Type: application/json")
+    if not auth.is_admin(user):
+        raise HTTPException(403, "only admins can rebuild the mesh")
+    v = s.get(MapVersion, version_id)
+    if v is None:
+        raise HTTPException(404, "version not found")
+    if s.exec(
+        select(MapJob.id).where(MapJob.map_version_id == v.id, MapJob.status == "deleting")
+    ).first():
+        raise HTTPException(409, "its job is being deleted")
+    if v.status in {"rejected", "retired"}:
+        raise HTTPException(
+            409,
+            detail={
+                "code": "mesh_version_inactive",
+                "message": "this map version is rejected or retired",
+            },
+        )
+    if not s.exec(select(MapJob.id).where(MapJob.map_version_id == v.id)).first():
+        raise HTTPException(
+            409,
+            detail={
+                "code": "mesh_no_frames",
+                "message": "this map version has no build job, so there are no frames for a mesh",
+            },
+        )
+    if _align(s, v) is None:
+        raise HTTPException(
+            409,
+            detail={
+                "code": "mesh_not_aligned",
+                "message": "this map version has no alignment",
+            },
+        )
+    existing = s.exec(select(MeshJob).where(MeshJob.map_version_id == v.id)).first()
+    if existing is not None and existing.status in {"queued", "running"}:
+        raise HTTPException(
+            409,
+            detail={
+                "code": "mesh_busy",
+                "message": "a mesh build is already queued or running for this version",
+            },
+        )
+    if mesh_jobs.queue_mesh(s, v.id, force=True) is None:
+        raise HTTPException(500, "mesh job could not be queued")
     return {"status": "queued"}
 
 
