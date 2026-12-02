@@ -3,10 +3,16 @@ import type { BakeOutput } from "@/lib/navbake/bake";
 import { countCells, decodeBits } from "@/lib/walkable";
 import type { WalkableData } from "@/lib/api";
 
-export function StatusBar({ result, error, bakeState }: {
+export type MeshDownloadProgress = {
+  loaded: number;
+  total: number | null;
+};
+
+export function StatusBar({ result, error, bakeState, download }: {
   result?: BakeOutput;
   error?: string;
   bakeState?: WalkableData["bake_state"];
+  download?: MeshDownloadProgress | null;
 }) {
   const t = useT();
   const format = useFormatNumber();
@@ -20,6 +26,14 @@ export function StatusBar({ result, error, bakeState }: {
       floor: format(result.floorZ, 4),
       ms: format(result.ms),
     });
+  } else if (download) {
+    const loadedMb = format(download.loaded / (1024 * 1024), 1);
+    label = download.total !== null
+      ? t("editor3d.downloading", {
+          loaded: loadedMb,
+          total: format(download.total / (1024 * 1024), 1),
+        })
+      : t("editor3d.downloadingUnknown", { loaded: loadedMb });
   }
   return error !== undefined ? (
     <p className="error" role="alert">{t("editor3d.error", { message: error })}</p>

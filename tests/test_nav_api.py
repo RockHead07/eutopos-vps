@@ -825,3 +825,98 @@ def test_first_write_race_returns_409(client, monkeypatch):
         nav = sc.get(AreaNav, "floor10")
         assert nav is not None
         assert nav.nav_revision == 1
+
+
+def test_mesh_glb_immutable_when_sha_matches(client):
+    glb, sha = _write_mesh(client.map_dir)
+    r = client.get(f"/api/areas/floor10/mesh.glb?sha={sha}")
+    assert r.status_code == 200
+    cc = r.headers["cache-control"]
+    assert "private" in cc and "immutable" in cc and "max-age=31536000" in cc
+    assert r.headers["etag"] == f'"{sha}"'
+    assert r.headers["x-mesh-sha256"] == sha
+    assert r.headers["x-mesh-size"] == str(len(glb))
+    assert r.content == glb
+
+
+@pytest.mark.parametrize("query", ["", "?sha=stale000"])
+def test_mesh_glb_no_cache_when_sha_missing_or_stale(client, query):
+    glb, sha = _write_mesh(client.map_dir)
+    r = client.get(f"/api/areas/floor10/mesh.glb{query}")
+    assert r.status_code == 200
+    assert r.headers["cache-control"] == "no-cache"
+    assert r.headers["etag"] == f'"{sha}"'
+    assert r.headers["x-mesh-size"] == str(len(glb))
+
+
+def test_mesh_glb_gzip_when_accepted(client):
+    import gzip
+
+    glb, sha = _write_mesh(client.map_dir)
+    with client.stream(
+        "GET",
+        f"/api/areas/floor10/mesh.glb?sha={sha}",
+        headers={"Accept-Encoding": "gzip"},
+    ) as r:
+        assert r.status_code == 200
+        assert r.headers.get("content-encoding") == "gzip"
+        assert "accept-encoding" in r.headers.get("vary", "").lower()
+        assert r.headers["x-mesh-size"] == str(len(glb))
+        raw = b"".join(r.iter_raw())
+    assert gzip.decompress(raw) == glb
+
+    plain = client.get(
+        f"/api/areas/floor10/mesh.glb?sha={sha}",
+        headers={"Accept-Encoding": "identity"},
+    )
+    assert plain.status_code == 200
+    assert "content-encoding" not in plain.headers
+    assert plain.headers["x-mesh-size"] == str(len(glb))
+    assert plain.content == glb
+
+
+def test_mesh_glb_304_when_etag_matches(client):
+    _, sha = _write_mesh(client.map_dir)
+    r = client.get(
+        "/api/areas/floor10/mesh.glb",
+        headers={"If-None-Match": f'"{sha}"'},
+    )
+    assert r.status_code == 304
+    assert r.content == b""
+    assert r.headers["etag"] == f'"{sha}"'
+    assert r.headers["cache-control"] == "no-cache"
+
+
+def test_mesh_glb_gzip_cache_follows_file_change(client):
+    import gzip
+
+    glb1, sha1 = _write_mesh(client.map_dir)
+    with client.stream(
+        "GET",
+        "/api/areas/floor10/mesh.glb",
+        headers={"Accept-Encoding": "gzip"},
+    ) as r1:
+        assert r1.status_code == 200
+        assert r1.headers["x-mesh-sha256"] == sha1
+        raw1 = b"".join(r1.iter_raw())
+    assert gzip.decompress(raw1) == glb1
+
+    # Ganti berkas mesh dengan isi dan ukuran berbeda agar cache gzip mengikuti berkas baru.
+    gltf2 = _triangle_gltf([-1.0, 0.0, -6.0], [9.0, 3.5, 3.0])
+    gltf2["asset"]["extras"] = {"note": "updated-mesh-version-2"}
+    glb2 = _make_glb(gltf2)
+    assert len(glb2) != len(glb1)
+    sha2 = hashlib.sha256(glb2).hexdigest()
+    navmesh.mesh_path(client.map_dir).write_bytes(glb2)
+
+    with client.stream(
+        "GET",
+        "/api/areas/floor10/mesh.glb",
+        headers={"Accept-Encoding": "gzip"},
+    ) as r2:
+        assert r2.status_code == 200
+        assert r2.headers["x-mesh-sha256"] == sha2
+        assert r2.headers["etag"] == f'"{sha2}"'
+        assert r2.headers["x-mesh-size"] == str(len(glb2))
+        raw2 = b"".join(r2.iter_raw())
+    assert gzip.decompress(raw2) == glb2
