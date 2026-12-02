@@ -37,6 +37,8 @@ RUN printf '%s\n' \
     > /etc/ld.so.conf.d/pycolmap-wheel-cuda.conf && ldconfig
 ENV PATH=/opt/venv/bin:${PATH}
 ENV OMP_NUM_THREADS=4 OPENBLAS_NUM_THREADS=2
+# Log glog COLMAP ke stderr (masuk log.txt job), bukan berkas di /tmp yang menumpuk per job.
+ENV GLOG_logtostderr=1
 
 # Pengguna sistem eutopos (UID 1000 sama dengan pekerja worker dan splat-worker).
 # ubuntu:24.04 sudah memakai UID 1000 untuk pengguna bawaan ubuntu; hapus dulu.
