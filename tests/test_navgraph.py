@@ -104,6 +104,8 @@ def test_navgraph_serves_the_active_area(tmp_path, monkeypatch):
         "area_id": "floor10",
         "map_version": 3,
         "graph": GOOD,
+        "floor_z": None,
+        "occluder": None,
     }
 
 
@@ -206,3 +208,121 @@ def test_navgraph_falls_back_to_the_file_without_database(tmp_path, monkeypatch)
     write_graph(tmp_path, "floor10", GOOD)
     body = client_for(tmp_path, monkeypatch).get("/navgraph").json()
     assert body["graph"] == GOOD and "revision" not in body and "walkable" not in body
+
+
+@pytest.fixture
+def occluder_client(tmp_path, monkeypatch):
+    from sqlmodel import Session, SQLModel, create_engine
+
+    from server.db import Area, MapVersion, NavBake, PublishedGraph
+    from tests.conftest import make_building
+
+    url = f"sqlite:///{tmp_path / 'occluder.db'}"
+    engine = create_engine(url)
+    SQLModel.metadata.create_all(engine)
+    map_dir = tmp_path / "floor10" / "v3"
+    with Session(engine) as s:
+        building = make_building(s)
+        s.add(Area(id="floor10", name="Lantai", building_id=building.id))
+        s.commit()
+        s.add(MapVersion(area_id="floor10", version=3, path=str(map_dir), status="published"))
+        s.add(PublishedGraph(area_id="floor10", graph=GOOD, published_by="test"))
+        s.add(
+            NavBake(
+                area_id="floor10",
+                floor_z=-0.25,
+                grid={},
+                settings={},
+                nav_revision=0,
+                mesh_sha256="",
+                recast_version="0.44.0",
+                baked_by="test",
+            )
+        )
+        s.commit()
+    write_graph(tmp_path, "floor10", GOOD)
+    monkeypatch.setenv("DATABASE_URL", url)
+    with client_for(tmp_path, monkeypatch) as client:
+        yield client, map_dir, engine
+    navgraph._engine(url).dispose()
+    navgraph._engine.cache_clear()
+    engine.dispose()
+
+
+def test_navgraph_announces_floor_and_occluder(occluder_client):
+    from hashlib import sha256
+
+    from server import occluder
+    from tests.test_occluder import write_occluder_mesh
+
+    client, map_dir, _ = occluder_client
+    write_occluder_mesh(map_dir)
+    response = client.get("/navgraph")
+    assert response.status_code == 200
+    mesh = client.get("/occluder.bin", headers={"Accept-Encoding": "identity"})
+    assert mesh.status_code == 200
+    assert mesh.headers["content-type"] == "application/octet-stream"
+    assert response.json()["floor_z"] == occluder.decode_eocc(mesh.content).floor_z == -0.25
+    assert response.json()["occluder"] == {
+        "sha256": sha256(mesh.content).hexdigest(),
+        "triangles": 1,
+        "bytes": len(mesh.content),
+    }
+
+
+def test_occluder_bin_gzip_and_etag(occluder_client):
+    import gzip
+    from hashlib import sha256
+
+    from tests.test_occluder import write_occluder_mesh
+
+    client, map_dir, _ = occluder_client
+    write_occluder_mesh(map_dir)
+    with client.stream("GET", "/occluder.bin", headers={"Accept-Encoding": "gzip"}) as r:
+        assert r.status_code == 200
+        assert r.headers["content-encoding"] == "gzip"
+        assert r.headers["vary"] == "Accept-Encoding"
+        raw = gzip.decompress(b"".join(r.iter_raw()))
+        etag = r.headers["etag"]
+        assert etag == f'"{sha256(raw).hexdigest()}"'
+    r = client.get("/occluder.bin", headers={"Accept-Encoding": "gzip;q=0"})
+    assert r.status_code == 200 and r.content == raw
+    assert "content-encoding" not in r.headers and r.headers["etag"] == etag
+    r = client.get("/occluder.bin", headers={"If-None-Match": f"W/{etag}"})
+    assert r.status_code == 304 and r.content == b""
+    assert r.headers["etag"] == etag and r.headers["vary"] == "Accept-Encoding"
+
+
+@pytest.mark.parametrize("missing", ["mesh", "bake", "database"])
+def test_navgraph_without_mesh_has_null_occluder(occluder_client, monkeypatch, missing):
+    from sqlmodel import Session
+
+    from server.db import NavBake
+    from tests.test_occluder import write_occluder_mesh
+
+    client, map_dir, engine = occluder_client
+    if missing != "mesh":
+        write_occluder_mesh(map_dir)
+    if missing == "bake":
+        with Session(engine) as s:
+            s.delete(s.get(NavBake, "floor10"))
+            s.commit()
+    if missing == "database":
+        monkeypatch.delenv("DATABASE_URL")
+    r = client.get("/navgraph")
+    assert r.status_code == 200
+    assert r.json()["occluder"] is None
+    assert r.json()["floor_z"] == (-0.25 if missing == "mesh" else None)
+    assert client.get("/occluder.bin").status_code == 404
+
+
+def test_navgraph_old_fields_unchanged(tmp_path, monkeypatch):
+    from tests.test_contract import fixture, navgraph_response
+
+    previous = fixture("navgraph_response.json")
+    previous.pop("floor_z", None)
+    previous.pop("occluder", None)
+    response = navgraph_response(tmp_path, monkeypatch)
+    assert response.pop("floor_z") is None
+    assert response.pop("occluder") is None
+    assert json.dumps(response, ensure_ascii=False) == json.dumps(previous, ensure_ascii=False)

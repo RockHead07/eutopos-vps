@@ -50,5 +50,7 @@
         "y": 0.5
       }
     ]
-  }
+  },
+  "floor_z": null,
+  "occluder": null
 }
