@@ -17,6 +17,14 @@ memperlakukannya sebagai versi 0.
 
 Saat versi naik, endpoint lama tetap dilayani sampai klien lama tidak dipakai lagi.
 
+## Bidang oklusi pada GET /navgraph
+
+- `floor_z` (float atau `null`) adalah elevasi lantai dalam meter pada sumbu Z kerangka gedung G,
+  diambil dari bake area aktif.
+- `occluder` memuat `sha256`, `triangles`, dan `bytes` untuk `GET /occluder.bin`, atau `null`
+  jika mesh penghalang tidak tersedia. Hash dan ukuran dihitung dari EOCC tanpa gzip.
+- Tanpa database, kedua bidang bernilai `null`. Penambahan ini mempertahankan `contract_version`.
+
 ## Berkas contoh bersama
 
 Tiga berkas di `tests/fixtures/` ditulis dari jawaban server sungguhan, bukan JSON buatan tangan.

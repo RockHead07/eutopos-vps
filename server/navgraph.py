@@ -15,12 +15,13 @@ Membuat berkasnya dari lembar lapangan (koordinat hanya dari titik acuan, tidak 
 import argparse
 import csv
 import json
+import logging
 import math
 import os
 from functools import lru_cache
 from pathlib import Path
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Request, Response
 
 from server.contract import CONTRACT_VERSION
 
@@ -192,6 +193,64 @@ def _published(area_id: str) -> dict | None:
     return {"graph": graph, "walkable": row.walkable, "revision": iso_utc(row.published_at)}
 
 
+def _area_occluder(request: Request, area_id: str) -> tuple[float | None, tuple[bytes, str] | None]:
+    url = os.environ.get("DATABASE_URL")
+    if not url:
+        return None, None
+    from sqlmodel import Session
+
+    from server.db import NavBake
+    from server.occluder import occluder_for_area
+
+    with Session(_engine(url)) as s:
+        bake = s.get(NavBake, area_id)
+        if bake is None or not math.isfinite(bake.floor_z):
+            return None, None
+        try:
+            payload = occluder_for_area(request, s, area_id)
+        except (OSError, ValueError):
+            # Mesh yang tidak dapat dibangun tidak menghalangi pengambilan graf rute.
+            logging.getLogger(__name__).warning("mesh penghalang tidak tersedia", exc_info=True)
+            payload = None
+        return bake.floor_z, payload
+
+
+def _with_occluder(request: Request, out: dict) -> dict:
+    floor_z, payload = _area_occluder(request, out["area_id"])
+    info = None
+    if payload is not None:
+        from server.occluder import decode_eocc
+
+        data, digest = payload
+        info = {
+            "sha256": digest,
+            "triangles": len(decode_eocc(data).indices),
+            "bytes": len(data),
+        }
+    return {**out, "floor_z": floor_z, "occluder": info}
+
+
+@router.get("/occluder.bin")
+def get_occluder(request: Request) -> Response:
+    """EOCC untuk versi yang sedang dilayani, tanpa identitas pengguna."""
+    from server.nav_api import _accepts_gzip, _etag_matches
+    from server.occluder import gzip_eocc
+
+    area_id = getattr(request.app.state, "area_id", None)
+    _, payload = _area_occluder(request, area_id) if area_id is not None else (None, None)
+    if payload is None:
+        raise HTTPException(404, "occluder not available")
+    data, digest = payload
+    etag = f'"{digest}"'
+    headers = {"ETag": etag, "Cache-Control": "no-cache", "Vary": "Accept-Encoding"}
+    if _etag_matches(request.headers.get("if-none-match"), etag):
+        return Response(status_code=304, headers=headers)
+    if _accepts_gzip(request):
+        headers["Content-Encoding"] = "gzip"
+        data = gzip_eocc(data)
+    return Response(data, media_type="application/octet-stream", headers=headers)
+
+
 @router.get("/navgraph")
 def get_navgraph(request: Request) -> dict:
     """Graf navigasi area aktif. Tanpa identitas pengguna, sama seperti /localize."""
@@ -209,7 +268,7 @@ def get_navgraph(request: Request) -> dict:
         }
         if published["walkable"]:
             out["walkable"] = published["walkable"]
-        return out
+        return _with_occluder(request, out)
     path = graph_path(maps_root(), area_id)
     if not path.exists():
         raise HTTPException(404, f"no navgraph for area {area_id}")
@@ -217,12 +276,13 @@ def get_navgraph(request: Request) -> dict:
         graph = validate(json.loads(path.read_text(encoding="utf-8")))
     except ValueError as e:  # json.JSONDecodeError juga ValueError
         raise HTTPException(500, f"navgraph.json invalid: {e}") from e
-    return {
+    out = {
         "contract_version": CONTRACT_VERSION,
         "area_id": area_id,
         "map_version": getattr(st, "map_version", None),
         "graph": graph,
     }
+    return _with_occluder(request, out)
 
 
 if __name__ == "__main__":
