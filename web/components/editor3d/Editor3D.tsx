@@ -95,6 +95,7 @@ export function Editor3D({ areaId, canEdit }: { areaId: string; canEdit: boolean
   const [mode, setMode] = useState<TransformMode>("move");
   const [view, setView] = useState<View>("iso");
   const [cameraAction, setCameraAction] = useState<CameraRequest>({ type: "iso" });
+  const flying = useRef(false);
   const store = useRef<NavStore>({ revision: 0, objects: new Map() });
   const stack = useRef(new CommandStack());
   // Ref POI dibagi semua perintahnya agar id baru hasil undo hapus ikut dipakai perintah lama.
@@ -555,6 +556,7 @@ export function Editor3D({ areaId, canEdit }: { areaId: string; canEdit: boolean
   useEffect(() => {
     if (!data) return;
     const onKeyDown = (event: KeyboardEvent) => {
+      if (flying.current) return;
       if (event.repeat || (event.target instanceof HTMLElement &&
           event.target.closest("input, textarea, select, [contenteditable]"))) return;
       const key = event.key.toLowerCase();
@@ -620,7 +622,7 @@ export function Editor3D({ areaId, canEdit }: { areaId: string; canEdit: boolean
           })} />
         <Viewport mesh={data.mesh} bounds={data.bounds} result={result} objects={draft.objects} rooms={rooms}
           hidden={hidden} selected={selected} mode={mode} cameraAction={cameraAction} canEdit={canEdit && !locked}
-          placing={tool !== null} onPick={select}
+          placing={tool !== null} onPick={select} onFlyingChange={(value) => { flying.current = value; }}
           route={tool?.kind === "route" && routeResult?.status === "ok" ? routeResult.points : null}
           marker={tool?.kind === "route" ? marker ?? routeStart : null} onPlace={place} onMoveRoom={moveRoom}
           onTransform={(key, before, patch) => edit(key, patch, before)} />

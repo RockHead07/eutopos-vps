@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import * as pc from "playcanvas";
-import type { CameraControls } from "playcanvas/scripts/esm/camera-controls.mjs";
+import { Button } from "@/components/ui/button";
 import type { Room, XY } from "@/lib/api";
 import { useFormatNumber, useT } from "@/lib/i18n";
 import type { BakeOutput } from "@/lib/navbake/bake";
@@ -9,6 +9,9 @@ import { clampYaw, roomKey, withinFootprint } from "@/lib/navbake/editorLogic";
 import type { NavObjectData, Vec3 } from "@/lib/navbake/types";
 import { buildingToPlayCanvas, playCanvasToBuilding } from "@/lib/splatAxes";
 import { cellOn, decodeBits } from "@/lib/walkable";
+import { EditorCameraControls } from "./EditorCameraControls";
+
+const CAMERA_HELP_KEY = "eutopos.editor3d.cameraHelp";
 
 export type View = "top" | "iso";
 export type TransformMode = "move" | "rotate" | "scale";
@@ -223,6 +226,7 @@ type Props = {
   route?: XY[] | null;
   /** Penanda titik mulai atau posisi simulasi jalan. */
   marker?: XY | null;
+  onFlyingChange?: (flying: boolean) => void;
   onPick(key: string | null): void;
   onPlace(point: Vec3): void;
   onTransform(key: string, before: NavObjectData, patch: Partial<NavObjectInput>): void;
@@ -236,6 +240,8 @@ export function Viewport(props: Props) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const container = useRef<HTMLDivElement>(null);
   const [ceilingOffset, setCeilingOffset] = useState(2.3);
+  const [helpOpen, setHelpOpen] = useState(true);
+  const [flySpeed, setFlySpeed] = useState<number | null>(null);
   const floorZ = result?.floorZ ?? bounds.min[2];
   const min = floorZ + 0.5;
   const max = Math.max(min, bounds.max[2]);
@@ -251,6 +257,20 @@ export function Viewport(props: Props) {
     sync(): void;
     frame(action: CameraRequest): void;
   }>(null);
+
+  useEffect(() => {
+    try {
+      setHelpOpen(window.localStorage.getItem(CAMERA_HELP_KEY) !== "false");
+    } catch { /* Bantuan tetap bisa dipakai bila penyimpanan diblokir. */ }
+  }, []);
+
+  const toggleHelp = () => {
+    const next = !helpOpen;
+    setHelpOpen(next);
+    try {
+      window.localStorage.setItem(CAMERA_HELP_KEY, String(next));
+    } catch { /* Simpan keadaan hanya untuk sesi ini. */ }
+  };
 
   useEffect(() => {
     const timer = window.setTimeout(() => scene.current?.cut(ceiling), 150);
@@ -276,6 +296,8 @@ export function Viewport(props: Props) {
     let cuts: CutMesh[] = [];
     let gizmos: Record<TransformMode, pc.TransformGizmo> | undefined;
     let detachInput: (() => void) | undefined;
+    let speedTimer: number | undefined;
+    setFlySpeed(null);
     let pinMaterial: pc.StandardMaterial | undefined;
     const entries = new Map<string, Entry>();
     const roomEntries = new Map<string, RoomEntry>();
@@ -283,7 +305,6 @@ export function Viewport(props: Props) {
     const materials = new Map<ObjectStyle, ReturnType<typeof objectMaterial>>();
 
     async function setup(canvasNode: HTMLCanvasElement, holder: HTMLDivElement) {
-      const { CameraControls: Controls } = await import("playcanvas/scripts/esm/camera-controls.mjs");
       if (destroyed) return;
       app = new pc.Application(canvasNode, { graphicsDeviceOptions: { antialias: true } });
       const engine = app;
@@ -303,8 +324,13 @@ export function Viewport(props: Props) {
       camera.setPosition(center.clone().add(new pc.Vec3(10, 10, 10)));
       camera.lookAt(center);
       camera.addComponent("script");
-      const controls = camera.script!.create(Controls) as CameraControls & { rotateSpeed: number };
-      controls.enableFly = false;
+      const controls = camera.script!.create(EditorCameraControls) as EditorCameraControls;
+      controls.on("flying", (flying: boolean) => latest.current.onFlyingChange?.(flying));
+      controls.on("speed", (speed: number) => {
+        if (speedTimer !== undefined) window.clearTimeout(speedTimer);
+        setFlySpeed(speed);
+        speedTimer = window.setTimeout(() => setFlySpeed(null), 1200);
+      });
       controls.pitchRange = new pc.Vec2(-90, 90);
       controls.zoomRange = new pc.Vec2(0.4, 180);
       const rotateSpeed = controls.rotateSpeed;
@@ -323,6 +349,7 @@ export function Viewport(props: Props) {
           ? new pc.Vec3(focused.object.size[0], focused.object.size[2], focused.object.size[1]).mulScalar(2) : span;
         const aspect = Math.max(0.1, canvasNode.clientWidth / Math.max(1, canvasNode.clientHeight));
         if (view === "top") {
+          controls.topView = true;
           cam.projection = pc.PROJECTION_ORTHOGRAPHIC;
           const fit = Math.max(1, size.x / aspect, size.z) * 0.55;
           const height = Math.max(fit, size.y + 2);
@@ -331,6 +358,7 @@ export function Viewport(props: Props) {
           controls.rotateSpeed = 0;
           controls.reset(target, target.clone().add(new pc.Vec3(0, height, 0.0001)));
         } else {
+          controls.topView = false;
           cam.projection = pc.PROJECTION_PERSPECTIVE;
           controls.rotateSpeed = rotateSpeed;
           const direction = new pc.Vec3(0.6, 1, 0.8).normalize();
@@ -539,14 +567,14 @@ export function Viewport(props: Props) {
       let down: { x: number; y: number } | null = null;
       let reading = false;
       const onDown = (event: PointerEvent) => {
-        if (event.button !== 0) return;
+        if (event.button !== 0 || event.altKey) return;
         down = { x: event.offsetX, y: event.offsetY };
         ignoreClick = false;
       };
       const onUp = async (event: PointerEvent) => {
         const start = down;
         down = null;
-        if (event.button !== 0 || !start || ignoreClick || reading ||
+        if (event.button !== 0 || event.altKey || !start || ignoreClick || reading ||
             Math.hypot(event.offsetX - start.x, event.offsetY - start.y) > 4) return;
         const { placing, onPlace, onPick, result } = latest.current;
         const w = canvasNode.clientWidth;
@@ -629,6 +657,7 @@ export function Viewport(props: Props) {
       destroyed = true;
       observer?.disconnect();
       detachInput?.();
+      if (speedTimer !== undefined) window.clearTimeout(speedTimer);
       scene.current = null;
       picker?.destroy();
       if (gizmos) for (const gizmo of Object.values(gizmos)) gizmo.destroy();
@@ -655,8 +684,21 @@ export function Viewport(props: Props) {
         </label>
       </div>
       {error !== null && <p role="alert" className="error">{t("editor3d.error", { message: error || t("editor3d.meshError") })}</p>}
-      <div ref={container} className="h-[60vh] min-h-80 overflow-hidden rounded-md border border-border bg-[#151820]">
+      <div ref={container} className="relative h-[60vh] min-h-80 overflow-hidden rounded-md border border-border bg-[#151820]">
         <canvas ref={canvas} className={`block h-full w-full touch-none ${placing ? "cursor-crosshair" : ""}`} aria-label={t("editor3d.viewport")} />
+        <div className="pointer-events-none absolute inset-x-2 bottom-2 flex flex-col items-start gap-1">
+          {helpOpen && <p className="rounded-md border border-border bg-background/90 px-2 py-1 text-xs">
+            {t("editor3d.cameraHelp")}
+          </p>}
+          <Button type="button" size="sm" variant="outline" className="pointer-events-auto"
+            aria-expanded={helpOpen} onClick={toggleHelp}>
+            {t("editor3d.cameraHelpToggle")}
+          </Button>
+        </div>
+        {flySpeed !== null && <p role="status"
+          className="pointer-events-none absolute left-1/2 top-2 -translate-x-1/2 rounded-md border border-border bg-background/90 px-2 py-1 text-xs">
+          {t("editor3d.flySpeed", { speed: format(flySpeed, 1) })}
+        </p>}
       </div>
     </section>
   );
