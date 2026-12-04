@@ -9,6 +9,11 @@ import type { NavObjectData } from "@/lib/navbake/types";
 import { AxisField } from "./ui/AxisField";
 import { Foldout } from "./ui/Foldout";
 
+export type RoomNameError = {
+  key: "editor3d.roomNameInvalid" | "editor3d.roomNameTaken";
+  name: string;
+};
+
 const axes = ["X", "Y", "Z"] as const;
 
 function NameField({ value, canEdit, onCommit }: { value: string; canEdit: boolean; onCommit(name: string): boolean }) {
@@ -35,13 +40,13 @@ function NameField({ value, canEdit, onCommit }: { value: string; canEdit: boole
 function NewRoom({ point, canEdit, onSave, onCancel }: {
   point: XY;
   canEdit: boolean;
-  onSave(name: string): string | null;
+  onSave(name: string): RoomNameError | null;
   onCancel(): void;
 }) {
   const t = useT();
   const format = useFormatNumber();
   const [name, setName] = useState("");
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<RoomNameError | null>(null);
   return (
     <aside className="editor-panel-content" aria-label={t("editor3d.ui.inspector")}>
       <h2 className="editor-panel-heading"><MapPin aria-hidden="true" />{t("editor3d.newRoom")}</h2>
@@ -53,7 +58,7 @@ function NewRoom({ point, canEdit, onSave, onCancel }: {
             onChange={(event) => setName(event.currentTarget.value)}
             onKeyDown={(event) => { if (event.key === "Escape") onCancel(); }} />
         </label>
-        {error && <p role="alert" className="editor-panel-error">{error}</p>}
+        {error && <p role="alert" className="editor-panel-error">{t(error.key, { name: error.name })}</p>}
         <div className="editor-panel-actions">
           <Button type="submit" size="sm" disabled={!canEdit}>{t("area.save")}</Button>
           <Button type="button" size="sm" variant="outline" onClick={onCancel}>{t("editor3d.cancel")}</Button>
@@ -76,13 +81,13 @@ export function Inspector({
   onEdit(patch: Partial<NavObjectInput>): void;
   onMoveRoom(point: XY): void;
   onDelete(): void;
-  onCreateRoom(name: string): string | null;
+  onCreateRoom(name: string): RoomNameError | null;
   onCancelRoom(): void;
-  onRenameRoom(name: string): string | null;
+  onRenameRoom(name: string): RoomNameError | null;
 }) {
   const t = useT();
   const [invalid, setInvalid] = useState(false);
-  const [nameError, setNameError] = useState<string | null>(null);
+  const [nameError, setNameError] = useState<RoomNameError | null>(null);
   function commit(patch: Partial<NavObjectInput>) {
     if (!canEdit || !object) return false;
     const valid = validObject({ ...object, ...patch });
@@ -108,7 +113,7 @@ export function Inspector({
           setNameError(error);
           return !error;
         }} />
-        {nameError && <p role="alert" className="editor-panel-error">{nameError}</p>}
+        {nameError && <p role="alert" className="editor-panel-error">{t(nameError.key, { name: nameError.name })}</p>}
       </Foldout>
       <Foldout title={t("editor3d.ui.transform")}>
         <fieldset className="editor-axis-row">

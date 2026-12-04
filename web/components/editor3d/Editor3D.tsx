@@ -5,16 +5,17 @@ import { Button } from "@/components/ui/button";
 import {
   ApiError, areaApi, navApi, photoUrl, type NavCheck, type NavSettings, type Room, type RouteResult, type WalkableData, type XY,
 } from "@/lib/api";
-import { useFormatDate, useT } from "@/lib/i18n";
+import { useFormatDate, useFormatNumber, useT, type TranslationKey } from "@/lib/i18n";
+import { reportEditorError, type ClickTool } from "@/lib/editorUi";
 import type { BakeInput, BakeOutput } from "@/lib/navbake/bake";
 import {
   addObjectCmd, addRoomCmd, CommandStack, deleteObjectCmd, deleteRoomCmd, editObjectCmd, moveRoomCmd, renameRoomCmd,
-  type NavObjectInput, type NavStore, type RoomRef, type RoomSink,
+  type CommandLabel, type NavObjectInput, type NavStore, type RoomRef, type RoomSink,
 } from "@/lib/navbake/commands";
 import {
   nextPresetNumber, objectKey, presetObject, problemList, roomKey, roomNameTaken, routeTargetId, validObject,
   validRoomName,
-  type PresetKind, type Problem,
+  type Problem,
 } from "@/lib/navbake/editorLogic";
 import { glbTriangles } from "@/lib/navbake/glb";
 import { latestGate } from "@/lib/latestGate";
@@ -24,7 +25,7 @@ import type { NavObjectData, Vec3 } from "@/lib/navbake/types";
 import type { WorkerResponse } from "@/lib/navbake/worker";
 import { EditorFrame, EditorWorkspace, useWorkspacePanels } from "./EditorWorkspace";
 import { Hierarchy } from "./Hierarchy";
-import { Inspector } from "./Inspector";
+import { Inspector, type RoomNameError } from "./Inspector";
 import { ProblemsPanel } from "./ProblemsPanel";
 import { PhotoPanel } from "./PhotoPanel";
 import { PublishDialog } from "./PublishDialog";
@@ -37,15 +38,7 @@ import { Viewport, type CameraAction, type CameraRequest, type MeshBounds, type 
 type MeshData = ReturnType<typeof glbTriangles> & { mesh: ArrayBuffer; bounds: MeshBounds; sha: string | null };
 type BakeRequest = { seq: number; input: BakeInput };
 
-/** Arti klik di viewport: menaruh objek, menaruh POI, titik mulai rute, atau foto scan. */
-export type ClickTool = { kind: "object"; preset: PresetKind } | { kind: "room" } | { kind: "route" } |
-  { kind: "photo" } | null;
-
 const cm = (v: number) => Math.round(v * 100) / 100;
-
-const historyPrefixes = [
-  ["Tambah ", "add"], ["Ubah ", "edit"], ["Hapus ", "delete"], ["Ganti nama ", "rename"],
-] as const;
 
 function BottomTabs({ tabs }: Pick<ComponentProps<typeof Tabs>, "tabs">) {
   const t = useT();
@@ -75,14 +68,14 @@ export function Editor3D({ areaId, canEdit, servedVersion, calibrationHref, onBa
 }) {
   const t = useT();
   const formatDate = useFormatDate();
-  const workerError = t("editor3d.workerError");
+  const formatNumber = useFormatNumber();
   const [settings, setSettings] = useState<NavSettings>();
   const [data, setData] = useState<MeshData>();
   const [draft, setDraft] = useState<NavStore>({ revision: 0, objects: new Map() });
   const [result, setResult] = useState<BakeOutput>();
   const [rooms, setRooms] = useState<Room[]>([]);
   const [checked, setChecked] = useState<{ result: BakeOutput; rooms: Room[]; value: NavCheck }>();
-  const [checkError, setCheckError] = useState<string>();
+  const [checkError, setCheckError] = useState<TranslationKey>();
   const [bakeState, setBakeState] = useState<WalkableData["bake_state"]>(null);
   const [walkableRefresh, setWalkableRefresh] = useState(0);
   const [publishOpen, setPublishOpen] = useState(false);
@@ -90,8 +83,8 @@ export function Editor3D({ areaId, canEdit, servedVersion, calibrationHref, onBa
   const [updating, setUpdating] = useState(true);
   const [loading, setLoading] = useState(true);
   const [download, setDownload] = useState<MeshDownloadProgress | null>(null);
-  const [error, setError] = useState<string>();
-  const [bakeError, setBakeError] = useState<string>();
+  const [error, setError] = useState<TranslationKey>();
+  const [bakeError, setBakeError] = useState<TranslationKey>();
   const [stale, setStale] = useState(false);
   const [busy, setBusy] = useState(false);
   const [saveState, setSaveState] = useState<SaveState>();
@@ -102,13 +95,13 @@ export function Editor3D({ areaId, canEdit, servedVersion, calibrationHref, onBa
   const [routeStart, setRouteStart] = useState<XY | null>(null);
   const [routeRoomId, setRouteRoomId] = useState<number | null>(null);
   const [routeResult, setRouteResult] = useState<RouteResult | null>(null);
-  const [routeError, setRouteError] = useState<string | null>(null);
-  const [routeMessage, setRouteMessage] = useState<string | null>(null);
-  const [latestRouteTest, setLatestRouteTest] = useState<{ result: RouteResult | null; error: string | null } | null>(null);
+  const [routeError, setRouteError] = useState<TranslationKey | null>(null);
+  const [routeArrived, setRouteArrived] = useState(false);
+  const [latestRouteTest, setLatestRouteTest] = useState<{ result: RouteResult | null; error: TranslationKey | null } | null>(null);
   const [marker, setMarker] = useState<XY | null>(null);
   const walk = useRef(0);
-  const [photo, setPhoto] = useState<{ url: string; heading: string | null } | null>(null);
-  const [photoError, setPhotoError] = useState<string | null>(null);
+  const [photo, setPhoto] = useState<{ url: string; heading: number | null } | null>(null);
+  const [photoError, setPhotoError] = useState<TranslationKey | null>(null);
   // Balasan foto atau rute dari permintaan yang sudah digantikan datang belakangan dan diabaikan.
   const photoGate = useRef(latestGate());
   const routeGate = useRef(latestGate());
@@ -163,6 +156,7 @@ export function Editor3D({ areaId, canEdit, servedVersion, calibrationHref, onBa
     setError(undefined);
     chooseTool(null);
     resetRoute();
+    let operation: "load" | "mesh" = "load";
     try {
       const [nextSettings, { objects, revision }, graph] = await Promise.all([
         navApi.settings(areaId), navApi.objects(areaId), areaApi.graph(areaId),
@@ -173,10 +167,11 @@ export function Editor3D({ areaId, canEdit, servedVersion, calibrationHref, onBa
         if (meshCache.current && meshCache.current.sha === nextSettings.mesh.sha256) {
           nextMesh = meshCache.current;
         } else {
+          operation = "mesh";
           setDownload({ loaded: 0, total: null });
           let lastProgressAt = 0;
           const response = await fetch(navApi.meshUrl(areaId, nextSettings.mesh.sha256), { signal });
-          if (!response.ok) throw new Error(t("editor3d.httpError", { status: response.status }));
+          if (!response.ok) throw new Error(`HTTP ${response.status}`);
           const mesh = await readWithProgress(
             response,
             (loaded, total) => {
@@ -193,6 +188,7 @@ export function Editor3D({ areaId, canEdit, servedVersion, calibrationHref, onBa
           const geometry = glbTriangles(mesh);
           nextMesh = { ...geometry, mesh, bounds: boundsOf(geometry.positionsG), sha: nextSettings.mesh.sha256 };
           setResult(undefined);
+          operation = "load";
         }
       }
       meshCache.current = nextMesh ?? null;
@@ -209,7 +205,7 @@ export function Editor3D({ areaId, canEdit, servedVersion, calibrationHref, onBa
       setSaveState("saved");
       publishDraft();
     } catch (err) {
-      if (!signal.aborted) setError(err instanceof Error ? err.message : String(err));
+      if (!signal.aborted) setError(reportEditorError(operation, err));
     } finally {
       if (!signal.aborted) {
         setDownload(null);
@@ -228,14 +224,14 @@ export function Editor3D({ areaId, canEdit, servedVersion, calibrationHref, onBa
       if (seq === stage.seq) {
         setUpdating(false);
         if (data.ok) setResult(data.out);
-        else setBakeError(data.error);
+        else setBakeError(reportEditorError("bake", data.error));
       }
       pumpBake();
     };
     worker.onerror = (event) => {
       stage.failed = true;
       stage.active = null;
-      setBakeError(event.message || workerError);
+      setBakeError(reportEditorError("bake", event.error ?? (event.message || event.type)));
       setUpdating(false);
     };
     void reload();
@@ -278,7 +274,7 @@ export function Editor3D({ areaId, canEdit, servedVersion, calibrationHref, onBa
     void navApi.check(areaId, result.grid).then((value) => {
       if (!disposed) setChecked({ result, rooms, value });
     }, (err) => {
-      if (!disposed) setCheckError(err instanceof Error ? err.message : String(err));
+      if (!disposed) setCheckError(reportEditorError("check", err));
     });
     return () => { disposed = true; };
   }, [areaId, result, rooms, updating]);
@@ -289,7 +285,7 @@ export function Editor3D({ areaId, canEdit, servedVersion, calibrationHref, onBa
     void areaApi.walkable(areaId).then((data) => {
       if (!disposed) setBakeState(data.bake_state);
     }, (err) => {
-      if (!disposed) setError(err instanceof Error ? err.message : String(err));
+      if (!disposed) setError(reportEditorError("load", err));
     });
     return () => { disposed = true; };
   }, [areaId, settings?.source, draft.revision, walkableRefresh]);
@@ -343,10 +339,11 @@ export function Editor3D({ areaId, canEdit, servedVersion, calibrationHref, onBa
       });
     } catch (err) {
       setSaveState("saveError");
+      const key = reportEditorError("save", err);
       if (err instanceof ApiError && err.status === 409) {
         setStale(true);
         chooseTool(null);
-      } else setError(err instanceof Error ? err.message : String(err));
+      } else setError(key);
     } finally {
       sending.current = false;
       setBusy(false);
@@ -355,7 +352,7 @@ export function Editor3D({ areaId, canEdit, servedVersion, calibrationHref, onBa
 
   function add(input: NavObjectInput) {
     if (!validObject(input)) {
-      setError(t("editor3d.invalidObject"));
+      setError("editor3d.invalidObject");
       return;
     }
     const key = crypto.randomUUID();
@@ -376,7 +373,7 @@ export function Editor3D({ areaId, canEdit, servedVersion, calibrationHref, onBa
     for (const field of Object.keys(patch) as (keyof NavObjectInput)[]) copyChange(field);
     if (Object.keys(changes).length === 0) return;
     if (!validObject({ ...object, ...changes })) {
-      setError(t("editor3d.invalidObject"));
+      setError("editor3d.invalidObject");
       return;
     }
     void run(() => stack.current.do(editObjectCmd(navApi, areaId, store.current, key, before, changes)));
@@ -390,14 +387,14 @@ export function Editor3D({ areaId, canEdit, servedVersion, calibrationHref, onBa
     }
   }
 
-  function roomNameError(name: string, exceptId?: number): string | null {
-    if (!validRoomName(name)) return t("editor3d.roomNameInvalid");
+  function roomNameError(name: string, exceptId?: number): RoomNameError | null {
+    if (!validRoomName(name)) return { key: "editor3d.roomNameInvalid", name };
     // Nama ganda dicek di sini: 409 dari server akan dibaca run() sebagai konflik revisi.
-    if (roomNameTaken(roomsRef.current, name, exceptId)) return t("editor3d.roomNameTaken", { name: name.trim() });
+    if (roomNameTaken(roomsRef.current, name, exceptId)) return { key: "editor3d.roomNameTaken", name: name.trim() };
     return null;
   }
 
-  function createRoom(name: string): string | null {
+  function createRoom(name: string): RoomNameError | null {
     const error = roomNameError(name);
     if (error || !pendingRoom) return error;
     const ref: RoomRef = { id: -1 };
@@ -408,7 +405,7 @@ export function Editor3D({ areaId, canEdit, servedVersion, calibrationHref, onBa
     return null;
   }
 
-  function renameRoom(room: Room, name: string): string | null {
+  function renameRoom(room: Room, name: string): RoomNameError | null {
     if (name.trim() === room.name) return null;
     const error = roomNameError(name, room.id);
     if (error) return error;
@@ -425,7 +422,7 @@ export function Editor3D({ areaId, canEdit, servedVersion, calibrationHref, onBa
   function moveRoom(room: Room, point: XY) {
     if (point[0] === room.x && point[1] === room.y) return;
     void run(() => stack.current.do(moveRoomCmd(
-      areaApi, areaId, roomRef(room.id), [room.x, room.y], point, roomSink,
+      areaApi, areaId, roomRef(room.id), room, point, roomSink,
     )));
   }
 
@@ -459,8 +456,9 @@ export function Editor3D({ areaId, canEdit, servedVersion, calibrationHref, onBa
     if (!tool) return;
     if (tool.kind === "object") {
       if (!result || locked || !canEdit) return;
-      const n = nextPresetNumber([...store.current.objects.values()], tool.preset);
-      add(presetObject(tool.preset, point, result.floorZ, n));
+      const label = t(`editor3d.preset.${tool.preset}`);
+      const n = nextPresetNumber([...store.current.objects.values()], label);
+      add(presetObject(tool.preset, point, result.floorZ, n, label));
       setTool(null);
     } else if (tool.kind === "room") {
       if (locked || !canEdit) return;
@@ -475,7 +473,7 @@ export function Editor3D({ areaId, canEdit, servedVersion, calibrationHref, onBa
       setRouteStart([cm(point[0]), cm(point[1])]);
       setRouteResult(null);
       setRouteError(null);
-      setRouteMessage(null);
+      setRouteArrived(false);
     }
   }
 
@@ -495,8 +493,8 @@ export function Editor3D({ areaId, canEdit, servedVersion, calibrationHref, onBa
       if (!current()) return;
       if (!response.ok) {
         clearPhoto();
-        setPhotoError(response.status === 404 ? t("area.noScanPhotoYet")
-          : t("editor3d.httpError", { status: response.status }));
+        setPhotoError(response.status === 404 ? "area.noScanPhotoYet"
+          : reportEditorError("photo", new Error(`HTTP ${response.status}`)));
         return;
       }
       const blob = await response.blob();
@@ -504,9 +502,11 @@ export function Editor3D({ areaId, canEdit, servedVersion, calibrationHref, onBa
       if (photoObjectUrl.current) URL.revokeObjectURL(photoObjectUrl.current);
       const url = URL.createObjectURL(blob);
       photoObjectUrl.current = url;
-      setPhoto({ url, heading: response.headers.get("x-heading-deg") });
+      const heading = response.headers.get("x-heading-deg");
+      const degrees = heading?.trim() ? Number(heading) : NaN;
+      setPhoto({ url, heading: Number.isFinite(degrees) ? degrees : null });
     } catch (err) {
-      if (current()) setPhotoError(err instanceof Error ? err.message : String(err));
+      if (current()) setPhotoError(reportEditorError("photo", err));
     }
   }
 
@@ -529,7 +529,7 @@ export function Editor3D({ areaId, canEdit, servedVersion, calibrationHref, onBa
     setLatestRouteTest(null);
     setRouteResult(null);
     setRouteError(null);
-    setRouteMessage(null);
+    setRouteArrived(false);
   }
 
   async function testRoute() {
@@ -538,7 +538,7 @@ export function Editor3D({ areaId, canEdit, servedVersion, calibrationHref, onBa
     const current = routeGate.current.begin();
     stopWalk();
     setRouteError(null);
-    setRouteMessage(null);
+    setRouteArrived(false);
     // Di luar run(): 409 `bake is stale` dari /route adalah pesan untuk pengguna, bukan konflik revisi.
     try {
       const result = await areaApi.route(areaId, routeStart, target);
@@ -548,10 +548,10 @@ export function Editor3D({ areaId, canEdit, servedVersion, calibrationHref, onBa
       }
     } catch (err) {
       if (!current()) return;
-      const message = err instanceof Error ? err.message : String(err);
+      const key = reportEditorError("route", err);
       setRouteResult(null);
-      setRouteError(message);
-      setLatestRouteTest({ result: null, error: message });
+      setRouteError(key);
+      setLatestRouteTest({ result: null, error: key });
     }
   }
 
@@ -561,11 +561,11 @@ export function Editor3D({ areaId, canEdit, servedVersion, calibrationHref, onBa
     const target = points[points.length - 1];
     const t0 = performance.now();
     stopWalk();
-    setRouteMessage(null);
+    setRouteArrived(false);
     const step = () => {
       const p = pointAlong(points, ((performance.now() - t0) / 1000) * WALK_MPS);
       setMarker(p);
-      if (arrived(p, target)) setRouteMessage(t("area.toastArrived"));
+      if (arrived(p, target)) setRouteArrived(true);
       else walk.current = requestAnimationFrame(step);
     };
     walk.current = requestAnimationFrame(step);
@@ -641,10 +641,8 @@ export function Editor3D({ areaId, canEdit, servedVersion, calibrationHref, onBa
     return () => window.removeEventListener("keydown", onKeyDown);
   });
 
-  function historyLabel(label: string) {
-    if (label === "move room") return t("editor3d.ui.historyMoveRoom");
-    const match = historyPrefixes.find(([prefix]) => label.startsWith(prefix));
-    return match ? t(`editor3d.ui.history.${match[1]}`, { name: label.slice(match[0].length) }) : label;
+  function historyLabel({ action, name }: CommandLabel) {
+    return t(`editor3d.ui.history.${action}`, { name });
   }
 
   const hint = tool?.kind === "object" ? t("editor3d.place", { name: t(`editor3d.preset.${tool.preset}`) })
@@ -689,14 +687,14 @@ export function Editor3D({ areaId, canEdit, servedVersion, calibrationHref, onBa
               {t("editor3d.stale")}
               <Button size="sm" variant="outline" disabled={loading} onClick={() => void reload()}>{t("editor3d.reload")}</Button>
             </div>}
-            {error && <p role="alert" className="error">{t("editor3d.error", { message: error })}</p>}
-            {bakeError && <p role="alert" className="editor-panel-error">{t("editor3d.error", { message: bakeError })}</p>}
-            {checkError && <p role="alert" className="error">{t("editor3d.checkError", { message: checkError })}</p>}
+            {error && <p role="alert" className="error">{t(error)}</p>}
+            {bakeError && <p role="alert" className="editor-panel-error">{t(bakeError)}</p>}
+            {checkError && <p role="alert" className="error">{t(checkError)}</p>}
           </div>
           <div className="editor-canvas">
             <Viewport mesh={data.mesh} bounds={data.bounds} result={result} objects={draft.objects} rooms={rooms}
               hidden={hidden} selected={selected} mode={mode} cameraAction={cameraAction} canEdit={canEdit && !locked}
-              placing={tool !== null} hint={hint} onToggleLayer={toggleVisibility} onCameraSpeed={setCameraSpeed}
+              tool={tool} hint={hint} onToggleLayer={toggleVisibility} onCameraSpeed={setCameraSpeed}
               onPick={select} onFlyingChange={(value) => { flying.current = value; }}
               route={tool?.kind === "route" && routeResult?.status === "ok" ? routeResult.points : null}
               marker={tool?.kind === "route" ? marker ?? routeStart : null} onPlace={place} onMoveRoom={moveRoom}
@@ -705,7 +703,7 @@ export function Editor3D({ areaId, canEdit, servedVersion, calibrationHref, onBa
         </>}
         right={tool?.kind === "photo" ? <PhotoPanel photo={photo} error={photoError} />
           : tool?.kind === "route" ? <RoutePanel rooms={rooms} start={routeStart} roomId={routeTargetId(rooms, routeRoomId)}
-            result={routeResult} error={routeError} message={routeMessage} onRoom={setRouteRoomId}
+            result={routeResult} error={routeError} arrived={routeArrived} onRoom={setRouteRoomId}
             onTest={() => void testRoute()} onSimulate={simulate} />
           : <Inspector key={pendingRoom ? String(pendingRoom) : selected}
             object={active} room={activeRoom} pendingRoom={pendingRoom} canEdit={canEdit && !locked}
@@ -715,7 +713,7 @@ export function Editor3D({ areaId, canEdit, servedVersion, calibrationHref, onBa
             onMoveRoom={(point) => { if (activeRoom) moveRoom(activeRoom, point); }}
             onEdit={(patch) => { if (selected) edit(selected, patch); }} onDelete={remove} />}
         bottom={<BottomTabs tabs={[
-          { id: "problems", label: t("editor3d.ui.problems", { count: problems.length }),
+          { id: "problems", label: t("editor3d.ui.problems", { count: formatNumber(problems.length) }),
             content: <ProblemsPanel check={checked?.value} problems={problems} onFocus={focusProblem} /> },
           { id: "route", label: t("editor3d.ui.routeResults"),
             content: latestRouteTest ? <RouteSummary {...latestRouteTest} />

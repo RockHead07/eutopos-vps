@@ -15,7 +15,7 @@ export function ProblemsPanel({ check, problems, onFocus }: {
     return <p className="text-muted-foreground">{t(check ? "editor3d.ui.noProblems" : "editor3d.ui.checkPending")}</p>;
   }
   return (
-    <ul aria-label={t("editor3d.ui.problems", { count: problems.length })}>
+    <ul aria-label={t("editor3d.ui.problems", { count: format(problems.length) })}>
       {problems.map((problem, index) => {
         const issue = check?.room_issues[index];
         const label = problem.kind === "island"

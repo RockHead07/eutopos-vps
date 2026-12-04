@@ -6,7 +6,8 @@ import {
   DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import type { Room, XY } from "@/lib/api";
-import { useFormatNumber, useT } from "@/lib/i18n";
+import { useFormatNumber, useT, type TranslationKey } from "@/lib/i18n";
+import { applyPickedPoint, reportEditorError, type ClickTool } from "@/lib/editorUi";
 import type { BakeOutput } from "@/lib/navbake/bake";
 import type { NavObjectInput } from "@/lib/navbake/commands";
 import { clampYaw, roomKey, withinFootprint } from "@/lib/navbake/editorLogic";
@@ -237,7 +238,7 @@ type Props = {
   mode: TransformMode;
   cameraAction: CameraRequest;
   canEdit: boolean;
-  placing: boolean;
+  tool: ClickTool;
   /** Titik rute uji (kerangka G), digambar 5 cm di atas lantai. */
   route?: XY[] | null;
   /** Penanda titik mulai atau posisi simulasi jalan. */
@@ -253,7 +254,8 @@ type Props = {
 };
 
 export function Viewport(props: Props) {
-  const { mesh, bounds, result, objects, rooms, hidden, selected, mode, cameraAction, canEdit, placing } = props;
+  const { mesh, bounds, result, objects, rooms, hidden, selected, mode, cameraAction, canEdit, tool } = props;
+  const placing = tool !== null;
   const t = useT();
   const format = useFormatNumber();
   const canvas = useRef<HTMLCanvasElement>(null);
@@ -264,7 +266,7 @@ export function Viewport(props: Props) {
   const min = floorZ + 0.5;
   const max = Math.max(min, bounds.max[2]);
   const ceiling = Math.min(max, floorZ + ceilingOffset);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<TranslationKey | null>(null);
   const latest = useRef(props);
   latest.current = props;
   const cutHeight = useRef(ceiling);
@@ -534,7 +536,7 @@ export function Viewport(props: Props) {
           ? !current.hidden.has("rooms")
           : current.objects.has(current.selected) && !current.hidden.has(current.selected));
         const activeMode = gizmoMode(current.mode, isRoom);
-        const activeKey = activeMode && current.canEdit && !current.placing && visible ? current.selected : null;
+        const activeKey = activeMode && current.canEdit && !current.tool && visible ? current.selected : null;
         if (attached && (attached.key !== activeKey || attached.mode !== activeMode)) {
           gizmos?.[attached.mode].detach();
           attached = null;
@@ -593,7 +595,7 @@ export function Viewport(props: Props) {
         down = null;
         if (event.button !== 0 || event.altKey || !start || ignoreClick || reading ||
             Math.hypot(event.offsetX - start.x, event.offsetY - start.y) > 4) return;
-        const { placing, onPlace, onPick, result } = latest.current;
+        const { tool, onPick, result } = latest.current;
         const w = canvasNode.clientWidth;
         const h = canvasNode.clientHeight;
         const x = Math.floor(event.offsetX);
@@ -604,9 +606,9 @@ export function Viewport(props: Props) {
           picking.resize(w, h);
           const world = engine.scene.layers.getLayerById(pc.LAYERID_WORLD)!;
           picking.prepare(cam, engine.scene, [world]);
-          if (placing) {
+          if (tool) {
             let point = await picking.getWorldPointAsync(x, y);
-            if (destroyed || !latest.current.placing) return;
+            if (destroyed) return;
             if (!point) {
               // Tanpa hasil bake (POI, rute, foto), bidang cadangan memakai dasar mesh seperti `floorZ` komponen.
               const near = cam.screenToWorld(x, y, cam.nearClip);
@@ -618,13 +620,13 @@ export function Viewport(props: Props) {
             const g = playCanvasToBuilding(point);
             // Bidang cadangan tak terbatas: klik ke ruang kosong mengenai lantai jauh di luar gedung.
             if (!withinFootprint([g.x, g.y], bounds)) return;
-            onPlace([g.x, g.y, g.z]);
+            applyPickedPoint(tool, latest.current, [g.x, g.y, g.z]);
           } else {
             const [hit] = await picking.getSelectionAsync(x, y);
             if (!destroyed) onPick(hit instanceof pc.MeshInstance ? keys.get(hit) ?? null : null);
           }
         } catch (err) {
-          if (!destroyed) setError(String(err));
+          if (!destroyed) setError(reportEditorError("pick", err));
         } finally {
           reading = false;
         }
@@ -653,7 +655,7 @@ export function Viewport(props: Props) {
       engine.assets.loadFromUrlAndFilename(blobUrl, "mesh.glb", "container", (err, asset) => {
         if (destroyed) return;
         if (err || !asset?.resource) {
-          setError(err === null || err === undefined ? "" : String(err));
+          setError(reportEditorError("mesh", err));
           return;
         }
         try {
@@ -663,12 +665,12 @@ export function Viewport(props: Props) {
           cutCeiling(cuts, cutHeight.current);
           model.enabled = !latest.current.hidden.has("mesh");
         } catch (err) {
-          setError(String(err));
+          setError(reportEditorError("mesh", err));
         }
       });
     }
     void setup(canvasNode, holder).catch((err) => {
-      if (!destroyed) setError(String(err));
+      if (!destroyed) setError(reportEditorError("viewport", err));
     });
     return () => {
       destroyed = true;
@@ -692,7 +694,7 @@ export function Viewport(props: Props) {
 
   return (
     <section aria-label={t("editor3d.ui.viewport")}>
-      {error !== null && <p role="alert" className="editor-panel-error">{t("editor3d.error", { message: error || t("editor3d.meshError") })}</p>}
+      {error !== null && <p role="alert" className="editor-panel-error">{t(error)}</p>}
       <div ref={container} className="editor-scene">
         <canvas ref={canvas} className={`block h-full w-full touch-none ${placing ? "cursor-crosshair" : ""}`}
           aria-label={t("editor3d.ui.viewport")} />

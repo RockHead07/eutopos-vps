@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import { useFormatNumber, useT } from "@/lib/i18n";
+import { useFormatNumber, useT, type TranslationKey } from "@/lib/i18n";
 import type { BakeOutput } from "@/lib/navbake/bake";
 import { countCells, decodeBits } from "@/lib/walkable";
 import type { WalkableData } from "@/lib/api";
@@ -13,7 +13,7 @@ export type SaveState = "saving" | "saved" | "saveError";
 
 export function StatusBar({ result, error, baking, bakeState, download, revision, cameraSpeed, saveState, published }: {
   result?: BakeOutput;
-  error?: string;
+  error?: TranslationKey;
   baking?: boolean;
   bakeState?: WalkableData["bake_state"];
   download?: MeshDownloadProgress | null;
@@ -35,7 +35,7 @@ export function StatusBar({ result, error, baking, bakeState, download, revision
   }
   if (revision === undefined) {
     return error !== undefined
-      ? <p className="editor-panel-error" role="alert">{t("editor3d.error", { message: error })}</p>
+      ? <p className="editor-panel-error" role="alert">{t(error)}</p>
       : <p role="status">{progress}</p>;
   }
   const bakeLabel = error !== undefined ? "bakeError" : baking ? "baking"
@@ -43,7 +43,7 @@ export function StatusBar({ result, error, baking, bakeState, download, revision
   return (
     <div className="editor-status-items">
       <span role={error !== undefined ? "alert" : "status"} data-tone={error !== undefined ? "error" : undefined}
-        title={error}>{t(`editor3d.ui.${bakeLabel}`)}</span>
+        title={error && t(error)}>{t(`editor3d.ui.${bakeLabel}`)}</span>
       <span>{t("editor3d.ui.revision", { revision: format(revision) })}</span>
       {grid && result && cells !== undefined && (
         <>

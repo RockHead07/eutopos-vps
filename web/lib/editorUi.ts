@@ -1,3 +1,43 @@
+import { ApiError } from "./api.ts";
+import type { TranslationKey } from "./i18n/en.ts";
+import type { PresetKind } from "./navbake/editorLogic.ts";
+import type { Vec3 } from "./navbake/types.ts";
+
+export type ClickTool = { kind: "object"; preset: PresetKind } | { kind: "room" } | { kind: "route" } |
+  { kind: "photo" } | null;
+
+export function applyPickedPoint(
+  tool: NonNullable<ClickTool>,
+  current: { tool: ClickTool; onPlace(point: Vec3): void },
+  point: Vec3,
+) {
+  if (current.tool === tool) current.onPlace(point);
+}
+
+type EditorFailure = "load" | "mesh" | "bake" | "check" | "route" | "save"
+  | "preview" | "publish" | "photo" | "pick" | "viewport";
+
+// ponytail: respons 409 lama hanya membawa detail teks. Pakai kode API stabil jika kontrak itu tersedia.
+const publishConflictKeys = new Map<string, TranslationKey>([
+  ["stale revision", "editor3d.failure.publishStale"],
+  ["mesh changed: bake again", "editor3d.failure.publishStale"],
+  ["add a room first", "editor3d.failure.publishNoRoom"],
+  ["no walkable area to publish", "editor3d.failure.publishNoWalkable"],
+  ["no route graph to publish: the scan path is empty", "editor3d.failure.publishNoGraph"],
+]);
+
+export function reportEditorError(operation: EditorFailure, error: unknown) {
+  console.error(`[editor3d/${operation}]`, error);
+  const key = `editor3d.failure.${operation}` as const;
+  if (!(error instanceof ApiError) || error.status !== 409) return key;
+  if (operation === "route" || operation === "publish") {
+    if (error.message === "map version not aligned") return "editor3d.failure.notAligned";
+  }
+  if (operation === "route" && error.message === "bake is stale: bake again") return "editor3d.failure.routeStale";
+  if (operation === "publish") return publishConflictKeys.get(error.message) ?? key;
+  return key;
+}
+
 export const MIN_EDITOR_WIDTH = 1024;
 
 export function fitsEditor(width: number): boolean {

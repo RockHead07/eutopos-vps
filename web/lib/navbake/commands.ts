@@ -5,8 +5,13 @@ import type { Room, XY } from "../api.ts";
 
 export type NavObjectInput = Omit<NavObjectData, "id">;
 
+export type CommandLabel = {
+  action: "add" | "edit" | "delete" | "rename" | "moveRoom";
+  name: string;
+};
+
 export type Command = {
-  label: string;
+  label: CommandLabel;
   apply(): Promise<void>;
   revert(): Promise<void>;
 };
@@ -46,7 +51,7 @@ export class CommandStack {
     return this.#redo.length > 0;
   }
 
-  get history(): { undo: string[]; redo: string[] } {
+  get history(): { undo: CommandLabel[]; redo: CommandLabel[] } {
     return {
       undo: this.#undo.map(({ label }) => label),
       redo: this.#redo.map(({ label }) => label).reverse(),
@@ -125,7 +130,7 @@ export function addObjectCmd(
 ): Command {
   const snapshot = cloneInput(input);
   return {
-    label: `Tambah ${snapshot.name}`,
+    label: { action: "add", name: snapshot.name },
     async apply() {
       const res = await api.addObject(areaId, cloneInput(snapshot), store.revision);
       store.revision = res.revision;
@@ -154,7 +159,7 @@ export function editObjectCmd(
   const afterSnap = clonePatch(after);
   const name = afterSnap.name ?? store.objects.get(key)?.name ?? beforeSnap.name ?? key;
   return {
-    label: `Ubah ${name}`,
+    label: { action: "edit", name },
     async apply() {
       const cur = store.objects.get(key);
       if (!cur) throw new Error(`object not found in store: ${key}`);
@@ -183,7 +188,7 @@ export function deleteObjectCmd(
   if (!existing) throw new Error(`object not found in store: ${key}`);
   const snapshot = cloneInput(existing);
   return {
-    label: `Hapus ${snapshot.name}`,
+    label: { action: "delete", name: snapshot.name },
     async apply() {
       const cur = store.objects.get(key);
       if (!cur) throw new Error(`object not found in store: ${key}`);
@@ -234,7 +239,7 @@ export function addRoomCmd(
 ): Command {
   const snapshot = { name: input.name, x: input.x, y: input.y };
   return {
-    label: `Tambah ${snapshot.name}`,
+    label: { action: "add", name: snapshot.name },
     apply: () => createRoom(api, areaId, ref, snapshot, sink),
     revert: () => removeRoom(api, areaId, ref, sink),
   };
@@ -244,7 +249,7 @@ export function renameRoomCmd(
   api: RoomsApi, areaId: string, ref: RoomRef, before: string, after: string, sink: RoomSink,
 ): Command {
   return {
-    label: `Ganti nama ${before}`,
+    label: { action: "rename", name: before },
     apply: () => patchRoom(api, areaId, ref, { name: after }, sink),
     revert: () => patchRoom(api, areaId, ref, { name: before }, sink),
   };
@@ -254,18 +259,19 @@ export function renameRoomCmd(
 export function deleteRoomCmd(api: RoomsApi, areaId: string, ref: RoomRef, snapshot: Room, sink: RoomSink): Command {
   const input = { name: snapshot.name, x: snapshot.x, y: snapshot.y };
   return {
-    label: `Hapus ${input.name}`,
+    label: { action: "delete", name: input.name },
     apply: () => removeRoom(api, areaId, ref, sink),
     revert: () => createRoom(api, areaId, ref, input, sink),
   };
 }
 
 export function moveRoomCmd(
-  api: RoomsApi, areaId: string, ref: RoomRef, before: XY, after: XY, sink: RoomSink,
+  api: RoomsApi, areaId: string, ref: RoomRef, before: Pick<Room, "name" | "x" | "y">, after: XY, sink: RoomSink,
 ): Command {
+  const previous = { x: before.x, y: before.y };
   return {
-    label: "move room",
+    label: { action: "moveRoom", name: before.name },
     apply: () => patchRoom(api, areaId, ref, { x: after[0], y: after[1] }, sink),
-    revert: () => patchRoom(api, areaId, ref, { x: before[0], y: before[1] }, sink),
+    revert: () => patchRoom(api, areaId, ref, previous, sink),
   };
 }
