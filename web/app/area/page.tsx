@@ -1,64 +1,54 @@
 "use client";
 
 import { Suspense, useEffect, useState } from "react";
-import { useSearchParams } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { Editor3D } from "@/components/editor3d/Editor3D";
+import { EditorFrame, EditorWidthGate } from "@/components/editor3d/EditorWorkspace";
 import { api } from "@/lib/api";
 import { useT } from "@/lib/i18n";
-import Link from "@/lib/Link";
-import { PageHead } from "@/lib/PageHead";
-import { usePoll } from "@/lib/usePoll";
+import { usePoll, useSharedPoll } from "@/lib/usePoll";
+
+function AreaEditor({ id, onBack }: { id: string; onBack(): void }) {
+  const { data: me } = usePoll(api.me, 60000);
+  const { data: health } = useSharedPoll(api.health, 10000);
+  const [calVersion, setCalVersion] = useState<number | null>(null);
+
+  useEffect(() => {
+    let current = true;
+    api.versions().then(
+      (all) => {
+        if (current) setCalVersion(all.find((v) => v.area_id === id && v.status === "published")?.id ?? null);
+      },
+      () => { if (current) setCalVersion(null); },
+    );
+    return () => { current = false; };
+  }, [id]);
+
+  const admin = !!me?.is_admin;
+  const calibrationHref = admin && calVersion !== null ? `/calibration/?version=${calVersion}` : null;
+  const servedVersion = health?.area_id === id ? health.map_version : null;
+  return <Editor3D areaId={id} canEdit={admin} servedVersion={servedVersion} calibrationHref={calibrationHref} onBack={onBack} />;
+}
 
 function AreaPage() {
   const id = useSearchParams().get("id") ?? "";
-  const { data: me } = usePoll(api.me, 60000);
-  const admin = !!me?.is_admin;
+  const router = useRouter();
   const t = useT();
-  const [calVersion, setCalVersion] = useState<number | null>(null); // versi terbit, untuk tautan kalibrasi
-
-  useEffect(() => {
-    if (!id) return;
-    api.versions().then(
-      (all) => setCalVersion(all.find((v) => v.area_id === id && v.status === "published")?.id ?? null),
-      () => setCalVersion(null),
-    );
-  }, [id]);
-
+  const back = () => router.push("/maps/");
   if (!id) return <p className="error">{t("area.noAreaSelected")}</p>;
-
   return (
-    <>
-      <PageHead
-        crumbs={[{ label: t("nav.mapVersions"), href: "/maps/" }, { label: id }]}
-        title={t("area.pageTitle", { id })}
-      >
-        <p className="text-xs text-muted-foreground mt-1">
-          {t("area.pageDesc")}
-          {admin && calVersion !== null && (
-            <>
-              {" "}
-              <Link className="underline" href={`/calibration/?version=${calVersion}`}>
-                {t("cal.openArea")}
-              </Link>
-            </>
-          )}
-        </p>
-      </PageHead>
-      <Editor3D key={id} areaId={id} canEdit={admin} />
-    </>
+    <EditorWidthGate onBack={back}>
+      <AreaEditor key={id} id={id} onBack={back} />
+    </EditorWidthGate>
   );
 }
 
 function AreaFallback() {
   const t = useT();
-  return <p className="muted">{t("generic.loading")}</p>;
+  return <EditorFrame><p className="editor-empty" role="status">{t("generic.loading")}</p></EditorFrame>;
 }
 
 export default function AreaRoute() {
-  // useSearchParams wajib di dalam Suspense pada static export (tanpa ini next build gagal).
-  return (
-    <Suspense fallback={<AreaFallback />}>
-      <AreaPage />
-    </Suspense>
-  );
+  // useSearchParams perlu Suspense agar halaman bisa diekspor statis.
+  return <Suspense fallback={<AreaFallback />}><AreaPage /></Suspense>;
 }

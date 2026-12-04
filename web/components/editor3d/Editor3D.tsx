@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ComponentProps } from "react";
 import { Button } from "@/components/ui/button";
 import {
   ApiError, areaApi, navApi, photoUrl, type NavCheck, type NavSettings, type Room, type RouteResult, type WalkableData, type XY,
@@ -22,14 +22,16 @@ import { readWithProgress } from "@/lib/meshDownload";
 import { arrived, pointAlong, WALK_MPS } from "@/lib/routeWalk";
 import type { NavObjectData, Vec3 } from "@/lib/navbake/types";
 import type { WorkerResponse } from "@/lib/navbake/worker";
+import { EditorFrame, EditorWorkspace, useWorkspacePanels } from "./EditorWorkspace";
 import { Hierarchy } from "./Hierarchy";
 import { Inspector } from "./Inspector";
 import { ProblemsPanel } from "./ProblemsPanel";
 import { PhotoPanel } from "./PhotoPanel";
 import { PublishDialog } from "./PublishDialog";
-import { RoutePanel } from "./RoutePanel";
-import { StatusBar, type MeshDownloadProgress } from "./StatusBar";
+import { RoutePanel, RouteSummary } from "./RoutePanel";
+import { StatusBar, type MeshDownloadProgress, type SaveState } from "./StatusBar";
 import { Toolbar } from "./Toolbar";
+import { Tabs } from "./ui/Tabs";
 import { Viewport, type CameraAction, type CameraRequest, type MeshBounds, type TransformMode, type View } from "./Viewport";
 
 type MeshData = ReturnType<typeof glbTriangles> & { mesh: ArrayBuffer; bounds: MeshBounds; sha: string | null };
@@ -40,6 +42,17 @@ export type ClickTool = { kind: "object"; preset: PresetKind } | { kind: "room" 
   { kind: "photo" } | null;
 
 const cm = (v: number) => Math.round(v * 100) / 100;
+
+const historyPrefixes = [
+  ["Tambah ", "add"], ["Ubah ", "edit"], ["Hapus ", "delete"], ["Ganti nama ", "rename"],
+] as const;
+
+function BottomTabs({ tabs }: Pick<ComponentProps<typeof Tabs>, "tabs">) {
+  const t = useT();
+  const panels = useWorkspacePanels();
+  return <Tabs tabs={tabs} label={t("editor3d.ui.bottom")} collapsed={!!panels?.collapsed.bottom}
+    onReveal={() => panels?.open("bottom")} />;
+}
 
 function boundsOf(positions: Float32Array): MeshBounds {
   const min: Vec3 = [Infinity, Infinity, Infinity];
@@ -53,7 +66,13 @@ function boundsOf(positions: Float32Array): MeshBounds {
   return { min, max };
 }
 
-export function Editor3D({ areaId, canEdit }: { areaId: string; canEdit: boolean }) {
+export function Editor3D({ areaId, canEdit, servedVersion, calibrationHref, onBack }: {
+  areaId: string;
+  canEdit: boolean;
+  servedVersion: number | null;
+  calibrationHref: string | null;
+  onBack(): void;
+}) {
   const t = useT();
   const formatDate = useFormatDate();
   const workerError = t("editor3d.workerError");
@@ -75,6 +94,7 @@ export function Editor3D({ areaId, canEdit }: { areaId: string; canEdit: boolean
   const [bakeError, setBakeError] = useState<string>();
   const [stale, setStale] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [saveState, setSaveState] = useState<SaveState>();
   const [selected, setSelected] = useState<string | null>(null);
   const [hidden, setHidden] = useState(new Set<string>());
   const [tool, setTool] = useState<ClickTool>(null);
@@ -84,6 +104,7 @@ export function Editor3D({ areaId, canEdit }: { areaId: string; canEdit: boolean
   const [routeResult, setRouteResult] = useState<RouteResult | null>(null);
   const [routeError, setRouteError] = useState<string | null>(null);
   const [routeMessage, setRouteMessage] = useState<string | null>(null);
+  const [latestRouteTest, setLatestRouteTest] = useState<{ result: RouteResult | null; error: string | null } | null>(null);
   const [marker, setMarker] = useState<XY | null>(null);
   const walk = useRef(0);
   const [photo, setPhoto] = useState<{ url: string; heading: string | null } | null>(null);
@@ -96,6 +117,7 @@ export function Editor3D({ areaId, canEdit }: { areaId: string; canEdit: boolean
   const [view, setView] = useState<View>("iso");
   const [cameraAction, setCameraAction] = useState<CameraRequest>({ type: "iso" });
   const flying = useRef(false);
+  const [cameraSpeed, setCameraSpeed] = useState<number | null>(null);
   const store = useRef<NavStore>({ revision: 0, objects: new Map() });
   const stack = useRef(new CommandStack());
   // Ref POI dibagi semua perintahnya agar id baru hasil undo hapus ikut dipakai perintah lama.
@@ -184,6 +206,7 @@ export function Editor3D({ areaId, canEdit }: { areaId: string; canEdit: boolean
       setData(nextMesh);
       setSettings(nextSettings);
       setStale(false);
+      setSaveState("saved");
       publishDraft();
     } catch (err) {
       if (!signal.aborted) setError(err instanceof Error ? err.message : String(err));
@@ -305,10 +328,13 @@ export function Editor3D({ areaId, canEdit }: { areaId: string; canEdit: boolean
     if (!canEdit || locked || sending.current) return;
     sending.current = true;
     setBusy(true);
+    setSaveState("saving");
     setError(undefined);
     const previousRevision = store.current.revision;
     try {
-      if (await action() === false) return;
+      const applied = await action();
+      setSaveState("saved");
+      if (applied === false) return;
       if (store.current.revision !== previousRevision) publishDraft();
       setSelected((key) => {
         const next = (typeof nextSelection === "function" ? nextSelection() : nextSelection) ?? key;
@@ -316,6 +342,7 @@ export function Editor3D({ areaId, canEdit }: { areaId: string; canEdit: boolean
           roomsRef.current.some((room) => roomKey(room.id) === next)) ? next : null;
       });
     } catch (err) {
+      setSaveState("saveError");
       if (err instanceof ApiError && err.status === 409) {
         setStale(true);
         chooseTool(null);
@@ -412,13 +439,20 @@ export function Editor3D({ areaId, canEdit }: { areaId: string; canEdit: boolean
 
   async function publish() {
     if (!canEdit || !readyToPublish || !result || !settings?.mesh.sha256) return;
-    await navApi.saveBake(areaId, {
-      grid: result.grid, revision: draft.revision, mesh_sha256: settings.mesh.sha256, settings: settings.params,
-      recast_version: result.recastVersion, floor_z: result.floorZ,
-    });
-    setWalkableRefresh((n) => n + 1);
-    const { published_at } = await areaApi.publish(areaId);
-    setPublishedAt(published_at);
+    setSaveState("saving");
+    try {
+      await navApi.saveBake(areaId, {
+        grid: result.grid, revision: draft.revision, mesh_sha256: settings.mesh.sha256, settings: settings.params,
+        recast_version: result.recastVersion, floor_z: result.floorZ,
+      });
+      setWalkableRefresh((n) => n + 1);
+      const { published_at } = await areaApi.publish(areaId);
+      setPublishedAt(published_at);
+      setSaveState("saved");
+    } catch (err) {
+      setSaveState("saveError");
+      throw err;
+    }
   }
 
   function place(point: Vec3) {
@@ -492,6 +526,7 @@ export function Editor3D({ areaId, canEdit }: { areaId: string; canEdit: boolean
     routeGate.current.cancel();
     setRouteStart(null);
     setRouteRoomId(null);
+    setLatestRouteTest(null);
     setRouteResult(null);
     setRouteError(null);
     setRouteMessage(null);
@@ -507,11 +542,16 @@ export function Editor3D({ areaId, canEdit }: { areaId: string; canEdit: boolean
     // Di luar run(): 409 `bake is stale` dari /route adalah pesan untuk pengguna, bukan konflik revisi.
     try {
       const result = await areaApi.route(areaId, routeStart, target);
-      if (current()) setRouteResult(result);
+      if (current()) {
+        setRouteResult(result);
+        setLatestRouteTest({ result, error: null });
+      }
     } catch (err) {
       if (!current()) return;
+      const message = err instanceof Error ? err.message : String(err);
       setRouteResult(null);
-      setRouteError(err instanceof Error ? err.message : String(err));
+      setRouteError(message);
+      setLatestRouteTest({ result: null, error: message });
     }
   }
 
@@ -538,7 +578,21 @@ export function Editor3D({ areaId, canEdit }: { areaId: string; canEdit: boolean
 
   function select(key: string | null) {
     setSelected(key);
-    if (key?.startsWith("room:")) setMode("move");
+    if (key?.startsWith("room:")) setMode((current) => current === "select" ? current : "move");
+  }
+
+  function toggleVisibility(key: string) {
+    setHidden((previous) => {
+      const next = new Set(previous);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  }
+
+  function changeMode(next: TransformMode) {
+    if (next === "select" && tool) chooseTool(null);
+    setMode(next);
   }
 
   function focusProblem(problem: Problem) {
@@ -576,6 +630,7 @@ export function Editor3D({ areaId, canEdit }: { areaId: string; canEdit: boolean
         else return;
         event.preventDefault();
       } else {
+        if (key === "q") changeMode("select");
         if (key === "w") setMode("move");
         if (key === "e" && !activeRoom) setMode("rotate");
         if (key === "r" && !activeRoom) setMode("scale");
@@ -586,65 +641,107 @@ export function Editor3D({ areaId, canEdit }: { areaId: string; canEdit: boolean
     return () => window.removeEventListener("keydown", onKeyDown);
   });
 
-  if (!data && settings && !settings.mesh.available) return <p>{t("editor3d.meshMissing")}</p>;
-  if (!data) return <StatusBar error={error} download={download} />;
+  function historyLabel(label: string) {
+    if (label === "move room") return t("editor3d.ui.historyMoveRoom");
+    const match = historyPrefixes.find(([prefix]) => label.startsWith(prefix));
+    return match ? t(`editor3d.ui.history.${match[1]}`, { name: label.slice(match[0].length) }) : label;
+  }
 
+  const hint = tool?.kind === "object" ? t("editor3d.place", { name: t(`editor3d.preset.${tool.preset}`) })
+    : tool?.kind === "room" ? t("editor3d.placeRoom")
+    : tool?.kind === "route" ? t("area.clickMapSetStart")
+    : tool?.kind === "photo" ? t("area.clickMapSeePhoto") : null;
+  const toolbar = (
+    <Toolbar areaId={areaId} servedVersion={servedVersion} calibrationHref={calibrationHref}
+      canEdit={canEdit} available={!!data} disabled={locked} canPlace={!!result} hasSelection={!!(active || activeRoom)}
+      baking={!!data && updating && !bakeError} bakeState={settings?.source === "mesh" ? bakeState : null}
+      showUseMesh={!!data && settings?.source === "scan"} onBack={onBack} onUseMesh={useMesh}
+      roomSelected={!!activeRoom} canPublish={readyToPublish} onPublish={() => setPublishOpen(true)}
+      undo={stack.current.canUndo} redo={stack.current.canRedo} mode={mode} view={view} tool={tool}
+      onMode={changeMode} onTool={chooseTool} onCamera={camera} onUndo={() => void run(() => stack.current.undo())}
+      onRedo={() => void run(() => stack.current.redo())} onDuplicate={duplicate} onDelete={remove} />
+  );
+  if (!data) {
+    return (
+      <EditorFrame>
+        <header className="editor-top">{toolbar}</header>
+        <div className="editor-empty">
+          {settings && !settings.mesh.available
+            ? <p>{t("editor3d.meshMissing")}</p>
+            : <StatusBar error={error} download={download} />}
+        </div>
+      </EditorFrame>
+    );
+  }
+
+  const history = stack.current.history;
   return (
-    <section className="space-y-3">
-      {settings?.source === "scan" && <div className="flex flex-wrap items-center gap-2 rounded-md border border-border p-2 text-sm">
-        <span>{t("editor3d.scanSource")}</span>
-        {canEdit && <Button size="sm" variant="outline" disabled={locked} onClick={useMesh}>{t("editor3d.useMesh")}</Button>}
-      </div>}
-      <Toolbar canEdit={canEdit} disabled={locked} canPlace={!!result} hasSelection={!!(active || activeRoom)}
-        roomSelected={!!activeRoom} canPublish={readyToPublish} onPublish={() => setPublishOpen(true)}
-        undo={stack.current.canUndo} redo={stack.current.canRedo} mode={mode} view={view} tool={tool}
-        onMode={setMode} onTool={chooseTool} onCamera={camera} onUndo={() => void run(() => stack.current.undo())}
-        onRedo={() => void run(() => stack.current.redo())} onDuplicate={duplicate} onDelete={remove} />
-      {tool?.kind === "object" && <p role="status" className="text-sm">
-        {t("editor3d.place", { name: t(`editor3d.preset.${tool.preset}`) })}</p>}
-      {tool?.kind === "room" && <p role="status" className="text-sm">{t("editor3d.placeRoom")}</p>}
-      {tool?.kind === "route" && <p role="status" className="text-sm">{t("area.clickMapSetStart")}</p>}
-      {tool?.kind === "photo" && <p role="status" className="text-sm">{t("area.clickMapSeePhoto")}</p>}
-      {stale && <div role="alert" className="flex items-center gap-2 text-sm">
-        {t("editor3d.stale")}
-        <Button size="sm" variant="outline" disabled={loading} onClick={() => void reload()}>{t("editor3d.reload")}</Button>
-      </div>}
-      {error && <p role="alert" className="error">{t("editor3d.error", { message: error })}</p>}
-      {checkError && <p role="alert" className="error">{t("editor3d.checkError", { message: checkError })}</p>}
-      <div className="grid gap-3 xl:grid-cols-[11rem_minmax(0,1fr)_14rem]">
-        <Hierarchy objects={draft.objects} rooms={rooms} selected={selected} hidden={hidden} onSelect={select}
-          problems={<ProblemsPanel check={checked?.value} problems={problems} onFocus={focusProblem} />}
-          onToggle={(key) => setHidden((previous) => {
-            const next = new Set(previous);
-            if (next.has(key)) next.delete(key);
-            else next.add(key);
-            return next;
-          })} />
-        <Viewport mesh={data.mesh} bounds={data.bounds} result={result} objects={draft.objects} rooms={rooms}
-          hidden={hidden} selected={selected} mode={mode} cameraAction={cameraAction} canEdit={canEdit && !locked}
-          placing={tool !== null} onPick={select} onFlyingChange={(value) => { flying.current = value; }}
-          route={tool?.kind === "route" && routeResult?.status === "ok" ? routeResult.points : null}
-          marker={tool?.kind === "route" ? marker ?? routeStart : null} onPlace={place} onMoveRoom={moveRoom}
-          onTransform={(key, before, patch) => edit(key, patch, before)} />
-        {tool?.kind === "photo" ? <PhotoPanel photo={photo} error={photoError} />
+    <>
+      <EditorWorkspace onBack={onBack}
+        top={toolbar}
+        left={<Hierarchy objects={draft.objects} rooms={rooms} selected={selected} hidden={hidden} onSelect={select}
+          onFocus={(key) => { select(key); camera("focus"); }}
+          onToggle={toggleVisibility} />}
+        viewport={<>
+          <div className="editor-view-notices">
+            {settings?.source === "scan" && <p>{t("editor3d.scanSource")}</p>}
+            {stale && <div role="alert" className="flex items-center gap-2">
+              {t("editor3d.stale")}
+              <Button size="sm" variant="outline" disabled={loading} onClick={() => void reload()}>{t("editor3d.reload")}</Button>
+            </div>}
+            {error && <p role="alert" className="error">{t("editor3d.error", { message: error })}</p>}
+            {bakeError && <p role="alert" className="editor-panel-error">{t("editor3d.error", { message: bakeError })}</p>}
+            {checkError && <p role="alert" className="error">{t("editor3d.checkError", { message: checkError })}</p>}
+          </div>
+          <div className="editor-canvas">
+            <Viewport mesh={data.mesh} bounds={data.bounds} result={result} objects={draft.objects} rooms={rooms}
+              hidden={hidden} selected={selected} mode={mode} cameraAction={cameraAction} canEdit={canEdit && !locked}
+              placing={tool !== null} hint={hint} onToggleLayer={toggleVisibility} onCameraSpeed={setCameraSpeed}
+              onPick={select} onFlyingChange={(value) => { flying.current = value; }}
+              route={tool?.kind === "route" && routeResult?.status === "ok" ? routeResult.points : null}
+              marker={tool?.kind === "route" ? marker ?? routeStart : null} onPlace={place} onMoveRoom={moveRoom}
+              onTransform={(key, before, patch) => edit(key, patch, before)} />
+          </div>
+        </>}
+        right={tool?.kind === "photo" ? <PhotoPanel photo={photo} error={photoError} />
           : tool?.kind === "route" ? <RoutePanel rooms={rooms} start={routeStart} roomId={routeTargetId(rooms, routeRoomId)}
-          result={routeResult} error={routeError} message={routeMessage} onRoom={setRouteRoomId}
-          onTest={() => void testRoute()} onSimulate={simulate} /> : <Inspector key={`${selected}:${draft.revision}:${activeRoom?.x}:${activeRoom?.y}:${activeRoom?.name}:${pendingRoom}`}
-          object={active} room={activeRoom} pendingRoom={pendingRoom} canEdit={canEdit && !locked}
-          onCreateRoom={createRoom} onCancelRoom={() => setPendingRoom(null)}
-          onRenameRoom={(name) => activeRoom ? renameRoom(activeRoom, name) : null}
-          onMoveRoom={(point) => { if (activeRoom) moveRoom(activeRoom, point); }}
-          onEdit={(patch) => { if (selected) edit(selected, patch); }} onDelete={remove} />}
-      </div>
-      <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <StatusBar result={updating ? undefined : result} error={bakeError}
-          bakeState={settings?.source === "mesh" ? bakeState : null} />
-        <span className="text-xs text-muted-foreground">{t("editor3d.revision", { revision: draft.revision })}</span>
-      </div>
-      {publishedAt && <p role="status" className="text-sm">{t("editor3d.publishedAt", { date: formatDate(publishedAt) })}</p>}
+            result={routeResult} error={routeError} message={routeMessage} onRoom={setRouteRoomId}
+            onTest={() => void testRoute()} onSimulate={simulate} />
+          : <Inspector key={pendingRoom ? String(pendingRoom) : selected}
+            object={active} room={activeRoom} pendingRoom={pendingRoom} canEdit={canEdit && !locked}
+            hidden={selected !== null && hidden.has(selected)} onToggleVisibility={() => { if (selected) toggleVisibility(selected); }}
+            onCreateRoom={createRoom} onCancelRoom={() => setPendingRoom(null)}
+            onRenameRoom={(name) => activeRoom ? renameRoom(activeRoom, name) : null}
+            onMoveRoom={(point) => { if (activeRoom) moveRoom(activeRoom, point); }}
+            onEdit={(patch) => { if (selected) edit(selected, patch); }} onDelete={remove} />}
+        bottom={<BottomTabs tabs={[
+          { id: "problems", label: t("editor3d.ui.problems", { count: problems.length }),
+            content: <ProblemsPanel check={checked?.value} problems={problems} onFocus={focusProblem} /> },
+          { id: "route", label: t("editor3d.ui.routeResults"),
+            content: latestRouteTest ? <RouteSummary {...latestRouteTest} />
+              : <p className="text-muted-foreground">{t("editor3d.ui.noRouteResult")}</p> },
+          { id: "history", label: t("editor3d.ui.history"),
+            content: history.undo.length || history.redo.length ? (
+              <>
+                <ol>{history.undo.toReversed().map((label, index) => (
+                  <li className="editor-history-row" key={index}>{historyLabel(label)}</li>
+                ))}</ol>
+                {history.redo.length > 0 && <ol aria-label={t("editor3d.ui.historyRedo")} className="editor-history-redo">
+                  {history.redo.toReversed().map((label, index) => (
+                    <li className="editor-history-row" key={index}>{historyLabel(label)}</li>
+                  ))}
+                </ol>}
+              </>
+            ) : <p className="text-muted-foreground">{t("editor3d.ui.historyEmpty")}</p> },
+        ]} />}
+        status={<StatusBar result={updating ? undefined : result} error={bakeError} baking={updating}
+          bakeState={settings?.source === "mesh" ? bakeState : null} revision={draft.revision}
+          cameraSpeed={cameraSpeed} saveState={saveState}
+          published={publishedAt && t("editor3d.publishedAt", { date: formatDate(publishedAt) })} />}
+      />
       {publishOpen && result && settings && <PublishDialog areaId={areaId} grid={result.grid}
         source={settings.source} problems={problems.length} onClose={() => setPublishOpen(false)}
         onPublish={publish} onReload={() => { setPublishOpen(false); void reload(); }} />}
-    </section>
+    </>
   );
 }
