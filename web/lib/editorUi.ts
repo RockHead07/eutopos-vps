@@ -38,6 +38,19 @@ export function reportEditorError(operation: EditorFailure, error: unknown) {
   return key;
 }
 
+export type ScanPhoto = { url: string; heading: number | null };
+export type PhotoFetch = { ok: true; url: string; heading: string | null } | { ok: false; status?: number; error?: unknown };
+
+/** Isi panel foto setelah satu permintaan. Setiap kegagalan mengosongkan foto supaya foto titik lama tidak tampil. */
+export function photoOutcome(fetched: PhotoFetch): { photo: ScanPhoto | null; error: TranslationKey | null } {
+  if (fetched.ok) {
+    const degrees = fetched.heading?.trim() ? Number(fetched.heading) : NaN;
+    return { photo: { url: fetched.url, heading: Number.isFinite(degrees) ? degrees : null }, error: null };
+  }
+  if (fetched.status === 404) return { photo: null, error: "area.noScanPhotoYet" };
+  return { photo: null, error: reportEditorError("photo", fetched.error ?? new Error(`HTTP ${fetched.status}`)) };
+}
+
 export const MIN_EDITOR_WIDTH = 1024;
 
 export function fitsEditor(width: number): boolean {

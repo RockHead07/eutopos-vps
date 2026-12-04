@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  applyPickedPoint, dragAxis, filterTree, fitsEditor, gizmoMode, reportEditorError, type TreeItem,
+  applyPickedPoint, dragAxis, filterTree, fitsEditor, gizmoMode, photoOutcome, reportEditorError, type TreeItem,
 } from "./editorUi.ts";
 import { en } from "./i18n/en.ts";
 import { ApiError } from "./api.ts";
@@ -111,5 +111,22 @@ test("route and publish messages distinguish actual conflicts from data prerequi
     const key = reportEditorError(operation, new ApiError(detail, status));
     assert.equal(key, `editor3d.failure.${expected}`, detail);
     assert.ok(id[key].trim() && en[key].trim(), key);
+  }
+});
+
+test("a failed photo request never leaves the previous photo on screen", (context) => {
+  context.mock.method(console, "error", () => {});
+  // Jaringan putus atau badan respons gagal dibaca: foto lama harus hilang, bukan tetap di bawah pesan galat.
+  assert.deepEqual(photoOutcome({ ok: false, error: new TypeError("Failed to fetch") }),
+    { photo: null, error: "editor3d.failure.photo" });
+  assert.deepEqual(photoOutcome({ ok: false, status: 500 }), { photo: null, error: "editor3d.failure.photo" });
+  assert.deepEqual(photoOutcome({ ok: false, status: 404 }), { photo: null, error: "area.noScanPhotoYet" });
+});
+
+test("a loaded photo keeps a valid heading and drops an unreadable one", () => {
+  assert.deepEqual(photoOutcome({ ok: true, url: "blob:a", heading: " 12.5 " }),
+    { photo: { url: "blob:a", heading: 12.5 }, error: null });
+  for (const heading of [null, "", "  ", "abc"]) {
+    assert.deepEqual(photoOutcome({ ok: true, url: "blob:b", heading }), { photo: { url: "blob:b", heading: null }, error: null });
   }
 });

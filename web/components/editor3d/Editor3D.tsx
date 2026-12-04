@@ -6,7 +6,7 @@ import {
   ApiError, areaApi, navApi, photoUrl, type NavCheck, type NavSettings, type Room, type RouteResult, type WalkableData, type XY,
 } from "@/lib/api";
 import { useFormatDate, useFormatNumber, useT, type TranslationKey } from "@/lib/i18n";
-import { reportEditorError, type ClickTool } from "@/lib/editorUi";
+import { photoOutcome, reportEditorError, type ClickTool, type PhotoFetch } from "@/lib/editorUi";
 import type { BakeInput, BakeOutput } from "@/lib/navbake/bake";
 import {
   addObjectCmd, addRoomCmd, CommandStack, deleteObjectCmd, deleteRoomCmd, editObjectCmd, moveRoomCmd, renameRoomCmd,
@@ -488,26 +488,25 @@ export function Editor3D({ areaId, canEdit, servedVersion, calibrationHref, onBa
   async function showPhoto(point: XY) {
     const current = photoGate.current.begin();
     setPhotoError(null);
+    let fetched: PhotoFetch;
     try {
       const response = await fetch(photoUrl(areaId, point));
       if (!current()) return;
-      if (!response.ok) {
-        clearPhoto();
-        setPhotoError(response.status === 404 ? "area.noScanPhotoYet"
-          : reportEditorError("photo", new Error(`HTTP ${response.status}`)));
-        return;
+      if (!response.ok) fetched = { ok: false, status: response.status };
+      else {
+        const blob = await response.blob();
+        if (!current()) return;
+        fetched = { ok: true, url: URL.createObjectURL(blob), heading: response.headers.get("x-heading-deg") };
       }
-      const blob = await response.blob();
-      if (!current()) return;
-      if (photoObjectUrl.current) URL.revokeObjectURL(photoObjectUrl.current);
-      const url = URL.createObjectURL(blob);
-      photoObjectUrl.current = url;
-      const heading = response.headers.get("x-heading-deg");
-      const degrees = heading?.trim() ? Number(heading) : NaN;
-      setPhoto({ url, heading: Number.isFinite(degrees) ? degrees : null });
     } catch (err) {
-      if (current()) setPhotoError(reportEditorError("photo", err));
+      if (!current()) return;
+      fetched = { ok: false, error: err };
     }
+    const next = photoOutcome(fetched);
+    if (photoObjectUrl.current) URL.revokeObjectURL(photoObjectUrl.current);
+    photoObjectUrl.current = next.photo?.url ?? null;
+    setPhoto(next.photo);
+    setPhotoError(next.error);
   }
 
   function chooseTool(next: ClickTool) {
