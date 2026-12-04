@@ -479,3 +479,16 @@ test("stale revision error propagates and stacks unchanged", async () => {
   assert.equal(stack.canRedo, false);
   assert.equal(store.objects.has("k1"), true);
 });
+
+
+
+test("historyLabels", async () => {
+  const stack = new CommandStack();
+  const command = (label: string): Command => ({ label, async apply() {}, async revert() {} });
+  await stack.do(command("A"));
+  await stack.do(command("B"));
+  await stack.undo();
+  assert.deepEqual(stack.history, { undo: ["A"], redo: ["B"] });
+  await stack.undo();
+  assert.deepEqual(stack.history, { undo: [], redo: ["A", "B"] });
+});

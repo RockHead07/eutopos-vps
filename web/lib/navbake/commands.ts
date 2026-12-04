@@ -46,6 +46,13 @@ export class CommandStack {
     return this.#redo.length > 0;
   }
 
+  get history(): { undo: string[]; redo: string[] } {
+    return {
+      undo: this.#undo.map(({ label }) => label),
+      redo: this.#redo.map(({ label }) => label).reverse(),
+    };
+  }
+
   async do(c: Command): Promise<void> {
     if (this.#busy) throw new Error("busy");
     this.#busy = true;

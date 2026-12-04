@@ -1,6 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import * as pc from "playcanvas";
+import { Eye, EyeOff, Layers } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import type { Room, XY } from "@/lib/api";
 import { useFormatNumber, useT } from "@/lib/i18n";
 import type { BakeOutput } from "@/lib/navbake/bake";
@@ -9,18 +13,30 @@ import { clampYaw, roomKey, withinFootprint } from "@/lib/navbake/editorLogic";
 import type { NavObjectData, Vec3 } from "@/lib/navbake/types";
 import { buildingToPlayCanvas, playCanvasToBuilding } from "@/lib/splatAxes";
 import { cellOn, decodeBits } from "@/lib/walkable";
+import { gizmoMode, type GizmoMode, type TransformMode } from "@/lib/editorUi";
 import { EditorCameraControls } from "./EditorCameraControls";
+import { editorLayers } from "./Hierarchy";
+import { Slider } from "./ui/Slider";
 
 const CAMERA_HELP_KEY = "eutopos.editor3d.cameraHelp";
 
+export type { TransformMode } from "@/lib/editorUi";
 export type View = "top" | "iso";
-export type TransformMode = "move" | "rotate" | "scale";
 export type CameraAction = View | "focus";
 export type CameraRequest = { type: CameraAction; point?: XY };
 export type MeshBounds = { min: Vec3; max: Vec3 };
 type Entry = { entity: pc.Entity; object: NavObjectData };
 type RoomEntry = { entity: pc.Entity; room: Room };
 type ObjectStyle = NavObjectData["role"] | "occluder";
+
+/** Warna latar viewport dari token CSS `--editor-viewport` (heksadesimal #rrggbb), dengan cadangan gelap. */
+function viewportColor(el: HTMLElement): pc.Color {
+  const hex = getComputedStyle(el).getPropertyValue("--editor-viewport").trim();
+  const match = /^#([0-9a-f]{6})$/i.exec(hex);
+  if (!match) return new pc.Color(0.09, 0.098, 0.11);
+  const value = parseInt(match[1], 16);
+  return new pc.Color(((value >> 16) & 255) / 255, ((value >> 8) & 255) / 255, (value & 255) / 255);
+}
 type CutMesh = {
   mesh: pc.Mesh;
   instances: pc.MeshInstance[];
@@ -192,7 +208,7 @@ function applyTransform(entity: pc.Entity, object: NavObjectData) {
   entity.setLocalScale(x, object.shape === "plane" ? 1 : z, y);
 }
 
-function transformPatch(entity: pc.Entity, before: NavObjectData, mode: TransformMode, floorZ: number): Partial<NavObjectInput> {
+function transformPatch(entity: pc.Entity, before: NavObjectData, mode: GizmoMode, floorZ: number): Partial<NavObjectInput> {
   if (mode === "move") {
     const p = playCanvasToBuilding(entity.getPosition());
     const round = (n: number) => Math.round(n * 10000) / 10000;
@@ -226,6 +242,9 @@ type Props = {
   route?: XY[] | null;
   /** Penanda titik mulai atau posisi simulasi jalan. */
   marker?: XY | null;
+  hint: string | null;
+  onToggleLayer(key: string): void;
+  onCameraSpeed(speed: number | null): void;
   onFlyingChange?: (flying: boolean) => void;
   onPick(key: string | null): void;
   onPlace(point: Vec3): void;
@@ -241,7 +260,6 @@ export function Viewport(props: Props) {
   const container = useRef<HTMLDivElement>(null);
   const [ceilingOffset, setCeilingOffset] = useState(2.3);
   const [helpOpen, setHelpOpen] = useState(true);
-  const [flySpeed, setFlySpeed] = useState<number | null>(null);
   const floorZ = result?.floorZ ?? bounds.min[2];
   const min = floorZ + 0.5;
   const max = Math.max(min, bounds.max[2]);
@@ -289,15 +307,15 @@ export function Viewport(props: Props) {
     let app: pc.Application | undefined;
     let picker: pc.Picker | undefined;
     let observer: ResizeObserver | undefined;
+    let themeObserver: MutationObserver | undefined;
     let blobUrl: string | undefined;
     let layer: ReturnType<typeof walkableLayer> | undefined;
     let destroyed = false;
     let model: pc.Entity | undefined;
     let cuts: CutMesh[] = [];
-    let gizmos: Record<TransformMode, pc.TransformGizmo> | undefined;
+    let gizmos: Record<GizmoMode, pc.TransformGizmo> | undefined;
     let detachInput: (() => void) | undefined;
-    let speedTimer: number | undefined;
-    setFlySpeed(null);
+    latest.current.onCameraSpeed(null);
     let pinMaterial: pc.StandardMaterial | undefined;
     const entries = new Map<string, Entry>();
     const roomEntries = new Map<string, RoomEntry>();
@@ -313,10 +331,13 @@ export function Viewport(props: Props) {
       engine.graphicsDevice.maxPixelRatio = Math.min(window.devicePixelRatio, 2);
       const camera = new pc.Entity("Editor camera");
       camera.addComponent("camera", {
-        clearColor: new pc.Color(0.08, 0.09, 0.12), fov: 45, nearClip: 0.05, farClip: 500,
+        clearColor: viewportColor(holder), fov: 45, nearClip: 0.05, farClip: 500,
       });
       engine.root.addChild(camera);
       const cam = camera.camera!;
+      // Latar viewport mengikuti token --editor-viewport, yang berganti saat tema dashboard terang/gelap diubah.
+      themeObserver = new MutationObserver(() => { cam.clearColor = viewportColor(holder); });
+      themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
       const lower = buildingToPlayCanvas(new pc.Vec3(...bounds.min));
       const upper = buildingToPlayCanvas(new pc.Vec3(...bounds.max));
       const center = new pc.Vec3().add2(lower, upper).mulScalar(0.5);
@@ -326,11 +347,7 @@ export function Viewport(props: Props) {
       camera.addComponent("script");
       const controls = camera.script!.create(EditorCameraControls) as EditorCameraControls;
       controls.on("flying", (flying: boolean) => latest.current.onFlyingChange?.(flying));
-      controls.on("speed", (speed: number) => {
-        if (speedTimer !== undefined) window.clearTimeout(speedTimer);
-        setFlySpeed(speed);
-        speedTimer = window.setTimeout(() => setFlySpeed(null), 1200);
-      });
+      controls.on("speed", (speed: number) => latest.current.onCameraSpeed(speed));
       controls.pitchRange = new pc.Vec2(-90, 90);
       controls.zoomRange = new pc.Vec2(0.4, 180);
       const rotateSpeed = controls.rotateSpeed;
@@ -392,7 +409,7 @@ export function Viewport(props: Props) {
       rotate.snapIncrement = 5;
       for (const axis of ["x", "z", "xyz", "f"] as const) rotate.enableShape(axis, false);
       gizmos = { move, rotate, scale };
-      let attached: { key: string; mode: TransformMode } | null = null;
+      let attached: { key: string; mode: GizmoMode } | null = null;
       let drag: { key: string; before: NavObjectData; entry: Entry } | null = null;
       let roomDrag: { key: string; before: Room; entry: RoomEntry } | null = null;
       let ignoreClick = false;
@@ -516,8 +533,8 @@ export function Viewport(props: Props) {
         const visible = current.selected !== null && (isRoom
           ? !current.hidden.has("rooms")
           : current.objects.has(current.selected) && !current.hidden.has(current.selected));
-        const activeKey = current.canEdit && !current.placing && visible ? current.selected : null;
-        const activeMode = isRoom ? "move" : current.mode;
+        const activeMode = gizmoMode(current.mode, isRoom);
+        const activeKey = activeMode && current.canEdit && !current.placing && visible ? current.selected : null;
         if (attached && (attached.key !== activeKey || attached.mode !== activeMode)) {
           gizmos?.[attached.mode].detach();
           attached = null;
@@ -549,7 +566,7 @@ export function Viewport(props: Props) {
         }
         const target = activeKey ? entries.get(activeKey) : undefined;
         const entity = target?.entity ?? (activeKey ? roomEntries.get(activeKey)?.entity : undefined);
-        if (entity && activeKey && (!attached || attached.key === activeKey)) {
+        if (entity && activeKey && activeMode && (!attached || attached.key === activeKey)) {
           const box = target?.object.shape === "box";
           for (const axis of ["y", "xy", "yz", "xyz"] as const) {
             move.enableShape(axis, box);
@@ -656,8 +673,8 @@ export function Viewport(props: Props) {
     return () => {
       destroyed = true;
       observer?.disconnect();
+      themeObserver?.disconnect();
       detachInput?.();
-      if (speedTimer !== undefined) window.clearTimeout(speedTimer);
       scene.current = null;
       picker?.destroy();
       if (gizmos) for (const gizmo of Object.values(gizmos)) gizmo.destroy();
@@ -674,18 +691,33 @@ export function Viewport(props: Props) {
   }, [mesh, bounds]);
 
   return (
-    <section className="space-y-2">
-      <div className="flex flex-wrap items-center gap-2">
-        <label className="flex items-center gap-2 text-sm">
-          {t("editor3d.ceiling")}
-          <input type="range" min={min} max={max} step="any" value={ceiling} disabled={!result}
-            onChange={(event) => setCeilingOffset(event.currentTarget.valueAsNumber - floorZ)} />
-          <output>{format(ceiling, 2)} m</output>
-        </label>
-      </div>
-      {error !== null && <p role="alert" className="error">{t("editor3d.error", { message: error || t("editor3d.meshError") })}</p>}
-      <div ref={container} className="relative h-[60vh] min-h-80 overflow-hidden rounded-md border border-border bg-[#151820]">
-        <canvas ref={canvas} className={`block h-full w-full touch-none ${placing ? "cursor-crosshair" : ""}`} aria-label={t("editor3d.viewport")} />
+    <section aria-label={t("editor3d.ui.viewport")}>
+      {error !== null && <p role="alert" className="editor-panel-error">{t("editor3d.error", { message: error || t("editor3d.meshError") })}</p>}
+      <div ref={container} className="editor-scene">
+        <canvas ref={canvas} className={`block h-full w-full touch-none ${placing ? "cursor-crosshair" : ""}`}
+          aria-label={t("editor3d.ui.viewport")} />
+        <div className="editor-scene-top">
+          <div className="editor-scene-tools">
+            <Slider label={t("editor3d.ui.ceiling")} value={ceiling} min={min} max={max}
+              displayValue={t("editor3d.ui.ceilingMeters", { height: format(ceiling, 2) })}
+              disabled={!result} onChange={(value) => setCeilingOffset(value - floorZ)} />
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button size="sm" variant="ghost"><Layers aria-hidden="true" />{t("editor3d.ui.layers")}</Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent>
+                {editorLayers.map(({ key, label }) => {
+                  const visible = !hidden.has(key);
+                  const EyeIcon = visible ? Eye : EyeOff;
+                  return <DropdownMenuCheckboxItem key={key} checked={visible} onCheckedChange={() => props.onToggleLayer(key)}>
+                    <EyeIcon aria-hidden="true" />{t(label)}
+                  </DropdownMenuCheckboxItem>;
+                })}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </div>
+          {props.hint && <p className="editor-tool-hint" role="status">{props.hint}</p>}
+        </div>
         <div className="pointer-events-none absolute inset-x-2 bottom-2 flex flex-col items-start gap-1">
           {helpOpen && <p className="rounded-md border border-border bg-background/90 px-2 py-1 text-xs">
             {t("editor3d.cameraHelp")}
@@ -695,10 +727,6 @@ export function Viewport(props: Props) {
             {t("editor3d.cameraHelpToggle")}
           </Button>
         </div>
-        {flySpeed !== null && <p role="status"
-          className="pointer-events-none absolute left-1/2 top-2 -translate-x-1/2 rounded-md border border-border bg-background/90 px-2 py-1 text-xs">
-          {t("editor3d.flySpeed", { speed: format(flySpeed, 1) })}
-        </p>}
       </div>
     </section>
   );
