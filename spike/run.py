@@ -182,6 +182,11 @@ def main():
         default=0,
         help="frame video: tambah pasangan dengan N frame berikutnya (0 = mati). Pakai --out lain",
     )
+    # Tampilan dari spike/pano_views.py: fokal kamera virtual diketahui dari geometri render.
+    ap.add_argument(
+        "--camera-params",
+        help="SIMPLE_PINHOLE f,cx,cy untuk semua foto peta (dicetak spike/pano_views.py)",
+    )
     a = ap.parse_args()
 
     global GLOBAL
@@ -271,6 +276,10 @@ def main():
         (c.width, c.height) for c in (pycolmap.infer_camera_from_image(root / r) for r in refs)
     }
     mode = pycolmap.CameraMode.SINGLE if len(sizes) == 1 else pycolmap.CameraMode.AUTO
+    reader = None
+    if a.camera_params:
+        mode = pycolmap.CameraMode.SINGLE
+        reader = {"camera_model": "SIMPLE_PINHOLE", "camera_params": a.camera_params}
     model = timed(
         t_map,
         "reconstruction",
@@ -282,6 +291,7 @@ def main():
         matches,
         camera_mode=mode,
         image_list=refs,
+        image_options=reader,
     )
 
     base = {
@@ -291,6 +301,7 @@ def main():
         "resize_max": a.resize,
         "covisibility_clustering": a.covis,
         "sequential_pairs": a.seq,
+        "camera_params": a.camera_params,
         "map_images": len(refs),
         "map_registered": model.num_reg_images(),
         "map_points3D": model.num_points3D(),
