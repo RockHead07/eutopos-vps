@@ -17,7 +17,7 @@ const cases: [PresetKind, string, NavObjectData["shape"], NavObjectData["role"],
 ];
 for (const [kind, label, shape, role, size, z, occluder] of cases) {
   test(`preset ${kind} uses the correct role and geometry`, () => {
-    const object = presetObject(kind, point, 0.5, 3);
+    const object = presetObject(kind, point, 0.5, 3, label);
     assert.deepEqual(object, {
       name: `${label} 3`, shape, role, size, center: [3, 4, z], yaw_deg: 0, occluder,
     });
@@ -32,13 +32,13 @@ test("allowedRoles follows shape-specific server rules", () => {
 
 test("preset numbering counts matching name prefixes and server keys are stable", () => {
   const objects = [
-    { id: 4, ...presetObject("patch", point, 0, 7) },
-    { id: 5, ...presetObject("patch", point, 0, 9), name: "Tambal lantai dekat pintu" },
-    { id: 6, ...presetObject("obstacle", point, 0, 1) },
+    { id: 4, ...presetObject("patch", point, 0, 7, "Tambal lantai") },
+    { id: 5, ...presetObject("patch", point, 0, 9, "Tambal lantai"), name: "Tambal lantai dekat pintu" },
+    { id: 6, ...presetObject("obstacle", point, 0, 1, "Penghalang") },
   ];
-  assert.equal(nextPresetNumber(objects, "patch"), 3);
-  assert.equal(nextPresetNumber(objects, "obstacle"), 2);
-  assert.equal(nextPresetNumber(objects, "ignore"), 1);
+  assert.equal(nextPresetNumber(objects, "Tambal lantai"), 3);
+  assert.equal(nextPresetNumber(objects, "Penghalang"), 2);
+  assert.equal(nextPresetNumber(objects, "Abaikan serpihan"), 1);
   assert.equal(objectKey(42), "s42");
 });
 
@@ -47,8 +47,8 @@ test("clampYaw limits angles without wrapping", () => {
 });
 
 test("validation rejects malformed objects before sending them to the server", () => {
-  const box = presetObject("obstacle", point, 0, 1);
-  const plane = presetObject("patch", point, 0, 1);
+  const box = presetObject("obstacle", point, 0, 1, "Penghalang");
+  const plane = presetObject("patch", point, 0, 1, "Tambal lantai");
   assert.equal(validObject({ ...box, name: " " }), false);
   assert.equal(validObject({ ...box, name: "x".repeat(81) }), false);
   assert.equal(validObject({ ...box, center: [NaN, 0, 0] }), false);
@@ -128,4 +128,11 @@ test("routeTargetId drops a destination that no longer exists", () => {
   assert.equal(routeTargetId(rooms, 3), 3);
   assert.equal(routeTargetId(rooms, 9), null);
   assert.equal(routeTargetId(rooms, null), null);
+});
+
+test("presetObject uses the supplied localized label and numbers its prefix", () => {
+  const label = "Floor patch";
+  const object = presetObject("patch", point, 0.5, 4, label);
+  assert.equal(object.name, "Floor patch 4");
+  assert.equal(nextPresetNumber([{ id: 1, ...object }], label), 2);
 });

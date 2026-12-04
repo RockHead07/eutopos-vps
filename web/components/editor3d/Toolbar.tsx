@@ -7,10 +7,10 @@ import {
   DropdownMenuSeparator, DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import type { WalkableData } from "@/lib/api";
-import { useT } from "@/lib/i18n";
+import { useFormatNumber, useT } from "@/lib/i18n";
 import Link from "@/lib/Link";
 import { AddObjectMenu } from "./AddObjectMenu";
-import type { ClickTool } from "./Editor3D";
+import type { ClickTool } from "@/lib/editorUi";
 import { useWorkspacePanels } from "./EditorWorkspace";
 import type { CameraAction, TransformMode, View as CameraView } from "./Viewport";
 import { Chip } from "./ui/Chip";
@@ -67,6 +67,7 @@ export function Toolbar({
   onUseMesh, onMode, onTool, onCamera, onUndo, onRedo, onDuplicate, onDelete, onPublish,
 }: ToolbarProps) {
   const t = useT();
+  const format = useFormatNumber();
   const panels = useWorkspacePanels();
   const canUseMesh = canEdit && showUseMesh;
   const calibration = canEdit ? calibrationHref : null;
@@ -87,7 +88,7 @@ export function Toolbar({
         <IconButton icon={ArrowLeft} label={t("editor3d.ui.back")} onClick={onBack} />
         <div className="editor-identity">
           <strong className="truncate" title={areaId}>{areaId}</strong>
-          {servedVersion !== null && <span>{t("editor3d.ui.areaVersion", { version: servedVersion })}</span>}
+          {servedVersion !== null && <span>{t("editor3d.ui.areaVersion", { version: format(servedVersion) })}</span>}
         </div>
       </ToolGroup>
       {canEdit && <>

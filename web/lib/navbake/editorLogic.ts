@@ -3,19 +3,11 @@ import type { NavObjectData, Vec3 } from "./types.ts";
 import type { NavCheck, NavGrid, Room, RoomIssue, XY } from "../api.ts";
 import { cellOn, decodeBits } from "../walkable.ts";
 
-const labels = {
-  patch: "Tambal lantai",
-  obstacle: "Penghalang",
-  no_walk: "Zona larangan",
-  ignore: "Abaikan serpihan",
-  occluder: "Penutup oklusi",
-};
+export type PresetKind = "patch" | "obstacle" | "no_walk" | "ignore" | "occluder";
 
-export type PresetKind = keyof typeof labels;
-
-export function presetObject(kind: PresetKind, point: Vec3, floorZ: number, n: number): NavObjectInput {
+export function presetObject(kind: PresetKind, point: Vec3, floorZ: number, n: number, label: string): NavObjectInput {
   const [x, y, z] = point;
-  const name = `${labels[kind]} ${n}`;
+  const name = `${label} ${n}`;
   switch (kind) {
     case "patch":
       return { name, shape: "plane", role: "walkable", center: [x, y, floorZ], size: [1, 1, 0], yaw_deg: 0, occluder: false };
@@ -34,8 +26,8 @@ export function allowedRoles(shape: NavObjectData["shape"]): NavObjectData["role
   return shape === "plane" ? ["walkable", "none"] : ["obstacle", "no_walk", "ignore", "none"];
 }
 
-export function nextPresetNumber(objects: NavObjectData[], kind: PresetKind): number {
-  return 1 + objects.filter((object) => object.name.startsWith(labels[kind])).length;
+export function nextPresetNumber(objects: NavObjectData[], label: string): number {
+  return 1 + objects.filter((object) => object.name.startsWith(label)).length;
 }
 
 export function objectKey(serverId: number): string {

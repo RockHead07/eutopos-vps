@@ -1,12 +1,13 @@
 import { Route } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import type { Room, RouteResult, XY } from "@/lib/api";
-import { useFormatNumber, useT } from "@/lib/i18n";
+import { useFormatNumber, useT, type TranslationKey } from "@/lib/i18n";
+import { ARRIVE_M } from "@/lib/routeWalk";
 
-export function RouteSummary({ result, error }: { result: RouteResult | null; error: string | null }) {
+export function RouteSummary({ result, error }: { result: RouteResult | null; error: TranslationKey | null }) {
   const t = useT();
   const format = useFormatNumber();
-  if (error) return <p role="alert" className="editor-panel-error">{error}</p>;
+  if (error) return <p role="alert" className="editor-panel-error">{t(error)}</p>;
   if (result?.status === "unreachable") {
     return <p role="alert" className="editor-panel-error">{t("area.unreachable")}</p>;
   }
@@ -18,13 +19,13 @@ export function RouteSummary({ result, error }: { result: RouteResult | null; er
 }
 
 /** Panel uji rute, dari pemilihan titik mulai sampai simulasi jalan. */
-export function RoutePanel({ rooms, start, roomId, result, error, message, onRoom, onTest, onSimulate }: {
+export function RoutePanel({ rooms, start, roomId, result, error, arrived, onRoom, onTest, onSimulate }: {
   rooms: Room[];
   start: XY | null;
   roomId: number | null;
   result: RouteResult | null;
-  error: string | null;
-  message: string | null;
+  error: TranslationKey | null;
+  arrived: boolean;
   onRoom(roomId: number | null): void;
   onTest(): void;
   onSimulate(): void;
@@ -48,7 +49,7 @@ export function RoutePanel({ rooms, start, roomId, result, error, message, onRoo
           </Button>
         </div>
         <RouteSummary result={result} error={error} />
-        {message && <p role="status">{message}</p>}
+        {arrived && <p role="status">{t("area.toastArrived", { distance: format(ARRIVE_M, 1) })}</p>}
       </div>
     </aside>
   );

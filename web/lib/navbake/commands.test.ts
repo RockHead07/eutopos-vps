@@ -65,7 +65,7 @@ test("move room applies and reverts coordinates through the shared ref", async (
   const { api, calls } = fakeRooms([{ id: 7, name: "Lab", x: 1, y: 2 }]);
   const { sink, events } = recordingSink();
   const stack = new CommandStack();
-  await stack.do(moveRoomCmd(api, "floor10", { id: 7 }, [1, 2], [3, 4], sink));
+  await stack.do(moveRoomCmd(api, "floor10", { id: 7 }, { name: "Lab", x: 1, y: 2 }, [3, 4], sink));
   await stack.undo();
   await stack.redo();
   assert.deepEqual(calls, [
@@ -124,7 +124,7 @@ test("delete room then undo then undo earlier move uses new id", async () => {
   const { sink, events, refs } = recordingSink();
   const ref: RoomRef = { id: 7 };
   const stack = new CommandStack();
-  await stack.do(moveRoomCmd(api, "floor10", ref, [1, 2], [3, 4], sink));
+  await stack.do(moveRoomCmd(api, "floor10", ref, { name: "Lab", x: 1, y: 2 }, [3, 4], sink));
   await stack.do(deleteRoomCmd(api, "floor10", ref, { id: 7, name: "Lab", x: 3, y: 4 }, sink));
   await stack.undo();
   assert.equal(ref.id, 9);
@@ -255,7 +255,7 @@ test("do then undo reverts", async () => {
   const stack = new CommandStack();
   let value = 0;
   const cmd: Command = {
-    label: "Set 1",
+    label: { action: "edit", name: "Set 1" },
     async apply() {
       value = 1;
     },
@@ -284,7 +284,7 @@ test("redo cleared after new do", async () => {
   const stack = new CommandStack();
   const log: string[] = [];
   const mk = (tag: string): Command => ({
-    label: tag,
+    label: { action: "edit", name: tag },
     async apply() {
       log.push(`+${tag}`);
     },
@@ -306,12 +306,12 @@ test("redo cleared after new do", async () => {
 test("failed apply leaves stacks unchanged", async () => {
   const stack = new CommandStack();
   const ok: Command = {
-    label: "OK",
+    label: { action: "edit", name: "OK" },
     async apply() {},
     async revert() {},
   };
   const boom: Command = {
-    label: "Boom",
+    label: { action: "edit", name: "Boom" },
     async apply() {
       throw new Error("boom");
     },
@@ -344,14 +344,14 @@ test("busy stack rejects concurrent command", async () => {
   });
 
   const slow: Command = {
-    label: "Slow",
+    label: { action: "edit", name: "Slow" },
     async apply() {
       await gate;
     },
     async revert() {},
   };
   const other: Command = {
-    label: "Other",
+    label: { action: "edit", name: "Other" },
     async apply() {},
     async revert() {},
   };
@@ -373,7 +373,7 @@ test("add then undo then redo creates object with new id under same key", async 
   const stack = new CommandStack();
 
   const cmd = addObjectCmd(fake.api, "floor10", store, "k1", samplePlane({ name: "Lantai 1" }));
-  assert.equal(cmd.label, "Tambah Lantai 1");
+  assert.deepEqual(cmd.label, { action: "add", name: "Lantai 1" });
 
   await stack.do(cmd);
   const firstId = store.objects.get("k1")?.id;
@@ -412,14 +412,14 @@ test("delete then undo restores object and later edit uses new id", async () => 
     { name: "A", yaw_deg: 0 },
     { name: "A2", yaw_deg: 45 },
   );
-  assert.equal(editCmd.label, "Ubah A2");
+  assert.deepEqual(editCmd.label, { action: "edit", name: "A2" });
   await stack.do(editCmd);
   assert.equal(store.objects.get("kA")?.name, "A2");
   assert.equal(store.objects.get("kA")?.yaw_deg, 45);
 
   // 3. Hapus A2
   const delCmd = deleteObjectCmd(fake.api, "floor10", store, "kA");
-  assert.equal(delCmd.label, "Hapus A2");
+  assert.deepEqual(delCmd.label, { action: "delete", name: "A2" });
   await stack.do(delCmd);
   assert.equal(store.objects.has("kA"), false);
   assert.equal(fake.serverObjects.size, 0);
@@ -484,11 +484,27 @@ test("stale revision error propagates and stacks unchanged", async () => {
 
 test("historyLabels", async () => {
   const stack = new CommandStack();
-  const command = (label: string): Command => ({ label, async apply() {}, async revert() {} });
-  await stack.do(command("A"));
-  await stack.do(command("B"));
+  const a = { action: "edit", name: "A" } as const;
+  const b = { action: "edit", name: "B" } as const;
+  const command = (label: Command["label"]): Command => ({ label, async apply() {}, async revert() {} });
+  await stack.do(command(a));
+  await stack.do(command(b));
   await stack.undo();
-  assert.deepEqual(stack.history, { undo: ["A"], redo: ["B"] });
+  assert.deepEqual(stack.history, { undo: [a], redo: [b] });
   await stack.undo();
-  assert.deepEqual(stack.history, { undo: [], redo: ["A", "B"] });
+  assert.deepEqual(stack.history, { undo: [], redo: [a, b] });
+});
+
+test("history keeps an action-like object name intact on both stacks", async () => {
+  const { api } = createFakeApi();
+  const store = makeStore();
+  const stack = new CommandStack();
+  const name = "Tambah Ubah Lab";
+  await stack.do(addObjectCmd(api, "floor10", store, "kA", samplePlane({ name })));
+  await stack.do(editObjectCmd(api, "floor10", store, "kA", { yaw_deg: 0 }, { yaw_deg: 20 }));
+  const add = { action: "add", name };
+  const edit = { action: "edit", name };
+  assert.deepEqual(stack.history, { undo: [add, edit], redo: [] });
+  await stack.undo();
+  assert.deepEqual(stack.history, { undo: [add], redo: [edit] });
 });
