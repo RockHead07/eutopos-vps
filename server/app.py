@@ -1,4 +1,4 @@
-"""Layanan lokalisasi eutopos: POST /localize, GET /health, dan GET /navgraph.
+"""Layanan lokalisasi eutopos: POST /localize, GET /health, GET /navgraph, dan GET /navcontent.
 
 Peta yang dimuat:
     - Kalau DATABASE_URL ada: versi peta aktif area EUTOPOS_AREA (bawaan "demo") dari
@@ -36,7 +36,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from sqlmodel import Session
 
-from server import active_map, maps_api, navgraph, uploads
+from server import active_map, mapcloud, maps_api, navcontent, navgraph, uploads
 from server.db import active_version, engine_from_env
 from server.localizer import Localizer
 from server.photo import decode_upright, exif_camera, pinhole
@@ -75,6 +75,8 @@ app = FastAPI(title="eutopos-vps", lifespan=lifespan)
 app.include_router(uploads.router)
 app.include_router(maps_api.router)
 app.include_router(navgraph.router)
+app.include_router(navcontent.router)
+app.include_router(mapcloud.router)
 
 
 class Pose(BaseModel):

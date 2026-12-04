@@ -18,6 +18,16 @@ GOOD_GRAPH = {
     "targets": [{"node": "P02", "name": "Pintu Lab"}],
 }
 
+GOOD_CONTENT = {
+    "schema": 1,
+    "frame": "building",
+    "units": "m",
+    "agent": {"radius_m": 0.25, "height_m": 1.8, "step_height_m": 0.2, "max_slope_deg": 10},
+    "floor": {"vertices": [[0, 0, 0], [4, 0, 0], [4, 3, 0]], "triangles": [[0, 1, 2]]},
+    "targets": [{"id": "T01", "name": "Uji P01", "at_point": "P01"}],
+    "reference_points": [{"id": "P01", "x": 1.0, "y": 0.5}],
+}
+
 GOOD_ALIGN = {
     "meter_from_model": {
         "scale": 0.25,
@@ -144,6 +154,67 @@ def test_cli_installs_for_a_registered_version(tmp_path, monkeypatch, capsys):
     assert (map_dir / "kp1024-r1024" / "align.json").exists()
     assert (area_dir / "navgraph.json").exists()
     assert "tanpa restart" in out and "sedang aktif" in out
+
+
+def write_content(src, data):
+    (src / "navcontent.json").write_text(json.dumps(data), encoding="utf-8")
+    return src / "navcontent.json"
+
+
+def test_install_writes_navcontent_per_area(tmp_path):
+    map_dir, area_dir, src = layout(tmp_path)
+    written, _ = alignment.install(
+        map_dir, "kp1024-r1024", area_dir, None, None, write_content(src, GOOD_CONTENT)
+    )
+    assert written == [area_dir / "navcontent.json"]
+    assert json.loads(written[0].read_text(encoding="utf-8")) == GOOD_CONTENT
+
+
+def test_install_fills_reference_points_from_the_csv(tmp_path):
+    map_dir, area_dir, src = layout(tmp_path)
+    csv = src / "rp.csv"
+    csv.write_text("point,x_m,y_m\nP01,1.5,0.5\n", encoding="utf-8")
+    written, _ = alignment.install(
+        map_dir, "kp1024-r1024", area_dir, None, None, write_content(src, GOOD_CONTENT), csv
+    )
+    points = json.loads(written[0].read_text(encoding="utf-8"))["reference_points"]
+    assert points == [{"id": "P01", "x": 1.5, "y": 0.5}]
+
+
+def test_install_broken_navcontent_writes_nothing(tmp_path):
+    map_dir, area_dir, src = layout(tmp_path)
+    bad = copy.deepcopy(GOOD_CONTENT)
+    bad["floor"]["triangles"] = [[0, 1, 9]]
+    with pytest.raises(ValueError, match="indeks"):
+        alignment.install(
+            map_dir, "kp1024-r1024", area_dir, src / "align.json", None, write_content(src, bad)
+        )
+    assert not (map_dir / "kp1024-r1024" / "align.json").exists()
+
+
+def test_reference_points_without_navcontent_is_rejected(tmp_path):
+    map_dir, area_dir, src = layout(tmp_path)
+    with pytest.raises(ValueError, match="--navcontent"):
+        alignment.install(
+            map_dir, "kp1024-r1024", area_dir, src / "align.json", None, None, src / "rp.csv"
+        )
+
+
+def test_cli_installs_navcontent(tmp_path, monkeypatch, capsys):
+    map_dir, area_dir, src = layout(tmp_path)
+    engine = create_engine(f"sqlite:///{tmp_path / 'db.sqlite'}")
+    SQLModel.metadata.create_all(engine)
+    with Session(engine) as s:
+        vid = register(s, "floor10", "Lantai 10", str(map_dir)).id
+    monkeypatch.setattr(manage, "engine_from_env", lambda: engine)
+    monkeypatch.setenv("EUTOPOS_MAPS_ROOT", str(tmp_path / "maps"))
+    content = write_content(src, GOOD_CONTENT)
+    monkeypatch.setattr(
+        "sys.argv", ["manage", "align", "--version", str(vid), "--navcontent", str(content)]
+    )
+    manage.main()
+    assert (area_dir / "navcontent.json").exists()
+    assert "navcontent.json" in capsys.readouterr().out
 
 
 def test_cli_unknown_version_exits_with_message(tmp_path, monkeypatch):

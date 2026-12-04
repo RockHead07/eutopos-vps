@@ -10,6 +10,8 @@ Contoh (di dalam container):
     python -m server.manage previews    # pratinjau untuk job lama, dari frame yang tersimpan
     python -m server.manage align --version 7 --align /data/eval/align.json \
         --navgraph /data/eval/navgraph.json   # di container worker (/maps bisa ditulis)
+    python -m server.manage align --version 7 --navcontent /data/eval/navcontent.json \
+        --reference-points /data/eval/reference_points.csv   # konten NavMesh dari editor Unity
 Setelah menerbitkan versi baru, muat ulang layanan: docker compose restart api
 """
 
@@ -53,6 +55,10 @@ def main():
     al.add_argument("--version", type=int, required=True, help="id versi peta (lihat 'list')")
     al.add_argument("--align", type=Path, help="align.json dari spike/eval_meter.py")
     al.add_argument("--navgraph", type=Path, help="navgraph.json untuk area versi itu")
+    al.add_argument("--navcontent", type=Path, help="navcontent.json (ekspor editor Unity)")
+    al.add_argument(
+        "--reference-points", type=Path, help="reference_points.csv pengisi titik ukur navcontent"
+    )
     a = ap.parse_args()
 
     with Session(engine_from_env()) as s:
@@ -106,7 +112,13 @@ def main():
             )
             try:
                 written, warnings = alignment.install(
-                    Path(v.path), run_name, navgraph.maps_root() / v.area_id, a.align, a.navgraph
+                    Path(v.path),
+                    run_name,
+                    navgraph.maps_root() / v.area_id,
+                    a.align,
+                    a.navgraph,
+                    a.navcontent,
+                    a.reference_points,
                 )
             except ValueError as e:
                 raise SystemExit(f"tidak ada yang dipasang: {e}") from e

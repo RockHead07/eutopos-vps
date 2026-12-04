@@ -1,4 +1,4 @@
-"""Pasang align.json (per versi peta) dan navgraph.json (per area) dengan pemeriksaan.
+"""Pasang align.json (per versi peta), navgraph.json dan navcontent.json (per area), diperiksa.
 
 align.json ditulis spike/eval_meter.py di folder hasil uji, tetapi layanan membacanya dari folder
 peta aktif (server/localizer.py). Semua berkas diperiksa dulu; berkas rusak berarti tidak ada yang
@@ -12,7 +12,7 @@ import math
 import os
 from pathlib import Path
 
-from server import navgraph
+from server import navcontent, navgraph
 from server.navgraph import _number
 
 log = logging.getLogger("eutopos")
@@ -86,9 +86,13 @@ def install(
     area_dir: Path,
     align_src: Path | None,
     navgraph_src: Path | None,
+    navcontent_src: Path | None = None,
+    reference_points_csv: Path | None = None,
 ) -> tuple[list[Path], list[str]]:
-    if align_src is None and navgraph_src is None:
-        raise ValueError("tidak ada yang dipasang: beri --align dan/atau --navgraph")
+    if align_src is None and navgraph_src is None and navcontent_src is None:
+        raise ValueError("tidak ada yang dipasang: beri --align, --navgraph, dan/atau --navcontent")
+    if reference_points_csv is not None and navcontent_src is None:
+        raise ValueError("--reference-points hanya bersama --navcontent")
     run_dir = map_dir / run_name
     plan, warnings = [], []
     if align_src is not None:
@@ -101,6 +105,11 @@ def install(
             first = graph["nodes"][0]["id"]
             warnings.append(f"simpul tidak terhubung ke {first}: {', '.join(lost)}")
         plan.append((area_dir / navgraph.FILE_NAME, graph))
+    if navcontent_src is not None:
+        content = navcontent.validate(_read(navcontent_src))
+        if reference_points_csv is not None:
+            content = navcontent.with_reference_points(content, reference_points_csv)
+        plan.append((area_dir / navcontent.FILE_NAME, content))
     area_dir.mkdir(parents=True, exist_ok=True)
     for dst, data in plan:  # baru menulis setelah semua masukan lolos pemeriksaan
         _write_atomic(dst, data)
