@@ -1,5 +1,7 @@
 # eutopos-vps
 
+[![CI](https://github.com/RockHead07/eutopos-vps/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/RockHead07/eutopos-vps/actions/workflows/ci.yml)
+
 **A local Visual Positioning System for indoor navigation.** A phone sends one camera image, and the
 server returns the camera's position and orientation. No QR codes, no physical markers, and no
 third-party cloud services.
@@ -50,6 +52,9 @@ Most documents below are written in Indonesian.
 | [`docs/prd/`](docs/prd/) | Product requirements for planned work (360 video support) |
 | [`deploy/README.md`](deploy/README.md) | Host setup (WSL2, Docker, GPU) and running the service, uploads, tunnel, dashboard, autostart after boot, and SSH |
 | [`docs/ci-cd.md`](docs/ci-cd.md) | Automated checks (CI) and the deployment plan |
+| [`CONTRIBUTING.md`](CONTRIBUTING.md) | How to propose a change, run the local checks, and report bugs |
+| [`SECURITY.md`](SECURITY.md) | Supported versions and how to report a vulnerability privately |
+| [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md) | Expected behavior and how to report a conduct problem |
 
 ## License
 

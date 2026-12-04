@@ -1,0 +1,10 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it as below."
+type: software
+title: "eutopos-vps: A local Visual Positioning System for indoor navigation"
+abstract: "A local Visual Positioning System for indoor navigation. A phone sends one camera image, and the server returns the camera's position and orientation. No QR codes, no physical markers, and no third-party cloud services."
+authors:
+  - given-names: Bagus Insan
+    family-names: Pradana
+repository-code: "https://github.com/RockHead07/eutopos-vps"
+license: AGPL-3.0-only
