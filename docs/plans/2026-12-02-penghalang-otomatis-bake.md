@@ -18,7 +18,7 @@ Recast sebelum erosi radius agen. Editor menampilkan mask sebagai lapisan dan me
 
 | Task | Status |
 |---|---|
-| 1. Mask rentang tinggi | Selesai, diverifikasi Claude, belum di-commit. `web/lib/navbake/obstacles.ts` dan `obstacles.test.ts`; suite web 123 lulus, `tsc` bersih; 40 sampai 70 ms pada mesh lantai 10 (460.016 segitiga, grid 304 x 229). |
+| 1. Mask rentang tinggi | Selesai, diverifikasi Claude, commit checkpoint `b208ba3` (lokal). `web/lib/navbake/obstacles.ts` dan `obstacles.test.ts`; suite web 123 lulus, `tsc` bersih; 40 sampai 70 ms pada mesh lantai 10 (460.016 segitiga, grid 304 x 229). |
 | 2. Diagnosis v3 (gerbang) | Tiket Codex siap (`web/scripts/diagnose-obstacles.ts`). Paket data baca-saja dari produksi disiapkan Claude di luar repo (mesh v3 sha `0000b8eb`, grid dan meta bake, objek tanpa data pribadi, parameter area). Belum dijalankan. |
 | 3 sampai 6 | Belum dimulai. |
 
