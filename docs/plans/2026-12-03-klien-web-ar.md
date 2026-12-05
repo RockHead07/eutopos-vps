@@ -12,7 +12,7 @@
 
 Worktree: `D:/wt/web-ar` (cabang `feat/web-ar` dari `origin/main` `4b3ded0`). Server occluder (`feat/occluder-mesh`) harus sudah di main dan ter-deploy sebelum Task 4; spike memakai server lab apa adanya.
 
-**Status rencana:** Task 1 dan 2 rinci. Task 3 sampai 8 ditulis setingkat antarmuka dan dirinci ulang setelah gerbang Task 2, karena hasil spike bisa mengubahnya.
+**Status rencana:** Task 1 (spike) selesai 5 Des, commit `22c6a87`, menunggu gerbang Task 2. Gaya rute bawaan diubah ke chevron (spec 5.2a, keputusan 5 Des). Task 1 dan 2 rinci. Task 3 sampai 8 ditulis setingkat antarmuka dan dirinci ulang setelah gerbang Task 2, karena hasil spike bisa mengubahnya.
 
 ## Global Constraints
 
@@ -35,9 +35,9 @@ Worktree: `D:/wt/web-ar` (cabang `feat/web-ar` dari `origin/main` `4b3ded0`). Se
 4. Perilaku navcore melenceng dari C# (rute, keputusan koreksi): berkas uji bersama yang sama harus lulus di kedua sisi. Dipaku oleh tes parity Task 3.
 5. Foto pengunjung tersimpan: tidak ada jalur kode web atau server yang menulis gambar. Dipaku oleh `test_localize_does_not_store_images` (Task 7).
 6. Jalur yang dihaluskan memotong pilar atau dinding demi terlihat mulus. Dipaku oleh `smoothedPathStaysWalkable` (Task 3c).
-7. Pengguna berdiri diam di dekat belokan atau posisi VPS bergetar: jalur dihitung ulang terus dan pita berkedip. Dipaku oleh `followerReplansOnLargeDeviation` (histeresis 1,0 s) dan uji lapangan Task 8.
-8. Aset gaya kustom rusak, hilang, atau terlalu berat (GLB ratusan ribu segitiga): navigasi tetap jalan dengan gaya bawaan, bukan layar kosong atau FPS jatuh. Dipaku oleh `routeStyleNeverThrows`, `routeStyleBadArrowFallsBack` (Task 3d) dan kasus render "URL GLB tidak ada" (Task 4).
-9. Lokalisasi salah dari sudut yang sama saling mengonfirmasi, atau lantai virtual naik turun tiap koreksi (temuan uji native 4 Des): pita meloncat dan tertelan lantai. Dipaku oleh `replayOf4DecPillarDoesNotApplyTheWrongPair` dan tes filter (Task 3), kasus render lantai dinaikkan (Task 4), dan sebaran tinggi `fused` di uji lapangan (Task 8).
+7. Pengguna berdiri diam di dekat belokan atau posisi VPS bergetar: jalur dihitung ulang terus dan chevron atau pita berkedip. Dipaku oleh `followerReplansOnLargeDeviation` (histeresis 1,0 s) dan uji lapangan Task 8.
+8. Aset gaya kustom rusak, hilang, atau terlalu berat (GLB ratusan ribu segitiga): navigasi tetap jalan dengan gaya bawaan, bukan layar kosong atau FPS jatuh. Dipaku oleh `routeStyleNeverThrows`, `routeStyleBadChevronModelFallsBack` (Task 3d) dan kasus render "URL GLB tidak ada" (Task 4).
+9. Lokalisasi salah dari sudut yang sama saling mengonfirmasi, atau lantai virtual naik turun tiap koreksi (temuan uji native 4 Des): rute meloncat dan tertelan lantai. Dipaku oleh `replayOf4DecPillarDoesNotApplyTheWrongPair` dan tes filter (Task 3), kasus render lantai dinaikkan (Task 4), dan sebaran tinggi `fused` di uji lapangan (Task 8).
 
 ---
 
@@ -70,7 +70,8 @@ Worktree: `D:/wt/web-ar` (cabang `feat/web-ar` dari `origin/main` `4b3ded0`). Se
 - `class AlignmentFilter` (`add(obs)`, `clear()`, `current`) dan tipe `AlignmentObservation`, `FusedAlignment`, sama dengan C# `AlignmentFilter.cs`.
 - Fixture `fixtures/field_replay_4dec.json`: sembilan koreksi `FieldReplayTests` native (nilai disalin persis), dipakai tes `replayOf4DecPillarDoesNotApplyTheWrongPair` dengan assert yang sama dengan C#.
 - `planRoute(grid: WalkableGrid, from: Vec2, to: Vec2): Vec2[] | null` (lulus `walkable_cases.json`).
-- `formatPoiLabel(name: string | null, distanceM: number): string` (`ChevronPlacer` TIDAK di-port; lihat Task 3c)
+- `formatPoiLabel(name: string | null, distanceM: number): string`
+- `placeChevrons(path: Vec2[], spacingM: number, phaseM: number, maxAheadM: number, fadeM: number, minAheadM = 0.5): { index: number; position: Vec2; direction: Vec2; alpha: number }[]` (port `ChevronPlacer`, lulus tes setara `ChevronPlacerTests` native; acuan JS di spike `web/spike-webxr/lib.mjs`; melempar `RangeError` bila `phaseM` di luar `[0, spacingM)`)
 - `parseLocalize(json)`, `parseNavGraph(json)` (lulus file contoh kontrak), `parseEocc(data: ArrayBuffer)` (posisi ke kerangka XR).
 - `intrinsicsFromProjection(p: Float32Array, width: number, height: number): { fx; fy; cx; cy }`
 
@@ -111,34 +112,37 @@ blendPoseMidway: yaw 0 ke 90 pada t 0.5 -> 45; posisi rata-rata
 
 ### Task 3d: Gaya rute yang bisa dikustom (logika murni)
 
-Spec 5.2a butir "Gaya rute yang bisa dikustom". Tanpa PlayCanvas dan tanpa memuat berkas: hanya validasi isi JSON dan penempatan panah, supaya teruji di Node.
+Spec 5.2a butir "Gaya rute yang bisa dikustom". Tanpa PlayCanvas dan tanpa memuat berkas: hanya validasi isi JSON dan pemilihan nama gaya, supaya teruji di Node. Penempatan chevron memakai `placeChevrons` (Task 3).
 
-**Files:** `web/lib/routeStyle.ts`, `web/lib/routeStyle.test.ts`, `web/public/route-style/default/route-style.json` + `chevron.png` (bawaan, tanpa model 3D)
+**Files:** `web/lib/routeStyle.ts`, `web/lib/routeStyle.test.ts`, `web/public/route-style/default/route-style.json` (bawaan, mode chevron, tanpa model 3D) dan `web/public/route-style/ribbon/route-style.json` + `pattern.png` (contoh gaya pita untuk developer)
 
 **Interfaces:**
-- Consumes: Task 3c (`Vec2`, jalur hasil `RouteFollower.path`).
+- Consumes: Task 3 (`placeChevrons`), Task 3c (`Vec2`, jalur hasil `RouteFollower.path`).
 - Produces:
-  - `type RouteStyle = { ribbon: { pattern: string; color: string; widthM: number; flowSpeedMps: number; opacity: number }; arrowModel: { glb: string; spacingM: number; scale: number } | null; destinationMarker: { glb: string; scale: number } | null }`
-  - `DEFAULT_ROUTE_STYLE: RouteStyle` (`widthM 0.3`, `flowSpeedMps 0.5`, `opacity 1`, `arrowModel null`, `destinationMarker null`)
-  - `parseRouteStyle(raw: unknown): { style: RouteStyle; warnings: string[] }`: tidak pernah melempar; nilai di luar batas dijepit (`widthM` 0.15 sampai 0.6, `flowSpeedMps` 0 sampai 2, `opacity` 0.2 sampai 1, `spacingM` minimal 1.0); bagian rusak diganti bagian bawaan, satu peringatan per penggantian
-  - `placeArrows(path: Vec2[], spacingM: number, opts?: { skipStartM?: number; skipEndM?: number }): { pos: Vec2; headingRad: number }[]` (bawaan `skipStartM 0.5`, `skipEndM 1.0`; heading = arah tangen jalur)
-  - `MAX_ARROW_TRIANGLES = 2000`
+  - `type ChevronStyle = { color: string; opacity: number; spacingM: number; lengthM: number; widthM: number; maxAheadM: number; fadeM: number; flowSpeedMps: number; model: { glb: string; scale: number } | null }`
+  - `type RibbonStyle = { pattern: string; color: string; widthM: number; flowSpeedMps: number; opacity: number }`
+  - `type RouteStyle = { mode: "chevron" | "ribbon"; chevron: ChevronStyle; ribbon: RibbonStyle; destinationMarker: { glb: string; scale: number } | null }`
+  - `DEFAULT_ROUTE_STYLE: RouteStyle` (`mode "chevron"`; chevron sama dengan `RouteView` native: `color "#2E70DE"`, `opacity 0.9`, `spacingM 0.9`, `lengthM 0.5`, `widthM 0.55`, `maxAheadM 8`, `fadeM 2`, `flowSpeedMps 0.6`, `model null`; ribbon: `pattern "pattern.png"`, `widthM 0.3`, `flowSpeedMps 0.5`, `opacity 1`; `destinationMarker null`)
+  - `parseRouteStyle(raw: unknown): { style: RouteStyle; warnings: string[] }`: tidak pernah melempar; `mode` selain `"chevron"`/`"ribbon"` jadi `"chevron"`; nilai di luar batas dijepit (chevron: `opacity` 0.2 sampai 1, `spacingM` 0.5 sampai 3, `lengthM` dan `widthM` 0.2 sampai 1.5, `maxAheadM` 4 sampai 30, `fadeM` 0 sampai `maxAheadM`, `flowSpeedMps` 0 sampai 2; ribbon: `widthM` 0.15 sampai 0.6, `flowSpeedMps` 0 sampai 2, `opacity` 0.2 sampai 1); bagian rusak diganti bagian bawaan, satu peringatan per penggantian
+  - `resolveStyleName(buildName: string | undefined, query: string | null): string`: `?routeStyle=` menang bila cocok `^[a-z0-9-]{1,40}$`, lalu `NEXT_PUBLIC_ROUTE_STYLE`, lalu `"default"`; URL gaya selalu `/route-style/<nama>/route-style.json`
+  - `MAX_MODEL_TRIANGLES = 2000`
 
 - [ ] **Step 1: Tes gagal** (nama persis):
 
 ```text
-routeStyleDefaultsWhenEmpty: parseRouteStyle({}) -> style sama dengan DEFAULT_ROUTE_STYLE, warnings kosong
+routeStyleDefaultsToChevron: parseRouteStyle({}) -> style sama dengan DEFAULT_ROUTE_STYLE (mode "chevron"), warnings kosong
 routeStyleNeverThrows: parseRouteStyle(null), "teks", 42 -> gaya bawaan, warnings tidak kosong
+routeStyleUnknownModeFallsBackToChevron: mode "laser" -> mode "chevron" + satu peringatan
+routeStyleKeepsRibbonMode: mode "ribbon" dengan ribbon sah -> mode "ribbon", nilai ribbon dipakai, warnings kosong
+routeStyleClampsChevron: spacingM 0.1 -> 0.5, maxAheadM 100 -> 30, fadeM 50 (maxAheadM 8) -> 8, flowSpeedMps 9 -> 2, masing-masing satu peringatan
 routeStyleClampsRibbon: widthM 5 -> 0.6, flowSpeedMps -1 -> 0, opacity 0 -> 0.2, masing-masing satu peringatan
-routeStyleBadArrowFallsBack: arrowModel { glb: 3 } -> arrowModel null + peringatan
-routeStyleClampsSpacing: spacingM 0.2 -> 1.0
-placeArrowsSpacing: jalur lurus 10 m, spacing 2 -> panah di 2, 4, 6, 8 m (bukan 0.0 dan bukan dalam 1.0 m terakhir)
-placeArrowsFollowsTangent: jalur belok kanan 90 derajat -> heading panah sesudah belokan berbeda 90 derajat dari sebelumnya
-placeArrowsShortPath: jalur 1.2 m -> tidak ada panah
+routeStyleBadChevronModelFallsBack: chevron.model { glb: 3 } -> model null (bentuk V bawaan) + peringatan
+routeStyleValidatesUnusedSection: mode "chevron" dengan ribbon.widthM 5 -> ribbon.widthM 0.6 + peringatan (pindah gaya cukup ganti mode)
+resolveStyleNamePrefersSafeQuery: ("default", "uji-1") -> "uji-1"; ("default", "../x") -> "default"; (undefined, null) -> "default"
 ```
 
 - [ ] **Step 2:** `node --test lib/routeStyle.test.ts`. Expected: gagal (modul belum ada).
-- [ ] **Step 3:** Implementasi + berkas bawaan `web/public/route-style/default/`.
+- [ ] **Step 3:** Implementasi + berkas gaya `web/public/route-style/default/` dan `web/public/route-style/ribbon/`.
 - [ ] **Step 4:** `node --test lib/`. Expected: lulus semua.
 
 ### Task 3b: Lapisan penyedia tracking
@@ -152,7 +156,7 @@ placeArrowsShortPath: jalur 1.2 m -> tidak ada panah
 
 ### Task 4: Render AR (PlayCanvas)
 
-Entitas akar terselaraskan, transformnya diinterpolasi `blendPose` selama `CORRECTION_BLEND_S` setiap koreksi diterima (Task 3c); mesh penghalang depth-only dari `parseEocc`; **pita rute** dari `RouteFollower.path` (lebar 0,3 m, `floor_z + 0.03`, UV sepanjang busur, shader chevron mengalir dengan kecepatan tetap m/s, bias kedalaman sudut landai seperti shader native `Eutopos/RouteArrow`, hanya diuji terhadap mesh penghalang, memudar 0,5 m terdekat ke kaki, mesh dibangun ulang hanya saat jalur berubah); penanda tujuan di POI; pin dengan salinan x-ray dan label selalu terbaca. **Gaya rute** (Task 3d): pita memakai `pattern`, `color`, `widthM`, `flowSpeedMps`, `opacity` dari `route-style.json`; bila `arrowModel` ada, GLB dimuat sekali, jumlah segitiga dicek terhadap `MAX_ARROW_TRIANGLES`, lalu digambar instancing di posisi `placeArrows` (satu draw call, aturan kedalaman sama dengan pita); `destinationMarker` menggantikan penanda tujuan bawaan. Gagal muat, berkas tidak ada, atau melebihi batas segitiga: kembali ke gaya bawaan, alasan masuk log evaluasi (Task 6), navigasi tetap jalan. Uji: halaman uji render offline (tanpa XR) dengan kamera tetap dan hitung piksel, tujuh kasus sama dengan uji render native (panah di balik penghalang, di depan, lantai berisik, kotak orang, pin x-ray, lantai dinaikkan 0,08 +-0,05 m dengan pita sampai 8 m, pilar jauh 6 m), ditambah dua kasus gaya: GLB panah uji kecil tampil di posisi `placeArrows`, dan URL GLB yang tidak ada menghasilkan gambar sama dengan gaya bawaan.
+Entitas akar terselaraskan, transformnya diinterpolasi `blendPose` selama `CORRECTION_BLEND_S` setiap koreksi diterima (Task 3c); mesh penghalang depth-only dari `parseEocc`; **rute** dari `RouteFollower.path` sesuai `style.mode`: **chevron** (bawaan) dari `placeChevrons` dengan `phase = (t * flowSpeedMps) % spacingM`, kolam entitas yang dipakai ulang per `index`, posisi dan yaw dihaluskan per frame (faktor ikut 10/s), alfa per chevron, satu draw call lewat instancing, bentuk V dibangun kode atau `chevron.model` bila ada; atau **pita** (lebar `widthM`, UV sepanjang busur, shader pola mengalir dengan kecepatan tetap m/s, mesh dibangun ulang hanya saat jalur berubah, memudar 0,5 m terdekat ke kaki). Keduanya di `floor_z + 0.03` dengan bias kedalaman sudut landai seperti shader native `Eutopos/RouteArrow` dan hanya diuji terhadap mesh penghalang; penanda tujuan di POI; pin dengan salinan x-ray dan label selalu terbaca. **Gaya rute** (Task 3d): nama gaya dari `resolveStyleName`, berkas dimuat sekali per sesi; bila `chevron.model` ada, GLB dimuat sekali, jumlah segitiga dicek terhadap `MAX_MODEL_TRIANGLES`, lalu digambar instancing di posisi `placeChevrons` (aturan kedalaman sama); `destinationMarker` menggantikan penanda tujuan bawaan. Gagal muat, berkas tidak ada, atau melebihi batas segitiga: kembali ke gaya bawaan, alasan masuk log evaluasi (Task 6), navigasi tetap jalan. Uji: halaman uji render offline (tanpa XR) dengan kamera tetap dan hitung piksel, tujuh kasus sama dengan uji render native (panah di balik penghalang, di depan, lantai berisik, kotak orang, pin x-ray, lantai dinaikkan 0,08 +-0,05 m dengan chevron sampai 8 m, pilar jauh 6 m), ditambah tiga kasus gaya: gaya bawaan menggambar chevron di posisi `placeChevrons`, gaya contoh `ribbon` menggambar pita di jalur yang sama, dan URL GLB `chevron.model` yang tidak ada menghasilkan gambar sama dengan gaya bawaan.
 
 ### Task 5: Halaman `web/app/nav/`
 
@@ -170,5 +174,5 @@ Rate limit `/localize` per IP (nilai diputuskan bersama Bagus), batas ukuran fot
 
 - [ ] **Step 1:** Matriks perangkat: Spark 30 Pro dan paling sedikit dua HP Android lain; per HP: sesi jalan, inlier, FPS.
 - [ ] **Step 2:** Protokol tiga titik (pilar dekat Lift, Lift Dosen, lantai terbuka) seperti oklusi native; tambahan: pindah tab di tengah navigasi lalu kembali.
-- [ ] **Step 3:** Ukuran yang sama dengan uji native penyelarasan stabil: sebaran tinggi `fused.t[1]` antarkoreksi kurang dari 3 cm, tidak ada `confirmed` lompatan lebih dari 3 m saat kamera bergeser kurang dari 1 m dan berputar kurang dari 30 derajat, pita jauh utuh di screenshot, uji putar 360 derajat pin bergeser kurang dari 0,5 m.
+- [ ] **Step 3:** Ukuran yang sama dengan uji native penyelarasan stabil: sebaran tinggi `fused.t[1]` antarkoreksi kurang dari 3 cm, tidak ada `confirmed` lompatan lebih dari 3 m saat kamera bergeser kurang dari 1 m dan berputar kurang dari 30 derajat, chevron jauh utuh di screenshot, uji putar 360 derajat pin bergeser kurang dari 0,5 m.
 - [ ] **Step 4:** Hasil ke spec bagian 6 dan bahan bab evaluasi PA.

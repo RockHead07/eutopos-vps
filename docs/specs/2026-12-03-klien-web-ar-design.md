@@ -90,12 +90,13 @@ frame berbeda, atau kembali ke native).
   sama: penyelaras 4DoF (`Aligner4Dof`), filter penyelarasan (`AlignmentFilter`, 5.2b), penjadwal koreksi
   (`CorrectionScheduler`), penjaga lompatan (`JumpGuard` versi sudut pandang, 5.2b),
   perencana rute (`WalkableGrid`, `walkable_cases.json`), label POI (`PoiLabel`),
-  pengurai respons (`VpsResponses`, file contoh kontrak), pengurai `EOCC`. Penempatan panah native (`ChevronPlacer`)
-  TIDAK di-port: diganti panah rute baru (5.2a).
+  pengurai respons (`VpsResponses`, file contoh kontrak), pengurai `EOCC`, dan penempatan chevron (`ChevronPlacer`,
+  lulus `ChevronPlacerTests` native; sudah terbukti di spike 5 Des) sebagai gaya rute bawaan (5.2a).
 - Kerangka: G `(x, y, z naik)` ke WebXR `(x, z, -y)` (rotasi murni, tanpa pencerminan, jadi urutan simpul tidak dibalik;
   berbeda dari Unity). Ditetapkan dan dites satu kali di `navcore`.
 - Render (PlayCanvas): konten di bawah satu entitas akar yang diselaraskan VPS. Mesh penghalang depth-only (tanpa lantai)
-  dirender sebelum panah. Pita rute (5.2a) di `floor_z + 0,03` dengan bias kedalaman sudut landai (5.2b). Pin dengan
+  dirender sebelum panah. Rute (chevron bawaan atau pita, 5.2a) di `floor_z + 0,03` dengan bias kedalaman sudut landai
+(5.2b). Pin dengan
   salinan x-ray. Oklusi
   kedalaman WebXR opsional di fase akhir (perlu shader yang membaca tekstur kedalaman, karena latar kamera digabung
   browser); bila ditambah, konten setinggi lantai tetap hanya diuji terhadap mesh penghalang (5.2b).
@@ -104,39 +105,63 @@ frame berbeda, atau kembali ke native).
 - Log sesi di browser untuk evaluasi (latensi, inlier, koreksi diterima atau ditolak dan alasannya, FPS), bisa diunduh
   sebagai berkas; alat ground truth sama dengan native.
 
-### 5.2a Panah rute (disetujui Bagus 4 Des)
+### 5.2a Panah rute (disetujui Bagus 4 Des; gaya bawaan diubah ke chevron 5 Des)
+
+Keputusan 5 Des: gaya bawaan adalah **chevron** ala `RouteView` native, yaitu deretan panah berbentuk V di lantai yang
+mengalir ke tujuan. Bagus menguji chevron di spike (commit `22c6a87`) dan menilainya sudah mirip aplikasi native. Pita
+tetap tersedia sebagai gaya pilihan. Developer memilih gaya dan menyetel tampilannya lewat berkas gaya tanpa mengubah
+kode (butir "Gaya rute yang bisa dikustom"). Kedua gaya memakai jalur yang sama (rute penuh, mengikuti langkah, belokan
+halus); hanya cara menggambarnya yang berbeda.
 
 Masalah panah native (catatan 2 Des): berhenti 8 m di depan dan tidak sampai POI, rute dihitung ulang tiap bergerak 1 m
 sehingga meloncat, belokan patah, koreksi VPS membuat semua panah melompat. Teknik diambil dari MultiSet (`ShowPath`:
 hitung ulang berkala) dan Immersal (jalur dihaluskan Catmull-Rom, disampel ulang, pita bertekstur mengalir); hanya
 tekniknya, bukan kodenya (sampel Immersal melarang salin komersial).
 
-- **Rute penuh sampai tujuan.** Seluruh jalur dari pengguna sampai POI digambar, dengan penanda tujuan di POI. Hanya
-  0,5 m terdekat ke kaki yang memudar. Tiba bila jarak ke tujuan kurang dari 1,0 m (sama dengan native).
+- **Rute penuh sampai tujuan.** Jalur dihitung dari pengguna sampai POI dan penanda tujuan selalu ada di POI. Pita
+  menggambar seluruh jalur; chevron menggambar sampai `maxAheadM` di depan (bawaan 8 m seperti native, bisa dinaikkan
+  sampai 30 m). Hanya 0,5 m terdekat ke kaki yang kosong atau memudar. Tiba bila jarak ke tujuan kurang dari 1,0 m (sama
+  dengan native).
 - **Mengikuti langkah.** Tiap frame posisi pengguna (di G) diproyeksikan ke jalur; bagian di belakang proyeksi dipotong.
   A* dijalankan ulang hanya bila jarak pengguna ke jalur lebih dari 1,5 m, tujuan berganti, atau grid berganti
   (histeresis: tidak dihitung ulang lagi sebelum 1,0 s berlalu).
 - **Belokan halus.** Titik belok hasil A* yang lebih dekat dari 0,75 m digabung; jalur dihaluskan dengan Catmull-Rom
   sentripetal (alpha 0,5) lalu disampel ulang tiap 0,2 m. Setiap sampel harus berada di sel walkable; bila tidak, ruas
   itu memakai garis lurus asli (tidak pernah memotong pilar atau dinding demi mulus).
-- **Pita mengalir.** Satu mesh pita selebar 0,3 m di `floor_z + 0,03`, koordinat UV sepanjang panjang busur, shader
-  PlayCanvas dengan pola chevron yang bergerak ke arah tujuan (kecepatan tetap dalam meter per detik, bukan per frame),
+- **Gaya chevron (bawaan).** Port `ChevronPlacer` dan `RouteView` native: chevron ke-k berada di `k * spacingM - phase`
+  dari tujuan menurut panjang busur, jadi diam di dunia saat pengguna berjalan dan mengalir ke tujuan saat `phase` naik
+  (`flowSpeedMps`, kecepatan tetap dalam meter per detik). Hanya chevron dalam `[0,5 m, maxAheadM]` dari pengguna yang
+  tampil; alfa memudar di `fadeM` terakhir sebelum `maxAheadM`. Posisi dan arah tiap chevron dihaluskan per frame
+  (faktor ikut 10 per detik, sama dengan native) supaya tidak meloncat saat jalur dihitung ulang. Nilai bawaan sama
+  dengan native: jarak 0,9 m, panjang 0,5 m, lebar 0,55 m, lengan 0,18 m, `maxAheadM` 8, `fadeM` 2, alir 0,6 m/s, biru
+  `#2E70DE` dengan opasitas 0,9. Bentuk V dibangun kode (tanpa aset); model GLB opsional menggantikannya. Satu draw call
+  lewat instancing, `floor_z + 0,03`, bias kedalaman sudut landai (5.2b).
+- **Gaya pita (pilihan).** Satu mesh pita selebar 0,3 m di `floor_z + 0,03`, koordinat UV sepanjang panjang busur,
+  shader PlayCanvas dengan pola yang bergerak ke arah tujuan (kecepatan tetap dalam meter per detik, bukan per frame),
   bias kedalaman sudut landai (5.2b). Satu draw call; mesh diperbarui hanya saat jalur berubah, animasi lewat uniform.
 - **Koreksi VPS halus.** Koreksi yang diterima masuk filter penyelarasan (5.2b), lalu transform akar diinterpolasi dari
-  pose lama ke pose hasil filter dalam 0,4 s (yaw dan posisi), sehingga pita dan pin bergeser halus. Lompatan di atas
+  pose lama ke pose hasil filter dalam 0,4 s (yaw dan posisi), sehingga rute dan pin bergeser halus. Lompatan di atas
   ambang `JumpGuard` mengikuti aturan native terbaru (kandidat, konfirmasi dari sudut lain).
 - **Petunjuk belok.** HUD menampilkan belokan berikutnya (kiri/kanan) bila sudut belokan lebih dari 30 derajat dan
   jaraknya 10 m atau kurang, plus jarak ke tujuan.
-- **Gaya rute yang bisa dikustom (disetujui Bagus 4 Des).** Bentuk pita tetap dibangun kode (rute berubah tiap hitung
-  ulang); yang dikustom adalah tampilannya, lewat satu berkas `route-style.json` plus aset di sebelahnya. Riset sampel
-  resmi 4 Des: Immersal memakai mesh pita prosedural + material bertekstur alpha mengalir, prefab model panah 3D-nya ada
-  tetapi tidak diaktifkan; MultiSet memakai LineRenderer lurus antar belokan tanpa panah. Isi berkas:
+- **Gaya rute yang bisa dikustom (disetujui Bagus 4 Des, diperluas 5 Des).** Developer bisa memilih chevron atau pita
+  dan menyetel tampilannya tanpa mengubah kode. Geometri jalur tetap dibangun kode (rute berubah tiap hitung ulang);
+  yang dikustom adalah tampilannya, lewat satu berkas `route-style.json` plus aset di sebelahnya, dalam satu folder gaya
+  `web/public/route-style/<nama>/`. Riset sampel resmi 4 Des: Immersal memakai mesh pita prosedural + material
+  bertekstur alpha mengalir, prefab model panah 3D-nya ada tetapi tidak diaktifkan; MultiSet memakai LineRenderer lurus
+  antar belokan tanpa panah; native eutopos memakai chevron. Isi berkas:
+  - `mode`: `"chevron"` (bawaan) atau `"ribbon"`. Nilai lain kembali ke `"chevron"`.
+  - `chevron`: `color`, `opacity` (0,2 sampai 1), `spacingM` (0,5 sampai 3), `lengthM` dan `widthM` (masing-masing 0,2
+    sampai 1,5), `maxAheadM` (4 sampai 30), `fadeM` (0 sampai `maxAheadM`), `flowSpeedMps` (0 sampai 2), dan `model`
+    opsional (`null` = bentuk V bawaan; `{ glb, scale }` = model GLB menghadap +Z, batas 2.000 segitiga).
   - `ribbon`: `pattern` (PNG, diulang sepanjang busur), `color`, `widthM` (bawaan 0,3, dibatasi 0,15 sampai 0,6),
     `flowSpeedMps` (bawaan 0,5, dibatasi 0 sampai 2), `opacity` (0,2 sampai 1).
-  - `arrowModel` (opsional, `null` = tanpa panah 3D): `glb`, `spacingM` (bawaan 2,0, minimal 1,0), `scale`. Panah
-    dipasang tiap `spacingM` sepanjang jalur, menghadap tangen jalur, tidak dipasang di 0,5 m terdekat ke kaki dan 1,0 m
-    terakhir sebelum tujuan, digambar dengan instancing (satu draw call), batas 2.000 segitiga per model.
   - `destinationMarker` (opsional, `null` = pin bawaan): `glb`, `scale`.
+  - Bagian gaya yang tidak dipakai `mode` boleh ada dan tetap divalidasi, supaya developer bisa berpindah gaya cukup
+    dengan mengganti `mode`.
+  - Gaya yang dipakai dipilih saat build (`NEXT_PUBLIC_ROUTE_STYLE`, bawaan `default`). Untuk membandingkan gaya saat
+    pengembangan, `?routeStyle=<nama>` boleh menimpanya; nama hanya huruf kecil, angka, dan tanda hubung, dan hanya
+    memuat dari `/route-style/`, tidak pernah dari URL lain.
   - Semua model kustom memakai aturan kedalaman yang sama dengan pita (5.2b) agar tidak hilang tertutup lantai.
   - Aset rusak, tidak ditemukan, atau melebihi batas segitiga tidak pernah menghentikan navigasi: diganti gaya bawaan,
     alasan ditulis ke log evaluasi.
@@ -157,12 +182,12 @@ lantai virtual naik turun 15 sampai 26 cm antarkoreksi; dua lokalisasi salah dar
 - **Gerbang lompatan.** Port `JumpGuard` versi baru: lompatan lebih dari 3 m selalu menjadi kandidat; konfirmasi butuh
   koreksi yang setuju (kurang dari 1 m) dari sudut pandang lain (kamera bergeser paling sedikit 1,0 m atau yaw berbeda
   paling sedikit 30 derajat); kandidat kedaluwarsa 30 s.
-- **Kedalaman lantai.** Pita, panah 3D, dan penanda tujuan memakai bias yang mengikuti sudut landai,
+- **Kedalaman lantai.** Chevron, pita, model kustom, dan penanda tujuan memakai bias yang mengikuti sudut landai,
   `clamp(0,15 / max(sin, 0,05), 0,20, 1,50)` m sepanjang garis pandang, sama dengan shader native. Konten setinggi lantai
   hanya diuji terhadap mesh penghalang; kedalaman HP (bila oklusi kedalaman WebXR ditambah nanti) hanya dipakai untuk
   konten tegak seperti pin. Keputusan Claude: kedalaman WebXR lebih kasar dan tidak bisa disetel seperti ARCore native, dan
   aplikasi pembanding (MultiSet, Immersal) juga hanya memakai mesh peta untuk rute. Bila Bagus ingin orang yang lewat
-  menutup pita, keputusan ini dibuka ulang.
+  menutup rute, keputusan ini dibuka ulang.
 - **Sumber kebenaran.** Nilai dan perilaku mengikuti kode C# setelah tiket native
   `2026-12-04-penyelarasan-stabil-tiket.md` lolos verifikasi Claude dan uji lapangan. Bila uji lapangan native mengubah
   angka, web ikut. Port dilakukan dari kode C# yang sudah terverifikasi, bukan dari dokumen ini.
