@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { alignmentsAgree, applyAlignment, blendAlignment, fixQuality, isTrackingJump, median, strongestFrameAgrees, xrForward, captureSize, scaleIntrinsics, colmapForwardG, createJumpGuard, headingDeg, motionAllowsCapture, motionSpeeds, gToXr, intrinsicsFromProjection, isFullyCovered, laplacianVariance, flipRowsRgba, solveYawTranslation, unityAlignmentToXr, xrPoseToUnity, xrToG } from "./lib.mjs";
+import { alignmentsAgree, correctionIntervalMs, exceedsDeadband, applyAlignment, blendAlignment, fixQuality, isTrackingJump, median, strongestFrameAgrees, xrForward, captureSize, scaleIntrinsics, colmapForwardG, createJumpGuard, headingDeg, motionAllowsCapture, motionSpeeds, gToXr, intrinsicsFromProjection, isFullyCovered, laplacianVariance, flipRowsRgba, solveYawTranslation, unityAlignmentToXr, xrPoseToUnity, xrToG } from "./lib.mjs";
 
 function close(actual, expected) {
   assert.equal(actual.length, expected.length);
@@ -289,4 +289,22 @@ test("guardCountsEveryAgreeingFrameOfANarrowMultiBatch", () => {
   const r = createJumpGuard().evaluateMulti({ proposed: fix(3, [1, 0, 1]), ...at(0, 0), inliers: 400, framesAgreeing: 3, viewDiverse: false });
   assert.equal(r.trust, "provisional");
   assert.equal(r.fixes, 3);
+});
+
+test("deadbandIgnoresCorrectionsUnderTenCentimetresAndOneDegree", () => {
+  const shown = { yawDeg: 10, translation: [0, 0, 0] };
+  assert.equal(exceedsDeadband(shown, { yawDeg: 10.5, translation: [0.05, 0, 0.05] }, [0, 0, 0]), false);
+  assert.equal(exceedsDeadband(shown, { yawDeg: 10, translation: [0.12, 0, 0] }, [0, 0, 0]), true);
+  assert.equal(exceedsDeadband(shown, { yawDeg: 11.5, translation: [0, 0, 0] }, [0, 0, 0]), true);
+  // Yaw kecil di kamera yang jauh dari asal sesi tetap terasa sebagai geseran posisi.
+  assert.equal(exceedsDeadband(shown, { yawDeg: 10.9, translation: [0, 0, 0] }, [10, 0, 0]), true);
+});
+
+test("correctionIntervalSlowsDownOnlyOnceTheAnchorIsStable", () => {
+  assert.equal(correctionIntervalMs(null), 3000);
+  assert.equal(correctionIntervalMs({ decision: "accepted", fixes: 2 }), 3000);
+  assert.equal(correctionIntervalMs({ decision: "accepted", fixes: 3 }), 15000);
+  assert.equal(correctionIntervalMs({ decision: "confirmed", fixes: 5 }), 15000);
+  assert.equal(correctionIntervalMs({ decision: "candidate", fixes: 9 }), 3000);
+  assert.equal(correctionIntervalMs({ decision: "rejected", fixes: 9 }), 3000);
 });

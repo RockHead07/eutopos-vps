@@ -1,6 +1,6 @@
 import * as pc from "/playcanvas.mjs";
 import {
-  applyAlignment, blendAlignment, captureSize, fixQuality, isTrackingJump, median, strongestFrameAgrees, colmapForwardG, decodeWalkable, placeChevrons, planRoute, scaleIntrinsics, createJumpGuard, flipRowsRgba, gToXr, headingDeg,
+  applyAlignment, blendAlignment, captureSize, correctionIntervalMs, exceedsDeadband, FAST_INTERVAL_MS, fixQuality, isTrackingJump, median, strongestFrameAgrees, colmapForwardG, decodeWalkable, placeChevrons, planRoute, scaleIntrinsics, createJumpGuard, gToXr, headingDeg,
   intrinsicsFromProjection, isFullyCovered, laplacianVariance, motionAllowsCapture, motionSpeeds,
   solveYawTranslation,
   unityAlignmentToXr, xrPoseToUnity, xrToG,
@@ -14,7 +14,6 @@ const MODE = ["single", "multi"].includes(new URLSearchParams(location.search).g
 const MULTI_FRAMES = 3;
 const MULTI_GAP_MS = 300;
 const JPEG_QUALITY = 0.8;
-const INTERVAL_MS = 3000;
 const HEIGHT_WINDOW = 15;
 // Koreksi pin dihaluskan, bukan meloncat (pola native: 0,3 sampai 0,5 s).
 const BLEND_MS = 400;
@@ -36,11 +35,59 @@ function sharpnessOf(rgba, width, height) {
 function createTracking(app, camera, overlay, events) {
   const xr = app.xr;
   const gl = app.graphicsDevice.gl;
-  const canvas = document.createElement("canvas");
-  const context = canvas.getContext("2d");
   const small = document.createElement("canvas");
   const smallContext = small.getContext("2d");
   let readFramebuffer;
+  let scaledFramebuffer;
+  let scaledRenderbuffer;
+  let scaledSize = "";
+
+  // Perkecil tekstur kamera di GPU (blit LINEAR, faktor sekitar 1,9 sehingga mendekati rata-rata kotak) sekaligus
+  // membalik baris (tekstur Chromium ber-origin kiri bawah), lalu baca hanya gambar kecil itu. Sebelumnya 851x1920
+  // dibaca penuh lalu dibalik dan diperkecil di JS pada thread utama, membuat render tersendat tiap capture.
+  function readCameraScaled(source, width, height, outW, outH) {
+    if (typeof gl.blitFramebuffer !== "function") throw new Error("WebGL2 diperlukan untuk memperkecil frame kamera.");
+    const pixels = new Uint8Array(outW * outH * 4);
+    const prevRead = gl.getParameter(gl.READ_FRAMEBUFFER_BINDING);
+    const prevDraw = gl.getParameter(gl.DRAW_FRAMEBUFFER_BINDING);
+    const prevPack = gl.getParameter(gl.PIXEL_PACK_BUFFER_BINDING);
+    const prevRenderbuffer = gl.getParameter(gl.RENDERBUFFER_BINDING);
+    const scissor = gl.isEnabled(gl.SCISSOR_TEST);
+    readFramebuffer ??= gl.createFramebuffer();
+    scaledFramebuffer ??= gl.createFramebuffer();
+    scaledRenderbuffer ??= gl.createRenderbuffer();
+    if (!readFramebuffer || !scaledFramebuffer || !scaledRenderbuffer) throw new Error("Framebuffer kamera tidak tersedia.");
+    try {
+      if (scaledSize !== `${outW}x${outH}`) {
+        gl.bindRenderbuffer(gl.RENDERBUFFER, scaledRenderbuffer);
+        gl.renderbufferStorage(gl.RENDERBUFFER, gl.RGBA8, outW, outH);
+        scaledSize = `${outW}x${outH}`;
+      }
+      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, readFramebuffer);
+      gl.framebufferTexture2D(gl.READ_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, source, 0);
+      gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, scaledFramebuffer);
+      gl.framebufferRenderbuffer(gl.DRAW_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, scaledRenderbuffer);
+      if (gl.checkFramebufferStatus(gl.READ_FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE ||
+          gl.checkFramebufferStatus(gl.DRAW_FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
+        throw new Error("Framebuffer kamera belum lengkap.");
+      }
+      if (scissor) gl.disable(gl.SCISSOR_TEST);
+      // Tujuan dibalik (y0 = outH, y1 = 0): baris pertama hasil readPixels menjadi baris atas gambar.
+      gl.blitFramebuffer(0, 0, width, height, 0, outH, outW, 0, gl.COLOR_BUFFER_BIT, gl.LINEAR);
+      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, scaledFramebuffer);
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+      gl.readPixels(0, 0, outW, outH, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+    } finally {
+      if (scissor) gl.enable(gl.SCISSOR_TEST);
+      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, readFramebuffer);
+      gl.framebufferTexture2D(gl.READ_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, null, 0);
+      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, prevRead);
+      gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, prevDraw);
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, prevPack);
+      gl.bindRenderbuffer(gl.RENDERBUFFER, prevRenderbuffer);
+    }
+    return pixels;
+  }
   let lastView;
   let ready = false;
   let lastFrame = null;
@@ -79,48 +126,23 @@ function createTracking(app, camera, overlay, events) {
     };
     const intrinsics = intrinsicsFromProjection(xrView.projectionMatrix, width, height);
 
-    // Texture.read membaca RGB8. Baca RGBA yang didukung WebGL dari FBO tekstur kamera.
-    const pixels = new Uint8Array(width * height * 4);
-    const previous = gl.getParameter(gl.READ_FRAMEBUFFER_BINDING);
-    const previousPack = gl.getParameter(gl.PIXEL_PACK_BUFFER_BINDING);
-    readFramebuffer ??= gl.createFramebuffer();
-    if (!readFramebuffer) throw new Error("Framebuffer kamera tidak tersedia.");
-    try {
-      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, readFramebuffer);
-      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
-      gl.framebufferTexture2D(gl.READ_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, source, 0);
-      if (gl.checkFramebufferStatus(gl.READ_FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
-        throw new Error("Framebuffer kamera belum lengkap.");
-      }
-      gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
-    } finally {
-      gl.framebufferTexture2D(gl.READ_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, null, 0);
-      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, previous);
-      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, previousPack);
-    }
-    if (!isFullyCovered(pixels, width, height)) throw new Error("Readback kamera terpotong (alfa 0 di pojok frame).");
-    // Tekstur Chromium ber-origin kiri bawah: balik baris supaya JPEG tegak.
-    const upright = flipRowsRgba(pixels, width, height);
-    const sharpness = sharpnessOf(upright, width, height);
-    if (canvas.width !== width || canvas.height !== height) {
-      canvas.width = width;
-      canvas.height = height;
-    }
-    context.putImageData(new ImageData(new Uint8ClampedArray(upright.buffer), width, height), 0, 0);
-    // Perkecil ke ukuran yang memang dipakai server (sisi terpanjang 1024) sebelum encode dan unggah.
+    // Perkecil ke ukuran yang memang dipakai server (sisi terpanjang 1024) di GPU, lalu baca dan encode.
     const size = captureSize(width, height);
+    const readStart = performance.now();
+    const pixels = readCameraScaled(source, width, height, size.width, size.height);
+    const readMs = performance.now() - readStart;
+    if (!isFullyCovered(pixels, size.width, size.height)) throw new Error("Readback kamera terpotong (alfa 0 di pojok frame).");
+    const sharpness = sharpnessOf(pixels, size.width, size.height);
     if (small.width !== size.width || small.height !== size.height) {
       small.width = size.width;
       small.height = size.height;
     }
-    smallContext.imageSmoothingEnabled = true;
-    smallContext.imageSmoothingQuality = "high";
-    smallContext.drawImage(canvas, 0, 0, size.width, size.height);
+    smallContext.putImageData(new ImageData(new Uint8ClampedArray(pixels.buffer), size.width, size.height), 0, 0);
     const jpeg = await new Promise((resolve) => small.toBlob(resolve, "image/jpeg", JPEG_QUALITY));
     if (!jpeg) throw new Error("JPEG kamera gagal dibuat.");
     return {
       jpeg, width: size.width, height: size.height, sourceWidth: width, sourceHeight: height,
-      intrinsics: scaleIntrinsics(intrinsics, size.scale), poseXr, sharpness,
+      intrinsics: scaleIntrinsics(intrinsics, size.scale), poseXr, sharpness, readMs,
     };
   }
 
@@ -147,7 +169,12 @@ function createTracking(app, camera, overlay, events) {
     lastFrame = null;
     lastView = null;
     if (readFramebuffer) gl.deleteFramebuffer(readFramebuffer);
+    if (scaledFramebuffer) gl.deleteFramebuffer(scaledFramebuffer);
+    if (scaledRenderbuffer) gl.deleteRenderbuffer(scaledRenderbuffer);
     readFramebuffer = null;
+    scaledFramebuffer = null;
+    scaledRenderbuffer = null;
+    scaledSize = "";
     events.ended();
   });
 
@@ -344,11 +371,12 @@ function initialize() {
       fps: null, fpsStart: null, frames: 0, imageLabel: "", batch: [],
       guard: createJumpGuard(), shown: null, blend: null, lastPose: null, speeds: null, motionSkips: 0,
       heights: [], epoch: 0, emulated: false, breaks: 0,
+      intervalMs: FAST_INTERVAL_MS, worstFrameMs: 0, slowFrames: 0, lastApply: null,
     };
     const run = session;
-    hud.session.textContent = `AR aktif, mode ${MODE} (v6, sederhana)`;
+    hud.session.textContent = `AR aktif, mode ${MODE} (v7, lancar)`;
     // Awal sesi dicatat supaya waktu sampai pin pertama bisa diukur dari log.
-    log.push({ time: new Date().toISOString(), mode: "sesi", status: "mulai", version: "v6" });
+    log.push({ time: new Date().toISOString(), mode: "sesi", status: "mulai", version: "v7" });
     hud.end.hidden = false;
     for (const key of ["image", "inliers", "latency", "fps"]) hud[key].textContent = "Belum ada";
     hud.note.textContent = "Menunggu frame kamera.";
@@ -369,6 +397,7 @@ function initialize() {
 
   // Penjaga memutuskan; penanda bergeser halus ke penyelarasan anchor bila keputusan mengubahnya.
   function applyGuard(run, g, areaId, mapVersion) {
+    run.lastApply = "ditahan";
     if (!["accepted", "confirmed"].includes(g.decision) || !g.applied) {
       const why = g.decision === "candidate"
         ? `penantang ${g.challengerSupport}/${g.required}, loncat ${g.jumpM.toFixed(1)} m`
@@ -377,9 +406,17 @@ function initialize() {
     }
     // Pin tampil begitu 2 fix kuat sepakat (frame sepakat batch multi ikut dihitung), tanpa menunggu sudut pandang baru.
     if (g.trust === "provisional" && g.fixes < 2) {
+      run.lastApply = "tunggu";
       return "Posisi awal ditemukan, menunggu satu fix lagi untuk konfirmasi.";
     }
     const target = g.applied;
+    // Zona diam (pola MultiSet): koreksi kecil tidak menggeser konten, jadi gerak konten hanya dari tracking HP.
+    const cam = camera.getPosition();
+    if (run.shown && markers.nav && !exceedsDeadband(run.shown, target, [cam.x, cam.y, cam.z])) {
+      run.lastApply = "zona_diam";
+      return `Koreksi kecil, konten tidak digeser. [${g.decision}, ${g.trust}, dukungan ${g.support}]`;
+    }
+    run.lastApply = "geser";
     run.blend = run.shown ? { from: run.shown, to: target, start: performance.now() } : null;
     if (!run.shown) {
       run.shown = target;
@@ -399,6 +436,8 @@ function initialize() {
     run.shown = null;
     run.blend = null;
     run.batch = [];
+    run.intervalMs = FAST_INTERVAL_MS;
+    run.nextCapture = 0;
     hideChevrons(markers);
     markers.nav = null;
     markers.pin.enabled = false;
@@ -422,12 +461,21 @@ function initialize() {
     if (run.heights.length > HEIGHT_WINDOW) run.heights.shift();
   }
 
+  // Frame terlama dan jumlah frame > 50 ms sejak entri log sebelumnya (FPS rata-rata per detik menyembunyikan tersendat).
+  function takeFrameStats(run) {
+    const stats = { worstFrameMs: Math.round(run.worstFrameMs), slowFrames: run.slowFrames };
+    run.worstFrameMs = 0;
+    run.slowFrames = 0;
+    return stats;
+  }
+
   async function localizeMulti(run, batch) {
     const entry = {
       time: new Date().toISOString(), mode: "multi", width: batch[0].width, height: batch[0].height,
       sharpness: batch.map((f) => f.sharpness), status: null, inliers: null, latencyMs: null, accepted: false, fps: run.fps,
       poses: batch.map((f) => ({ position: f.poseXr.position, rotation: f.poseXr.rotation })),
       speeds: batch.map((f) => f.speeds), motionSkips: run.motionSkips,
+      readMs: batch.map((f) => Math.round(f.readMs)), ...takeFrameStats(run),
     };
     const form = new FormData();
     form.append("frames", JSON.stringify(batch.map((f) => ({
@@ -475,6 +523,7 @@ function initialize() {
         rememberHeight(run, g, quality);
         entry.accepted = ["accepted", "confirmed"].includes(g.decision);
         hud.note.textContent = applyGuard(run, g, result.area_id ?? null, result.map_version ?? null);
+        entry.contentUpdate = run.lastApply;
       } else if (session === run) {
         hud.note.textContent = `Konsensus belum ada (${entry.reason ?? entry.status}). Arahkan HP pelan ke kiri atau kanan.`;
       }
@@ -502,6 +551,7 @@ function initialize() {
       status: null, inliers: null, latencyMs: null, accepted: false, fps: run.fps,
       mode: "single", sharpness: frame.sharpness,
       pose: { position: poseXr.position, rotation: poseXr.rotation }, speeds: frame.speeds, motionSkips: run.motionSkips,
+      readMs: Math.round(frame.readMs), ...takeFrameStats(run),
     };
     const imageLabel = `${width} × ${height} (${orientation})${mismatch ? ", berbeda dari layar" : ""}`;
     if (imageLabel !== run.imageLabel) {
@@ -556,6 +606,8 @@ function initialize() {
         rememberHeight(run, g, quality);
         entry.accepted = ["accepted", "confirmed"].includes(g.decision);
         hud.note.textContent = applyGuard(run, g, entry.areaId, entry.mapVersion);
+        entry.contentUpdate = run.lastApply;
+        run.intervalMs = correctionIntervalMs(g);
       } else if (session === run) {
         hud.note.textContent = `Pose belum diterima (${entry.status}). Periksa inlier dan arah kamera.`;
       }
@@ -564,6 +616,10 @@ function initialize() {
       if (session === run) hud.note.textContent = "Permintaan lokalisasi gagal.";
     } finally {
       entry.latencyMs = performance.now() - start;
+      // Jeda adaptif: 3 s sampai anchor stabil, 15 s sesudahnya, kembali 3 s bila fix gagal atau ditolak.
+      if (!entry.guard) run.intervalMs = FAST_INTERVAL_MS;
+      entry.nextIntervalMs = run.intervalMs;
+      if (session === run && run.epoch === frame.epoch) run.nextCapture = frame.capturedAt + run.intervalMs;
       log.push(entry);
       hud.download.disabled = false;
       if (session === run) {
@@ -586,7 +642,10 @@ function initialize() {
       run.fpsStart = now;
       run.frames = 1;
     }
-    const dtS = run.lastFrameMs ? Math.min(0.1, (now - run.lastFrameMs) / 1000) : 0;
+    const frameMs = run.lastFrameMs ? now - run.lastFrameMs : 0;
+    run.worstFrameMs = Math.max(run.worstFrameMs, frameMs);
+    if (frameMs > 50) run.slowFrames++;
+    const dtS = Math.min(0.1, frameMs / 1000);
     run.lastFrameMs = now;
     if (run.blend) {
       const k = (now - run.blend.start) / BLEND_MS;
@@ -622,10 +681,11 @@ function initialize() {
         if (!captured || session !== run) return;
         captured.speeds = speeds;
         captured.epoch = run.epoch;
+        captured.capturedAt = now;
         // Mode auto: batch multi hanya sampai fix pertama diterima penjaga, sesudahnya koreksi tunggal.
         const useMulti = MODE === "multi" || (MODE === "auto" && run.guard.trust === "none");
         if (!useMulti) {
-          run.nextCapture = now + INTERVAL_MS;
+          run.nextCapture = now + FAST_INTERVAL_MS;
           return localize(run, captured);
         }
         run.batch.push(captured);
@@ -636,11 +696,11 @@ function initialize() {
         }
         const batch = run.batch;
         run.batch = [];
-        run.nextCapture = now + INTERVAL_MS;
+        run.nextCapture = now + FAST_INTERVAL_MS;
         return localizeMulti(run, batch);
       })
       .catch((error) => {
-        run.nextCapture = now + INTERVAL_MS;
+        run.nextCapture = now + FAST_INTERVAL_MS;
         if (session === run) hud.note.textContent = `Frame gagal diambil (${error.message}).`;
       })
       .finally(() => { run.busy = false; });

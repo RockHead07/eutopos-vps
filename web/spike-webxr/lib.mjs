@@ -567,3 +567,23 @@ export function strongestFrameAgrees(frames, consensus) {
   const best = usable.reduce((a, b) => (b.inliers > a.inliers ? b : a));
   return alignmentsAgree(best.alignment, consensus, best.camPosXr);
 }
+
+// ---- Kelancaran ala MultiSet: konten hanya digerakkan tracking HP; koreksi VPS kecil tidak menggeser konten, dan
+// setelah anchor stabil koreksi dijarangkan (MultiSet: lokalisasi berkala bawaan mati, bila nyala tiap 30 s). ----
+export const DEADBAND = { posM: 0.1, yawDeg: 1 };
+export const FAST_INTERVAL_MS = 3000;
+export const STABLE_INTERVAL_MS = 15000;
+export const STABLE_FIXES = 3;
+
+// True bila koreksi cukup besar untuk menggeser konten: posisi kamera di gedung berubah > posM atau yaw > yawDeg.
+export function exceedsDeadband(shown, target, camPosXr, d = DEADBAND) {
+  const p = applyAlignment(shown, camPosXr), q = applyAlignment(target, camPosXr);
+  return Math.hypot(p[0] - q[0], p[2] - q[2]) > d.posM || yawDiffDeg(shown.yawDeg, target.yawDeg) > d.yawDeg;
+}
+
+// Jeda ke koreksi berikutnya: cepat sampai anchor punya STABLE_FIXES fix sepakat, lambat sesudahnya, dan kembali
+// cepat begitu ada penantang, penolakan, atau fix gagal (g null).
+export function correctionIntervalMs(g) {
+  return g && ["accepted", "confirmed"].includes(g.decision) && g.fixes >= STABLE_FIXES
+    ? STABLE_INTERVAL_MS : FAST_INTERVAL_MS;
+}
