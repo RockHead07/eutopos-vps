@@ -967,6 +967,24 @@ export const en = {
   "pgraph.timing.totalSinceQueue": "Total since queued",
   "pgraph.timing.sinceWorkerStart": "Since worker started",
   "pgraph.unitHourMinSec": "{h}h {m}m {s}s",
+  // Navigasi AR (kerangka uji fungsional /nav/)
+  "arNav.title": "AR navigation",
+  "arNav.subtitle": "Test build: pick a destination, then start AR on Android Chrome.",
+  "arNav.loading": "Loading destinations",
+  "arNav.loadError": "The navigation graph could not be loaded.",
+  "arNav.noTargets": "This area has no destinations yet.",
+  "arNav.chooseTarget": "Choose a destination",
+  "arNav.start": "Start AR",
+  "arNav.end": "End AR",
+  "arNav.downloadLog": "Download log",
+  "arNav.checking": "Checking AR support",
+  "arNav.unsupported": "AR is not available on this browser. Use Chrome on an ARCore Android phone.",
+  "arNav.to": "To {name}",
+  "arNav.distance": "{m} m to go",
+  "arNav.arrived": "You have arrived",
+  "arNav.inliers": "Inliers {n}",
+  "arNav.fps": "{n} FPS",
+  "arNav.preview": "3D preview (no AR)",
 } as const;
 
 export type TranslationKey = keyof typeof en;

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { mkdtemp, rmdir, unlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, rmdir, unlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -104,5 +104,47 @@ test("servesOnlyTheSpikeStaticAssets", async () => {
     const body = await response.text();
     assert.ok(body.includes(match));
     assert.ok(!body.includes(secret));
+  }
+});
+
+// Build dashboard (web/out) bisa diuji di HP lewat proxy yang sama sebelum PR: halaman statis dari staticDir,
+// API tetap diteruskan dengan token di sisi PC.
+test("servesTheDashboardExportFromStaticDirWithoutEscapingIt", async () => {
+  const outDir = await mkdtemp(join(tmpdir(), "eutopos-out-"));
+  await mkdir(join(outDir, "nav"));
+  await mkdir(join(outDir, "_next"));
+  await writeFile(join(outDir, "nav", "index.html"), "<p>halaman nav</p>");
+  await writeFile(join(outDir, "_next", "chunk.js"), "export const chunk = 1;");
+  await mkdir(join(outDir, "models"));
+  await writeFile(join(outDir, "models", "pin.glb"), "glTF");
+  const tokenFile = join(directory, "dummy.json");
+  const staticProxy = createProxy({ tokenFile, staticDir: outDir });
+  const staticBase = await listen(staticProxy);
+  try {
+    for (const [path, type, match] of [
+      ["/nav/", "text/html", "halaman nav"],
+      ["/nav/?target=Lift", "text/html", "halaman nav"],
+      ["/nav", "text/html", "halaman nav"],
+      ["/_next/chunk.js", "text/javascript", "chunk"],
+      ["/models/pin.glb", "model/gltf-binary", "glTF"],
+    ]) {
+      const response = await fetch(staticBase + path);
+      assert.equal(response.status, 200, path);
+      assert.ok(response.headers.get("content-type")?.startsWith(type), path);
+      assert.ok((await response.text()).includes(match), path);
+    }
+    const before = received.length;
+    const api = await fetch(staticBase + "/navgraph");
+    assert.equal(api.status, 200);
+    assert.deepEqual(await api.json(), { path: "/navgraph" });
+    assert.equal(received.length, before + 1);
+    for (const path of ["/tidak-ada/", "/%2e%2e/dummy.json", "/..%2fdummy.json", "/nav/../../dummy.json"]) {
+      const response = await fetch(staticBase + path);
+      assert.equal(response.status, 404, path);
+      assert.ok(!(await response.text()).includes(secret), path);
+    }
+  } finally {
+    await new Promise((resolve) => staticProxy.close(resolve));
+    await rm(outDir, { recursive: true, force: true });
   }
 });

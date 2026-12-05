@@ -1,5 +1,5 @@
-import { createReadStream, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { createReadStream, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { extname, join, resolve, sep } from "node:path";
 import { createServer, request as httpRequest, validateHeaderValue } from "node:http";
 import { request as httpsRequest } from "node:https";
 
@@ -36,7 +36,7 @@ function readConfig(tokenFile) {
 }
 
 function serveAsset(res, [path, type]) {
-  const stream = createReadStream(new URL(path, import.meta.url));
+  const stream = createReadStream(path instanceof URL || path.startsWith(".") ? new URL(path, import.meta.url) : path);
   stream.once("open", () => {
     res.writeHead(200, { "content-type": type, "cache-control": "no-store", "x-content-type-options": "nosniff" });
     stream.pipe(res);
@@ -46,6 +46,38 @@ function serveAsset(res, [path, type]) {
     else res.writeHead(404).end("Aset tidak ditemukan.");
   });
   res.once("close", () => stream.destroy());
+}
+
+// Hasil build dashboard (web/out, trailingSlash) untuk menguji /nav/ di HP sebelum PR. Path di luar staticDir,
+// berkas yang tidak ada, dan ekstensi yang tidak dikenal dijawab 404.
+const staticTypes = new Map([
+  [".html", "text/html; charset=utf-8"], [".js", "text/javascript; charset=utf-8"], [".mjs", "text/javascript; charset=utf-8"],
+  [".css", "text/css; charset=utf-8"], [".json", "application/json"], [".txt", "text/plain; charset=utf-8"],
+  [".glb", "model/gltf-binary"], [".png", "image/png"], [".svg", "image/svg+xml"], [".ico", "image/x-icon"], [".woff2", "font/woff2"], [".wasm", "application/wasm"],
+]);
+
+function staticAsset(staticDir, url) {
+  if (!staticDir) return null;
+  let path;
+  try {
+    path = decodeURIComponent(url.split("?")[0]);
+  } catch {
+    return null;
+  }
+  if (path.includes("\\") || path.split("/").includes("..")) return null;
+  const root = resolve(staticDir);
+  const candidates = path.endsWith("/") ? [join(path, "index.html")] : [path, join(path, "index.html")];
+  for (const candidate of candidates) {
+    const file = resolve(root, "." + candidate);
+    if (file !== root && !file.startsWith(root + sep)) return null;
+    const type = staticTypes.get(extname(file));
+    try {
+      if (type && statSync(file).isFile()) return [file, type];
+    } catch {
+      // berkas tidak ada: coba kandidat berikutnya
+    }
+  }
+  return null;
 }
 
 // Spike diagnosis: simpan badan permintaan /localize (multipart berisi JPEG dan intrinsik) dan jawabannya.
@@ -90,7 +122,7 @@ function forward(req, res, config) {
   req.pipe(upstream);
 }
 
-export function createProxy({ tokenFile, dumpDir }) {
+export function createProxy({ tokenFile, dumpDir, staticDir }) {
   const config = { ...readConfig(tokenFile), dumpDir };
   if (dumpDir) mkdirSync(dumpDir, { recursive: true });
   return createServer((req, res) => {
@@ -101,16 +133,19 @@ export function createProxy({ tokenFile, dumpDir }) {
       return;
     }
     // Query halaman (misalnya ?mode=multi) hanya dibaca klien; aset dicocokkan dari path-nya saja.
-    const asset = req.method === "GET" && assets.get(req.url.split("?")[0]);
+    let asset = req.method === "GET" && assets.get(req.url.split("?")[0]);
     if (asset) serveAsset(res, asset);
     else if (routes.has(`${req.method} ${req.url}`)) forward(req, res, config);
+    else if (req.method === "GET" && (asset = staticAsset(staticDir, req.url))) serveAsset(res, asset);
     else res.writeHead(404).end();
   });
 }
 
 if (import.meta.main) {
   try {
-    const proxy = createProxy({ tokenFile: process.env.EUTOPOS_TOKEN_FILE, dumpDir: process.env.SPIKE_DUMP_DIR });
+    const proxy = createProxy({
+      tokenFile: process.env.EUTOPOS_TOKEN_FILE, dumpDir: process.env.SPIKE_DUMP_DIR, staticDir: process.env.SPIKE_STATIC_DIR,
+    });
     const port = process.env.PORT === undefined ? 8443 : Number(process.env.PORT);
     if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error();
     proxy.once("error", () => {
