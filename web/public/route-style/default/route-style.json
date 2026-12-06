@@ -1,0 +1,14 @@
+{
+  "mode": "chevron",
+  "chevron": {
+    "image": null,
+    "color": "#2E70DE",
+    "opacity": 0.9,
+    "spacingM": 0.9,
+    "lengthM": 0.5,
+    "widthM": 0.55,
+    "maxAheadM": 8,
+    "fadeM": 2,
+    "flowSpeedMps": 0.6
+  }
+}
