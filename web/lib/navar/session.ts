@@ -1,0 +1,1021 @@
+// Sesi navigasi AR WebXR (PlayCanvas): lokalisasi VPS, penjaga, chevron, dan pin menuju satu tujuan.
+// Port dari spike web/spike-webxr/spike.js v7 (teruji lapangan 5 Des 2026); perilaku dan angka sama, hanya tujuan
+// menjadi parameter dan HUD dilaporkan lewat callback. Hanya dimuat di browser (import dinamis dari halaman).
+import * as pc from "playcanvas";
+import {
+  captureSize, framebufferPixelRatio, LOCALIZE_TIMEOUT_MS, meanLuma, nextLowInlierStreak, requestFailureStatus,
+  screenLogDue, isFullyCovered, isTrackingJump, laplacianVariance, motionAllowsCapture, motionSpeeds, scaleIntrinsics,
+  finishCapture, nextCaptureAfterTrackingJump, type PoseSample, type Speeds,
+} from "@/lib/navcore/capture";
+import {
+  applyAlignment, blendAlignment, colmapForwardG, gToXr, headingDeg, intrinsicsFromProjection, solveYawTranslation,
+  unityAlignmentToXr, xrPoseToUnity, xrToG, type Alignment, type Intrinsics, type Quat, type Vec2, type Vec3,
+} from "@/lib/navcore/frame";
+import {
+  correctionIntervalMs, QUALITY, createJumpGuard, exceedsDeadband, FAST_INTERVAL_MS, fixQuality, median, strongestFrameAgrees,
+  type GuardResult, type JumpGuard, type Quality,
+} from "@/lib/navcore/guard";
+import { POI_PIN } from "@/lib/navcore/poi";
+import { decodeWalkable, planRoute, type Route, type WalkGrid } from "@/lib/navcore/route";
+import { parseRouteStyle, resolveStyleName, styleAssetUrl } from "@/lib/navcore/routeStyle";
+import { createChevronLayer, type ChevronLayer } from "./chevrons";
+import { createDepthOcclusion } from "./depthOcclusion";
+import { sameViewHint } from "@/lib/navcore/logview";
+import { isReadableDepthFormat, occlusionStatus, shouldRetryWithoutDepth, type DepthInfo } from "@/lib/navcore/depth";
+import { parseEocc } from "@/lib/navcore/occluder";
+import { createWorkTimer, HITCH_FRAME_MS } from "@/lib/navcore/hitch";
+import { createMinimap, type MinimapView } from "./minimap";
+import { createOcclusion } from "./occlusion";
+import { createPoiPin, type PoiPinView } from "./poiPin";
+
+const MULTI_FRAMES = 3;
+const MULTI_GAP_MS = 300;
+const JPEG_QUALITY = 0.8;
+const HEIGHT_WINDOW = 15;
+// Koreksi pin dihaluskan, bukan meloncat (pola native: 0,3 sampai 0,5 s).
+const BLEND_MS = 400;
+// Rute dihitung ulang tiap pengguna bergeser 1 m (native); tampilan chevron dari gaya rute (lihat chevrons.ts).
+const REPLAN_M = 1;
+const ARRIVED_M = 1;
+const HUD_INTERVAL_MS = 500;
+const MINIMAP_INTERVAL_MS = 200;
+// Kajian cahaya 6 Des: frame gelap terlalu sedikit untuk gerbang cahaya (frame luma 32 masih bisa 378 inlier), jadi
+// tanpa gerbang; setelah 3 fix berturut-turut dijawab server dengan inlier di bawah ambang, HUD memberi petunjuk.
+const LOW_LIGHT_STREAK = 3;
+
+export type NavTarget = { id?: string; name: string; x: number; y: number };
+export type NavGraph = {
+  area_id?: string | null; map_version?: number | null; floor_z?: number | null;
+  walkable?: Parameters<typeof decodeWalkable>[0] & { targets?: unknown };
+};
+export type NavPhase = "checking" | "unsupported" | "ready" | "starting" | "active" | "error";
+export type NavState = {
+  phase: NavPhase;
+  note: string;
+  inliers: string | null;
+  latencyMs: number | null;
+  fps: number | null;
+  distanceM: number | null;
+  arrived: boolean;
+  logEntries: number;
+  /** Status oklusi kedalaman kamera: memeriksa, aktif, tidak didukung, dimatikan (seperti HUD native). */
+  occlusion: string;
+  occluderTriangles: number | null;
+};
+
+type LogEntry = Record<string, unknown>;
+type PoseXr = { position: Vec3; rotation: Quat; forward: Vec3 };
+type Captured = {
+  jpeg: Blob; width: number; height: number; sourceWidth: number; sourceHeight: number; intrinsics: Intrinsics;
+  poseXr: PoseXr; sharpness: number; luma: number; readMs: number; speeds?: Speeds | null; epoch?: number; capturedAt?: number;
+};
+type ViewerPose = PoseSample & { emulated: boolean };
+type Markers = {
+  root: pc.Entity; chevrons: ChevronLayer; pin: PoiPinView;
+  nav: { grid: WalkGrid; goal: Vec2; floor: number; route: Route | null; planAt: Vec2 | null } | null;
+};
+type Run = {
+  abort: AbortController; nextCapture: number; lastCaptureMs: number | null; busy: boolean;
+  pendingJumpCaptureMs: number | null;
+  fps: number | null; fpsStart: number | null; frames: number; batch: Captured[];
+  guard: JumpGuard; shown: Alignment | null; blend: { from: Alignment; to: Alignment; start: number } | null;
+  lastPose: ViewerPose | null; speeds: Speeds | null; motionSkips: number; heights: number[]; epoch: number;
+  emulated: boolean; breaks: number; intervalMs: number; worstFrameMs: number; slowFrames: number;
+  lastApply: string | null; lastFrameMs: number | null; lastHudMs: number; lowInlierStreak: number;
+};
+type MultiFrame = { status?: string; inliers?: number; pose_building?: { position: Vec3; rotation_xyzw: Quat } | null };
+type VpsResult = {
+  status?: string; reason?: string | null; inliers?: number; area_id?: string | null; map_version?: number | null;
+  t_s?: unknown; inlier_ratio?: number; reprojection_error_px_median?: number; ambiguous?: boolean;
+  prior_used?: boolean; outside_prior?: boolean; pose_building?: { position: Vec3; rotation_xyzw: Quat } | null;
+  frames_agreeing?: number; view_spread_deg?: number; view_diverse?: boolean; frames?: MultiFrame[];
+  alignment?: { yaw_deg: number; translation: Vec3 } | null;
+};
+
+// PlayCanvas 2.23.3 belum menyediakan getter untuk XRView mentah dan ruang referensi; dibaca lewat bidang privat.
+// Raw camera access belum ada di @types/webxr: XRCamera dan XRWebGLBinding.getCameraImage dideklarasikan di sini.
+type XrCameraImage = { width: number; height: number };
+type XrViewInternal = { _xrView?: XRView & { camera?: XrCameraImage } };
+type CameraBinding = { getCameraImage(camera: XrCameraImage): WebGLTexture | null };
+type XrInternal = { _referenceSpace: XRReferenceSpace | null };
+
+function material(r: number, g: number, b: number): pc.StandardMaterial {
+  const value = new pc.StandardMaterial();
+  value.useLighting = false;
+  value.diffuse = new pc.Color(0, 0, 0);
+  value.emissive = new pc.Color(r, g, b);
+  value.cull = pc.CULLFACE_NONE;
+  value.update();
+  return value;
+}
+
+function createMarkers(app: pc.Application, onLog: (status: string) => void): Markers {
+  const root = new pc.Entity("Kerangka gedung");
+  const chevrons = createChevronLayer(app, root, onLog);
+  // Pin 3D Map Pointer native (jatuh ke bola oranye bila model gagal dimuat).
+  const pin = createPoiPin(app, root, onLog);
+  app.root.addChild(root);
+  return { root, chevrons, pin, nav: null };
+}
+
+function hideChevrons(markers: Markers) {
+  markers.chevrons.hide();
+}
+
+// Akar penanda = kebalikan penyelarasan (gedung bersumbu XR -> ruang sesi XR).
+function setRootAlignment(root: pc.Entity, alignment: Alignment) {
+  const inverse: Alignment = { yawDeg: -alignment.yawDeg, translation: [0, 0, 0] };
+  const [tx, ty, tz] = alignment.translation;
+  root.setPosition(...applyAlignment(inverse, [-tx, -ty, -tz]));
+  root.setEulerAngles(0, inverse.yawDeg, 0);
+}
+
+function cameraPos(camera: pc.Entity): Vec3 {
+  const p = camera.getPosition();
+  return [p.x, p.y, p.z];
+}
+
+function cameraG(camera: pc.Entity, alignment: Alignment): Vec2 {
+  const [x, y] = xrToG(applyAlignment(alignment, cameraPos(camera)));
+  return [x, y];
+}
+
+// Diagnosis frame: variansi Laplacian dan luma rata-rata pada abu-abu yang diambil tiap piksel ke-2.
+function frameStatsOf(rgba: Uint8Array, width: number, height: number): { sharpness: number; luma: number } {
+  const w = Math.floor(width / 2), h = Math.floor(height / 2);
+  const gray = new Uint8Array(w * h);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const i = (y * 2 * width + x * 2) * 4;
+    gray[y * w + x] = (rgba[i] * 77 + rgba[i + 1] * 150 + rgba[i + 2] * 29) >> 8;
+  }
+  return { sharpness: Math.round(laplacianVariance(gray, w, h)), luma: Math.round(meanLuma(gray)) };
+}
+
+function routeRemainingM(route: Route | null): number | null {
+  return route ? route.lengthM : null;
+}
+
+export type NavSession = {
+  start(): void;
+  /** Pratinjau 3D tanpa AR (desktop): kamera virtual setinggi mata di titik `from`, menghadap tujuan. */
+  preview(from: NavTarget): void;
+  end(): void;
+  downloadLog(filename?: string): void;
+  /** Panel debug (setara DebugPanel.cs native). */
+  setDepthOcclusion(on: boolean): void;
+  setDepthView(on: boolean): void;
+  setOccluderView(on: boolean): void;
+  /** Catat galat posisi aplikasi terhadap titik bernama tempat pengguna berdiri; mengembalikan pesan untuk panel. */
+  markGroundTruth(pointName: string): string;
+  /** Entri log sesi sejauh ini (sama dengan isi "Unduh log"), untuk panel log ala terminal. */
+  readLog(): readonly Record<string, unknown>[];
+  destroy(): void;
+};
+
+export function createNavSession(opts: {
+  canvas: HTMLCanvasElement;
+  overlay: HTMLElement;
+  navgraph: NavGraph;
+  target: NavTarget;
+  onState: (state: NavState) => void;
+  /** Kanvas minimap di HUD (opsional), digambar 5 kali per detik seperti native. */
+  minimap?: HTMLCanvasElement | null;
+}): NavSession {
+  const { canvas, overlay, navgraph, target, onState } = opts;
+  const work = createWorkTimer(() => performance.now());
+  const log: LogEntry[] = [];
+  const state: NavState = {
+    phase: "checking", note: "", inliers: null, latencyMs: null, fps: null, distanceM: null, arrived: false, logEntries: 0,
+    occlusion: "memeriksa", occluderTriangles: null,
+  };
+  const emit = (patch: Partial<NavState>) => {
+    Object.assign(state, patch, { logEntries: log.length });
+    onState({ ...state });
+  };
+  const note = (text: string) => emit({ note: text });
+  // Tiap entri baru memberi tahu halaman (panel log ala terminal memakai hitungan logEntries sebagai pemicu).
+  const record = (entry: LogEntry) => {
+    log.push(entry);
+    emit({});
+  };
+
+  let grid: WalkGrid | null = null;
+  try {
+    grid = navgraph.walkable ? decodeWalkable(navgraph.walkable) : null;
+  } catch {
+    grid = null;
+  }
+
+  const app = new pc.Application(canvas, { graphicsDeviceOptions: { alpha: true } });
+  // ?fb=css atau ?fb=2.5 membantu membandingkan resolusi terhadap rasio bawaan 2.
+  app.graphicsDevice.maxPixelRatio = framebufferPixelRatio(
+    new URLSearchParams(window.location.search).get("fb"), window.devicePixelRatio || 1,
+  );
+  app.setCanvasFillMode(pc.FILLMODE_NONE);
+  app.setCanvasResolution(pc.RESOLUTION_AUTO);
+  const camera = new pc.Entity("Kamera");
+  camera.addComponent("camera", { clearColor: new pc.Color(0, 0, 0, 0), nearClip: 0.05, farClip: 100 });
+  app.root.addChild(camera);
+  // Model pin dari glTF memakai material bercahaya: beri cahaya arah dan ambien supaya tidak tampil hitam.
+  app.scene.ambientLight = new pc.Color(0.55, 0.55, 0.55);
+  const light = new pc.Entity("Cahaya");
+  light.addComponent("light", { type: "directional", intensity: 0.9, castShadows: false });
+  light.setEulerAngles(50, 30, 0);
+  app.root.addChild(light);
+  const markers = createMarkers(app, (status) => record({ time: new Date().toISOString(), mode: "aset", status }));
+  // Gaya rute (route-style.json): ?routeStyle= untuk membandingkan saat pengembangan, selain itu nama saat build.
+  const styleName = resolveStyleName(process.env.NEXT_PUBLIC_ROUTE_STYLE, new URLSearchParams(window.location.search).get("routeStyle"));
+  void fetch(styleAssetUrl(styleName, "route-style.json"))
+    .then((response) => (response.ok ? response.json() : Promise.reject(new Error(`http_${response.status}`))))
+    .then((raw: unknown) => {
+      if (destroyed) return;
+      const { style, warnings } = parseRouteStyle(raw);
+      record({ time: new Date().toISOString(), mode: "gaya", status: styleName, warnings });
+      markers.chevrons.applyStyle(style.chevron, style.chevron.image ? styleAssetUrl(styleName, style.chevron.image) : null);
+    })
+    .catch((error: Error) => {
+      record({ time: new Date().toISOString(), mode: "gaya", status: `bawaan (${styleName}: ${error.message})` });
+    });
+  // Oklusi mesh penghalang (?occluder=debug menampilkan mesh, ?occluder=off mematikan untuk uji banding).
+  const occluderMode = new URLSearchParams(window.location.search).get("occluder");
+  const occlusion = createOcclusion(app, camera, markers.root, occluderMode === "debug");
+  // Oklusi kedalaman kamera memakai layer yang sama (sebelum dunia). Status ditetapkan sekali saat sesi mulai.
+  const depth = createDepthOcclusion(app, occlusion.layer);
+  let depthInfo: DepthInfo = null;
+  let depthUserEnabled = true;
+  // Diminta sampai terbukti merusak camera-access di perangkat ini; sesudahnya sesi dimulai tanpa kedalaman.
+  // ?depth=off: sesi tanpa depth-sensing, untuk membandingkan ketajaman layar dengan dan tanpa kedalaman.
+  let requestDepth = new URLSearchParams(window.location.search).get("depth") !== "off";
+  let screenLoggedFor: Run | null = null;
+  let screenFrames = 0;
+  let retryAfterEnd = false;
+  const refreshOcclusion = () => {
+    const status = occlusionStatus(depthInfo, depthUserEnabled, requestDepth);
+    depth.setEnabled(status === "aktif");
+    emit({ occlusion: status });
+  };
+  if (occluderMode !== "off") {
+    void fetch("/occluder.bin")
+      .then((response) => (response.ok ? response.arrayBuffer() : Promise.reject(new Error(`http_${response.status}`))))
+      .then((data) => {
+        if (destroyed) return;
+        const mesh = work.measure("penghalang", () => {
+          const mesh = parseEocc(data);
+          occlusion.show(mesh);
+          return mesh;
+        });
+        record({ time: new Date().toISOString(), mode: "penghalang", status: "dimuat", triangles: mesh.indices.length / 3 });
+        emit({ occluderTriangles: mesh.indices.length / 3 });
+      })
+      .catch((error: Error) => {
+        record({ time: new Date().toISOString(), mode: "penghalang", status: `tanpa oklusi (${error.message})` });
+      });
+  }
+  const minimap: MinimapView | null = opts.minimap && grid ? createMinimap(opts.minimap, grid, new Set([target.name])) : null;
+  minimap?.draw(null, null, null);
+  let lastMinimapMs = 0;
+  const xr = app.xr!;
+  const gl = (app.graphicsDevice as pc.WebglGraphicsDevice).gl as WebGL2RenderingContext;
+  const small = document.createElement("canvas");
+  const smallContext = small.getContext("2d")!;
+  let readFramebuffer: WebGLFramebuffer | null = null;
+  let scaledFramebuffer: WebGLFramebuffer | null = null;
+  let scaledRenderbuffer: WebGLRenderbuffer | null = null;
+  let scaledSize = "";
+  let ready = false;
+  let lastFrame: XRFrame | null = null;
+  let session: Run | null = null;
+  let destroyed = false;
+
+  const referenceSpace = () => (xr as unknown as XrInternal)._referenceSpace;
+
+  // Perkecil tekstur kamera di GPU (blit LINEAR, faktor sekitar 1,9 sehingga mendekati rata-rata kotak) sekaligus
+  // membalik baris (tekstur Chromium ber-origin kiri bawah), lalu baca hanya gambar kecil itu.
+  function readCameraScaled(source: WebGLTexture, width: number, height: number, outW: number, outH: number): Uint8Array {
+    if (typeof gl.blitFramebuffer !== "function") throw new Error("WebGL2 diperlukan untuk memperkecil frame kamera.");
+    const pixels = new Uint8Array(outW * outH * 4);
+    const prevRead = gl.getParameter(gl.READ_FRAMEBUFFER_BINDING);
+    const prevDraw = gl.getParameter(gl.DRAW_FRAMEBUFFER_BINDING);
+    const prevPack = gl.getParameter(gl.PIXEL_PACK_BUFFER_BINDING);
+    const prevRenderbuffer = gl.getParameter(gl.RENDERBUFFER_BINDING);
+    const scissor = gl.isEnabled(gl.SCISSOR_TEST);
+    readFramebuffer ??= gl.createFramebuffer();
+    scaledFramebuffer ??= gl.createFramebuffer();
+    scaledRenderbuffer ??= gl.createRenderbuffer();
+    if (!readFramebuffer || !scaledFramebuffer || !scaledRenderbuffer) throw new Error("Framebuffer kamera tidak tersedia.");
+    try {
+      if (scaledSize !== `${outW}x${outH}`) {
+        gl.bindRenderbuffer(gl.RENDERBUFFER, scaledRenderbuffer);
+        gl.renderbufferStorage(gl.RENDERBUFFER, gl.RGBA8, outW, outH);
+        scaledSize = `${outW}x${outH}`;
+      }
+      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, readFramebuffer);
+      gl.framebufferTexture2D(gl.READ_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, source, 0);
+      gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, scaledFramebuffer);
+      gl.framebufferRenderbuffer(gl.DRAW_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, scaledRenderbuffer);
+      if (gl.checkFramebufferStatus(gl.READ_FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE ||
+          gl.checkFramebufferStatus(gl.DRAW_FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
+        throw new Error("Framebuffer kamera belum lengkap.");
+      }
+      if (scissor) gl.disable(gl.SCISSOR_TEST);
+      // Tujuan dibalik (y0 = outH, y1 = 0): baris pertama hasil readPixels menjadi baris atas gambar.
+      gl.blitFramebuffer(0, 0, width, height, 0, outH, outW, 0, gl.COLOR_BUFFER_BIT, gl.LINEAR);
+      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, scaledFramebuffer);
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+      gl.readPixels(0, 0, outW, outH, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+    } finally {
+      if (scissor) gl.enable(gl.SCISSOR_TEST);
+      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, readFramebuffer);
+      gl.framebufferTexture2D(gl.READ_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, null, 0);
+      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, prevRead);
+      gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, prevDraw);
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, prevPack);
+      gl.bindRenderbuffer(gl.RENDERBUFFER, prevRenderbuffer);
+    }
+    return pixels;
+  }
+
+  // Pose viewer frame XR saat ini; emulatedPosition true berarti WebXR hanya menebak posisi (tracking hilang).
+  function currentPose(): ViewerPose | null {
+    const space = referenceSpace();
+    const viewer = space ? lastFrame?.getViewerPose(space) : null;
+    if (!viewer) return null;
+    const { position: p, orientation: q } = viewer.transform;
+    return {
+      timeMs: performance.now(), position: [p.x, p.y, p.z], rotation: [q.x, q.y, q.z, q.w], emulated: !!viewer.emulatedPosition,
+    };
+  }
+
+  async function captureFrame(): Promise<Captured | null> {
+    const view = xr.views.get(pc.XREYE_NONE) as unknown as XrViewInternal | null;
+    const xrView = view?._xrView;
+    const cameraImage = xrView?.camera;
+    if (!xrView || !cameraImage) return null;
+    const { width, height } = cameraImage;
+    if (width <= 0 || height <= 0) return null;
+    // Baca tekstur kamera Chromium langsung (pola MultiSet). Salinan PlayCanvas (view.textureColor) tetap
+    // berukuran viewport CSS, sehingga frame penuh hanya terisi pojok kiri atas.
+    const binding = (xr as unknown as { graphicsBinding?: CameraBinding }).graphicsBinding;
+    const source = binding?.getCameraImage(cameraImage);
+    if (!source) return null;
+    const { position, orientation } = xrView.transform;
+    const rotation: Quat = [orientation.x, orientation.y, orientation.z, orientation.w];
+    const ahead = new pc.Quat(...rotation).transformVector(pc.Vec3.FORWARD);
+    const poseXr: PoseXr = {
+      position: [position.x, position.y, position.z], rotation, forward: [ahead.x, ahead.y, ahead.z],
+    };
+    const intrinsics = intrinsicsFromProjection(xrView.projectionMatrix, width, height);
+    const size = captureSize(width, height);
+    const readStart = performance.now();
+    const pixels = work.measure("readback", () => readCameraScaled(source, width, height, size.width, size.height));
+    const readMs = performance.now() - readStart;
+    if (!isFullyCovered(pixels, size.width, size.height)) throw new Error("Readback kamera terpotong (alfa 0 di pojok frame).");
+    const { sharpness, luma } = work.measure("statistik_frame", () => frameStatsOf(pixels, size.width, size.height));
+    if (small.width !== size.width || small.height !== size.height) {
+      small.width = size.width;
+      small.height = size.height;
+    }
+    smallContext.putImageData(new ImageData(new Uint8ClampedArray(pixels.buffer as ArrayBuffer), size.width, size.height), 0, 0);
+    const jpeg = await new Promise<Blob | null>((resolve) => small.toBlob(resolve, "image/jpeg", JPEG_QUALITY));
+    if (!jpeg) throw new Error("JPEG kamera gagal dibuat.");
+    return {
+      jpeg, width: size.width, height: size.height, sourceWidth: width, sourceHeight: height,
+      intrinsics: scaleIntrinsics(intrinsics, size.scale), poseXr, sharpness, luma, readMs,
+    };
+  }
+
+  function placeMarkers(alignment: Alignment, areaId: string | null, mapVersion: number | null): string {
+    const { pin } = markers;
+    pin.hide();
+    if (navgraph.area_id !== areaId || navgraph.map_version !== mapVersion || !Number.isFinite(navgraph.floor_z)) {
+      markers.nav = null;
+      hideChevrons(markers);
+      return "Navgraph dan tinggi lantai belum tersedia untuk versi peta ini.";
+    }
+    const floor = navgraph.floor_z as number;
+    pin.place(gToXr([target.x, target.y, floor + POI_PIN.tipHeightM]), target.name);
+    occlusion.setEnabled(true);
+    if (!grid) return "Lokalisasi diterima. Grid walkable rusak, hanya pin yang tampil.";
+    const goal: Vec2 = [target.x, target.y];
+    const route = planRoute(grid, cameraG(camera, alignment), goal);
+    markers.nav = { grid, goal, floor, route, planAt: route ? route.points[0] : null };
+    if (!route) {
+      hideChevrons(markers);
+      return `Lokalisasi diterima. Rute ke ${target.name} tidak ditemukan di grid walkable.`;
+    }
+    return `Lokalisasi diterima. Rute ${route.lengthM.toFixed(1)} m ke ${target.name}.`;
+  }
+
+  // Dipanggil tiap frame: hitung ulang rute bila bergeser 1 m, lalu taruh chevron yang mengalir ke tujuan.
+  function updateChevrons(run: Run, alignment: Alignment | null, nowMs: number, dtS: number) {
+    const nav = markers.nav;
+    if (!nav || !alignment) return;
+    const user = cameraG(camera, alignment);
+    const arrived = Math.hypot(user[0] - nav.goal[0], user[1] - nav.goal[1]) < ARRIVED_M;
+    if (arrived) {
+      hideChevrons(markers);
+      if (!state.arrived) {
+        const d = Math.hypot(user[0] - nav.goal[0], user[1] - nav.goal[1]);
+        record({ time: new Date().toISOString(), mode: "tiba", target: target.name, appDistanceM: d });
+        emit({ arrived: true, distanceM: 0, note: `Sampai di ${target.name} (${d.toFixed(2)} m menurut aplikasi).` });
+      }
+      return;
+    }
+    if (!nav.planAt || Math.hypot(user[0] - nav.planAt[0], user[1] - nav.planAt[1]) > REPLAN_M) {
+      nav.route = work.measure("rute_ulang", () => planRoute(nav.grid, user, nav.goal));
+      nav.planAt = user;
+    }
+    if (nowMs - run.lastHudMs >= HUD_INTERVAL_MS) {
+      run.lastHudMs = nowMs;
+      const remaining = nav.route
+        ? Math.max(0, routeRemainingM(nav.route)! - Math.hypot(user[0] - nav.route.points[0][0], user[1] - nav.route.points[0][1]))
+        : null;
+      emit({ distanceM: remaining, arrived: false });
+    }
+    const route = nav.route;
+    if (!route) {
+      hideChevrons(markers);
+      return;
+    }
+    work.measure("chevron", () => markers.chevrons.update(
+      route.points, nav.floor, nowMs, dtS, applyAlignment(alignment, cameraPos(camera)),
+    ));
+  }
+
+  function guardSummary(g: GuardResult) {
+    return {
+      decision: g.decision, trust: g.trust, support: g.support, fixes: g.fixes, challengerSupport: g.challengerSupport,
+      required: g.required, jumpM: g.jumpM, yawDiffDeg: g.yawDiffDeg, reason: g.reason, applied: g.applied,
+    };
+  }
+
+  // Penjaga memutuskan; penanda bergeser halus ke penyelarasan anchor bila keputusan mengubahnya.
+  function applyGuard(run: Run, g: GuardResult, areaId: string | null, mapVersion: number | null): string {
+    run.lastApply = "ditahan";
+    if ((g.decision !== "accepted" && g.decision !== "confirmed") || !g.applied) {
+      const why = g.decision === "candidate"
+        ? `penantang ${g.challengerSupport}/${g.required}, loncat ${g.jumpM.toFixed(1)} m`
+        : (g.reason ?? g.decision);
+      return `Koreksi ditahan (${why}). Pin tetap.${sameViewHint(g.reason)}`;
+    }
+    // Pin tampil begitu 2 fix kuat sepakat (frame sepakat batch multi ikut dihitung).
+    if (g.trust === "provisional" && g.fixes < 2) {
+      run.lastApply = "tunggu";
+      return "Posisi awal ditemukan, menunggu satu fix lagi untuk konfirmasi.";
+    }
+    const targetAlignment = g.applied;
+    // Zona diam (pola MultiSet): koreksi kecil tidak menggeser konten, jadi gerak konten hanya dari tracking HP.
+    if (run.shown && markers.nav && !exceedsDeadband(run.shown, targetAlignment, cameraPos(camera))) {
+      run.lastApply = "zona_diam";
+      return `Koreksi kecil, konten tidak digeser. [${g.decision}, ${g.trust}, dukungan ${g.support}]`;
+    }
+    run.lastApply = "geser";
+    run.blend = run.shown ? { from: run.shown, to: targetAlignment, start: performance.now() } : null;
+    if (!run.shown) {
+      run.shown = targetAlignment;
+      setRootAlignment(markers.root, targetAlignment);
+    }
+    const note = work.measure("rute_pertama", () => placeMarkers(targetAlignment, areaId, mapVersion));
+    return `${note} [${g.decision}, ${g.trust}, dukungan ${g.support}]`;
+  }
+
+  // Tracking WebXR putus atau ruang referensi reset: anchor lama tidak berlaku.
+  function trackingBreak(run: Run, reason: string) {
+    run.epoch++;
+    run.breaks++;
+    run.guard.reset();
+    run.heights = [];
+    run.lowInlierStreak = 0;
+    run.shown = null;
+    run.blend = null;
+    run.batch = [];
+    run.intervalMs = FAST_INTERVAL_MS;
+    run.nextCapture = 0;
+    run.pendingJumpCaptureMs = null;
+    hideChevrons(markers);
+    markers.nav = null;
+    markers.pin.hide();
+    occlusion.setEnabled(false);
+    record({ time: new Date().toISOString(), mode: "tracking", status: reason, breaks: run.breaks });
+    emit({ note: `Tracking berubah (${reason}). Melokalisasi ulang.`, distanceM: null, arrived: false });
+  }
+
+  // Tinggi kamera VPS di atas lantai dipakai untuk menyaring fix yang salah (QUALITY di navcore/guard).
+  function qualityOf(run: Run, inliers: number | null, poseBuilding: VpsResult["pose_building"]): Quality & { heightM: number | null } {
+    const floorZ = navgraph.floor_z;
+    const heightM = typeof floorZ === "number" && Number.isFinite(floorZ) && poseBuilding?.position
+      ? poseBuilding.position[2] - floorZ : null;
+    if (heightM === null) return { ...fixQuality({ inliers, cameraHeightM: 1.5 }), heightM };
+    const reference = run.heights.length >= 3 ? median(run.heights) : null;
+    return { ...fixQuality({ inliers, cameraHeightM: heightM, referenceHeightM: reference }), heightM };
+  }
+
+  function rememberHeight(run: Run, g: GuardResult, quality: { heightM: number | null }) {
+    if ((g.decision !== "accepted" && g.decision !== "confirmed") || quality.heightM === null) return;
+    run.heights.push(quality.heightM);
+    if (run.heights.length > HEIGHT_WINDOW) run.heights.shift();
+  }
+
+  function takeFrameStats(run: Run) {
+    const stats = { worstFrameMs: Math.round(run.worstFrameMs), slowFrames: run.slowFrames };
+    run.worstFrameMs = 0;
+    run.slowFrames = 0;
+    return stats;
+  }
+
+  // Dibatalkan saat sesi berakhir atau batas waktu habis (jaringan macet), mana yang lebih dulu.
+  async function postForm(url: string, form: FormData, run: Run, timeout: AbortSignal): Promise<VpsResult> {
+    const response = await fetch(url, { method: "POST", body: form, signal: AbortSignal.any([run.abort.signal, timeout]) });
+    return response.ok ? await response.json() as VpsResult : { status: `http_${response.status}` };
+  }
+
+  function noteLowInliers(run: Run, status: string, inliers: number | null) {
+    run.lowInlierStreak = nextLowInlierStreak(run.lowInlierStreak, status, inliers, QUALITY.minInliers);
+    if (run.lowInlierStreak >= LOW_LIGHT_STREAK) {
+      note("Inlier rendah berturut-turut. Arahkan HP ke area yang lebih terang dan bertekstur.");
+    }
+  }
+
+  function failureNote(status: string): string {
+    return status === "batas_waktu" ? "Server tidak menjawab dalam batas waktu. Mencoba frame baru." : "Permintaan lokalisasi gagal.";
+  }
+
+  async function localizeMulti(run: Run, batch: Captured[]) {
+    const entry: LogEntry = {
+      time: new Date().toISOString(), mode: "multi", width: batch[0].width, height: batch[0].height,
+      sharpness: batch.map((f) => f.sharpness), luma: batch.map((f) => f.luma), status: null, inliers: null, latencyMs: null, accepted: false, fps: run.fps,
+      poses: batch.map((f) => ({ position: f.poseXr.position, rotation: f.poseXr.rotation })),
+      speeds: batch.map((f) => f.speeds), motionSkips: run.motionSkips,
+      readMs: batch.map((f) => Math.round(f.readMs)), ...takeFrameStats(run), target: target.name,
+    };
+    const form = new FormData();
+    form.append("frames", JSON.stringify(batch.map((f) => ({ ...xrPoseToUnity(f.poseXr.position, f.poseXr.rotation), ...f.intrinsics }))));
+    batch.forEach((f, i) => form.append(`image_${i}`, f.jpeg, `frame${i}.jpg`));
+    const timeout = AbortSignal.timeout(LOCALIZE_TIMEOUT_MS.multi);
+    const start = performance.now();
+    let frameInliers: number[] | null = null;
+    try {
+      note(`Mengirim ${batch.length} frame ke VPS.`);
+      const result = await postForm("/localize-multi", form, run, timeout);
+      entry.status = result.status ?? "respons_tidak_valid";
+      entry.reason = result.reason ?? null;
+      entry.framesAgreeing = result.frames_agreeing ?? null;
+      entry.viewSpreadDeg = result.view_spread_deg ?? null;
+      entry.serverSeconds = result.t_s ?? null;
+      frameInliers = result.frames?.map((f) => f.inliers ?? 0) ?? null;
+      entry.frameInliers = frameInliers;
+      const inliers = frameInliers ? Math.max(...frameInliers) : null;
+      entry.inliers = inliers;
+      entry.viewDiverse = result.view_diverse ?? null;
+      entry.frames = result.frames ?? null;
+      const alignment = result.status === "ok" && result.alignment ? unityAlignmentToXr(result.alignment) : null;
+      entry.proposed = alignment;
+      const perFrame = (result.frames ?? []).map((f, i) => {
+        const pb = f.pose_building, pose = batch[i]?.poseXr;
+        return {
+          inliers: f.inliers ?? 0, camPosXr: pose?.position ?? [0, 0, 0] as Vec3,
+          alignment: pb && pose ? solveYawTranslation(pose.position, pose.forward, pb.position, colmapForwardG(pb.rotation_xyzw)) : null,
+        };
+      });
+      const strongestAgrees = alignment ? strongestFrameAgrees(perFrame, alignment) : false;
+      const quality = qualityOf(run, inliers, result.pose_building);
+      entry.strongestAgrees = strongestAgrees;
+      entry.quality = quality;
+      if (session === run && run.epoch !== batch[0].epoch) {
+        entry.status = "basi_tracking";
+      } else if (session === run && alignment && (!strongestAgrees || !quality.ok)) {
+        note(`Hasil multi diabaikan (${!strongestAgrees ? "frame terkuat tidak sepakat" : quality.reason}).`);
+      } else if (session === run && alignment) {
+        const last = batch[batch.length - 1].poseXr;
+        const g = run.guard.evaluateMulti({
+          proposed: alignment, camPosXr: last.position, camYawDeg: headingDeg(last.forward),
+          inliers: inliers ?? 100, framesAgreeing: result.frames_agreeing ?? 0, viewDiverse: !!result.view_diverse,
+        });
+        entry.guard = guardSummary(g);
+        rememberHeight(run, g, quality);
+        entry.accepted = g.decision === "accepted" || g.decision === "confirmed";
+        note(applyGuard(run, g, result.area_id ?? null, result.map_version ?? null));
+        entry.contentUpdate = run.lastApply;
+      } else if (session === run) {
+        note(`Konsensus belum ada (${entry.reason ?? entry.status}). Arahkan HP pelan ke kiri atau kanan.`);
+      }
+    } catch {
+      entry.status = requestFailureStatus(run.abort.signal.aborted, timeout.aborted);
+      if (session === run) note(failureNote(String(entry.status)));
+    } finally {
+      const latencyMs = performance.now() - start;
+      entry.latencyMs = latencyMs;
+      record(entry);
+      if (session === run) noteLowInliers(run, String(entry.status), frameInliers ? Math.max(...frameInliers) : null);
+      if (session === run) emit({ inliers: frameInliers?.join(" / ") ?? null, latencyMs });
+    }
+  }
+
+  async function localize(run: Run, frame: Captured) {
+    const { width, height, intrinsics, poseXr, jpeg } = frame;
+    const entry: LogEntry = {
+      time: new Date().toISOString(), width, height, intrinsics,
+      status: null, inliers: null, latencyMs: null, accepted: false, fps: run.fps,
+      mode: "single", sharpness: frame.sharpness, luma: frame.luma,
+      pose: { position: poseXr.position, rotation: poseXr.rotation }, speeds: frame.speeds, motionSkips: run.motionSkips,
+      readMs: Math.round(frame.readMs), ...takeFrameStats(run), target: target.name,
+    };
+    const form = new FormData();
+    form.append("image", jpeg, "frame.jpg");
+    for (const [key, value] of Object.entries(intrinsics)) form.append(key, String(value));
+    // Petunjuk posisi setelah anchor didukung (MultiSet: hintFromLastPose). Server menyaring kandidat peta.
+    const prior = run.guard.prior(poseXr.position);
+    entry.prior = prior;
+    if (prior) {
+      form.append("prior_x", String(prior.x));
+      form.append("prior_y", String(prior.y));
+      form.append("prior_radius_m", String(prior.radiusM));
+    }
+    const timeout = AbortSignal.timeout(LOCALIZE_TIMEOUT_MS.single);
+    const start = performance.now();
+    let inliers: number | null = null;
+    let guarded = false;
+    try {
+      note("Mengirim frame ke VPS.");
+      const result = await postForm("/localize", form, run, timeout);
+      entry.status = result.status ?? "respons_tidak_valid";
+      inliers = typeof result.inliers === "number" && Number.isFinite(result.inliers) ? result.inliers : null;
+      entry.inliers = inliers;
+      entry.areaId = result.area_id ?? null;
+      entry.mapVersion = result.map_version ?? null;
+      entry.serverSeconds = result.t_s ?? null;
+      entry.inlierRatio = result.inlier_ratio ?? null;
+      entry.reprojectionErrorPx = result.reprojection_error_px_median ?? null;
+      entry.ambiguous = result.ambiguous ?? null;
+      entry.priorUsed = result.prior_used ?? null;
+      entry.outsidePrior = result.outside_prior ?? null;
+      const pose = result.pose_building;
+      entry.poseBuilding = pose ?? null;
+      const alignment = result.status === "ok" && pose?.position?.length === 3 && pose.rotation_xyzw?.length === 4
+        ? solveYawTranslation(poseXr.position, poseXr.forward, pose.position, colmapForwardG(pose.rotation_xyzw))
+        : null;
+      entry.proposed = alignment;
+      const quality = qualityOf(run, inliers, pose);
+      entry.quality = quality;
+      if (session === run && run.epoch !== frame.epoch) {
+        entry.status = "basi_tracking";
+      } else if (session === run && alignment && !quality.ok) {
+        note(`Fix diabaikan (${quality.reason}${quality.heightM !== null ? `, tinggi ${quality.heightM.toFixed(2)} m` : ""}).`);
+      } else if (session === run && alignment) {
+        const g = run.guard.evaluate({
+          proposed: alignment, camPosXr: poseXr.position, camYawDeg: headingDeg(poseXr.forward),
+          inliers: inliers ?? 0, ambiguous: !!result.ambiguous, outsidePrior: !!result.outside_prior,
+        });
+        guarded = true;
+        entry.guard = guardSummary(g);
+        rememberHeight(run, g, quality);
+        entry.accepted = g.decision === "accepted" || g.decision === "confirmed";
+        note(applyGuard(run, g, (entry.areaId as string | null), (entry.mapVersion as number | null)));
+        entry.contentUpdate = run.lastApply;
+        run.intervalMs = correctionIntervalMs(g);
+      } else if (session === run) {
+        note(`Pose belum diterima (${entry.status}). Periksa inlier dan arah kamera.`);
+      }
+    } catch {
+      entry.status = requestFailureStatus(run.abort.signal.aborted, timeout.aborted);
+      if (session === run) note(failureNote(String(entry.status)));
+    } finally {
+      const latencyMs = performance.now() - start;
+      entry.latencyMs = latencyMs;
+      // Jeda adaptif: 3 s sampai anchor stabil, 15 s sesudahnya, kembali 3 s bila fix gagal atau ditolak.
+      if (!guarded) run.intervalMs = FAST_INTERVAL_MS;
+      entry.nextIntervalMs = run.intervalMs;
+      if (session === run && run.epoch === frame.epoch && frame.capturedAt !== undefined) {
+        run.nextCapture = frame.capturedAt + run.intervalMs;
+      }
+      record(entry);
+      if (session === run) noteLowInliers(run, String(entry.status), inliers);
+      if (session === run) emit({ inliers: inliers === null ? null : String(inliers), latencyMs });
+    }
+  }
+
+  // Bagian tampilan per frame (dipakai sesi AR dan pratinjau): penghalusan koreksi, chevron, pin, minimap.
+  function renderTick(run: Run, now: number, dtS: number) {
+    if (run.blend) {
+      const k = (now - run.blend.start) / BLEND_MS;
+      run.shown = blendAlignment(run.blend.from, run.blend.to, k);
+      setRootAlignment(markers.root, run.shown);
+      if (k >= 1) run.blend = null;
+    }
+    updateChevrons(run, run.shown, now, dtS);
+    if (!run.shown) return;
+    const user = cameraG(camera, run.shown);
+    if (markers.pin.visible) {
+      work.measure("pin", () => markers.pin.update(now, cameraPos(camera), Math.hypot(user[0] - target.x, user[1] - target.y)));
+    }
+    if (minimap && now - lastMinimapMs >= MINIMAP_INTERVAL_MS) {
+      lastMinimapMs = now;
+      const f = camera.forward;
+      const turn: Alignment = { yawDeg: run.shown.yawDeg, translation: [0, 0, 0] };
+      const [hx, hy] = xrToG(applyAlignment(turn, [f.x, f.y, f.z]));
+      work.measure("minimap", () => minimap.draw(markers.nav?.route ?? null, user, [hx, hy]));
+    }
+  }
+
+  // Diagnosis layar buram (uji 5 Des 22.37): ukuran framebuffer XR, gambar kamera, layar fisik, dan skala asli.
+  function logScreen(cameraImage: XrCameraImage | null) {
+    const device = app.graphicsDevice;
+    const xrSession = xr.session as XRSession | null;
+    const layer = (globalThis as { XRWebGLLayer?: { getNativeFramebufferScaleFactor?(s: XRSession): number } }).XRWebGLLayer;
+    const nativeScale = xrSession && layer?.getNativeFramebufferScaleFactor ? layer.getNativeFramebufferScaleFactor(xrSession) : null;
+    const dpr = window.devicePixelRatio || 1;
+    const screenSize = [Math.round(window.screen.width * dpr), Math.round(window.screen.height * dpr)];
+    const cameraSize = cameraImage ? [cameraImage.width, cameraImage.height] : null;
+    record({
+      time: new Date().toISOString(), mode: "layar",
+      status: `${device.width}x${device.height} | kamera ${cameraSize ? cameraSize.join("x") : "-"} | layar ${screenSize.join("x")}`
+        + ` | skala asli ${nativeScale === null ? "-" : nativeScale.toFixed(2)}`,
+      framebuffer: [device.width, device.height], camera: cameraSize, screen: screenSize, nativeScale,
+    });
+  }
+
+  function onFrame() {
+    const run = session;
+    if (!run) return;
+    const now = performance.now();
+    run.fpsStart ??= now;
+    const elapsed = now - run.fpsStart;
+    run.frames++;
+    if (elapsed >= 1000) {
+      run.fps = (run.frames - 1) * 1000 / elapsed;
+      run.fpsStart = now;
+      run.frames = 1;
+      emit({ fps: run.fps });
+    }
+    const frameMs = run.lastFrameMs ? now - run.lastFrameMs : 0;
+    const slow = work.take();
+    if (frameMs > HITCH_FRAME_MS) {
+      const roundedMs = Math.round(frameMs);
+      record({ time: new Date().toISOString(), mode: "macet", status: `${roundedMs} ms`, frameMs: roundedMs, work: slow });
+    }
+    run.worstFrameMs = Math.max(run.worstFrameMs, frameMs);
+    if (frameMs > 50) run.slowFrames++;
+    const dtS = Math.min(0.1, frameMs / 1000);
+    run.lastFrameMs = now;
+    renderTick(run, now, dtS);
+    if (screenLoggedFor !== run) {
+      // Gambar kamera bisa belum ada di frame pertama: tunggu sampai ada, paling lama 30 frame.
+      const cameraImage = (xr.views.get(pc.XREYE_NONE) as unknown as XrViewInternal | null)?._xrView?.camera ?? null;
+      if (screenLogDue(screenFrames++, cameraImage !== null)) {
+        screenLoggedFor = run;
+        screenFrames = 0;
+        logScreen(cameraImage);
+      }
+    }
+    work.measure("kedalaman", () => depth.update(
+      xr.views.list[0] ?? null, depthInfo && isReadableDepthFormat(depthInfo.format) ? depthInfo.format : null,
+    ));
+    const pose = currentPose();
+    // Loncatan memajukan jadwal koreksi. Reset penjaga tetap khusus tracking hilang atau ruang referensi reset.
+    if (pose && isTrackingJump(run.lastPose, pose)) {
+      record({ time: new Date().toISOString(), mode: "tracking", status: "loncatan_pose_dicatat" });
+      run.nextCapture = nextCaptureAfterTrackingJump(run.nextCapture, now, run.lastCaptureMs);
+      if (run.busy) {
+        run.pendingJumpCaptureMs = nextCaptureAfterTrackingJump(
+          run.pendingJumpCaptureMs ?? Infinity, now, run.lastCaptureMs,
+        );
+      }
+    } else if (pose?.emulated && !run.emulated) {
+      trackingBreak(run, "tracking_hilang");
+    }
+    run.emulated = !!pose?.emulated;
+    run.speeds = pose && run.lastPose ? motionSpeeds(run.lastPose, pose) : null;
+    run.lastPose = pose;
+    if (run.emulated || run.busy || now < run.nextCapture) return;
+    // Gerbang gerak: tunggu HP cukup diam supaya frame tidak buram (port FrameSelector native).
+    if (!motionAllowsCapture(run.speeds)) {
+      run.motionSkips++;
+      if (run.motionSkips % 15 === 0) note("Tahan HP lebih stabil sebentar.");
+      return;
+    }
+    const speeds = run.speeds;
+    run.busy = true;
+    run.lastCaptureMs = now;
+    // Readback mulai sebelum callback XR berakhir. Encode dan HTTP boleh selesai belakangan.
+    void captureFrame()
+      .then((captured) => {
+        if (!captured || session !== run) return;
+        captured.speeds = speeds;
+        captured.epoch = run.epoch;
+        captured.capturedAt = now;
+        // Batch multi hanya sampai fix pertama diterima penjaga, sesudahnya koreksi tunggal.
+        if (run.guard.trust !== "none") {
+          run.nextCapture = now + FAST_INTERVAL_MS;
+          return localize(run, captured);
+        }
+        run.batch.push(captured);
+        if (run.batch.length < MULTI_FRAMES) {
+          run.nextCapture = now + MULTI_GAP_MS;
+          note(`Frame ${run.batch.length}/${MULTI_FRAMES}. Arahkan HP pelan ke kiri atau kanan.`);
+          return;
+        }
+        const batch = run.batch;
+        run.batch = [];
+        run.nextCapture = now + FAST_INTERVAL_MS;
+        return localizeMulti(run, batch);
+      })
+      .catch((error: Error) => {
+        run.nextCapture = now + FAST_INTERVAL_MS;
+        if (session === run) note(`Frame gagal diambil (${error.message}).`);
+      })
+      .finally(() => finishCapture(run));
+  }
+
+  function started() {
+    session = {
+      abort: new AbortController(), nextCapture: 0, lastCaptureMs: null, busy: false, pendingJumpCaptureMs: null,
+      fps: null, fpsStart: null, frames: 0, batch: [],
+      guard: createJumpGuard(), shown: null, blend: null, lastPose: null, speeds: null, motionSkips: 0, lowInlierStreak: 0,
+      heights: [], epoch: 0, emulated: false, breaks: 0,
+      intervalMs: FAST_INTERVAL_MS, worstFrameMs: 0, slowFrames: 0, lastApply: null, lastFrameMs: null, lastHudMs: 0,
+    };
+    record({ time: new Date().toISOString(), mode: "sesi", status: "mulai", target: target.name, client: "dashboard-nav" });
+    emit({ phase: "active", note: "Menunggu frame kamera.", inliers: null, latencyMs: null, fps: null, distanceM: null, arrived: false });
+  }
+
+  function ended() {
+    session?.abort.abort();
+    session = null;
+    hideChevrons(markers);
+    markers.nav = null;
+    markers.pin.hide();
+    occlusion.setEnabled(false);
+    depth.update(null, null);
+    if (!destroyed) emit({ phase: xr.isAvailable(pc.XRTYPE_AR) ? "ready" : "unsupported", note: "Sesi berakhir." });
+  }
+
+  xr.on(`available:${pc.XRTYPE_AR}`, (supported: boolean) => {
+    if (!session) emit({ phase: supported ? "ready" : "unsupported" });
+  });
+  xr.views.on("add", (view: { textureColor?: { upload(): void } }) => view.textureColor?.upload());
+  xr.on("start", () => {
+    // Dicatat sebelum keluar lebih awal, supaya log menjelaskan bila kedalaman membuat kamera hilang.
+    depthInfo = { supported: xr.views.supportedDepth, available: xr.views.availableDepth, format: xr.views.depthFormat || null };
+    record({
+      time: new Date().toISOString(), mode: "kedalaman", status: occlusionStatus(depthInfo, depthUserEnabled, requestDepth),
+      requested: requestDepth, camera: xr.views.availableColor, supported: depthInfo.supported,
+      available: depthInfo.available, usage: xr.views.depthUsage || null, format: depthInfo.format,
+    });
+    if (shouldRetryWithoutDepth(requestDepth, false, xr.views.availableColor)) {
+      requestDepth = false;
+      retryAfterEnd = true;
+      note("Kamera tidak tersedia bersama kedalaman. Mengulang tanpa oklusi kedalaman.");
+      xr.end();
+      return;
+    }
+    // PlayCanvas meminta kedua fitur sebagai opsional. Navigasi baru berjalan bila keduanya diberikan.
+    if (!xr.views.availableColor || !xr.domOverlay.state) {
+      emit({ phase: "error", note: "Sesi AR tidak memberi akses kamera dan DOM overlay." });
+      xr.end();
+      return;
+    }
+    ready = true;
+    // Kedalaman opsional: tanpa dukungan, AR tetap jalan tanpa oklusi kamera (status "tidak didukung").
+    refreshOcclusion();
+    // Reset ruang referensi = WebXR memindahkan asal koordinat (pola MultiSet: anggap tracking putus).
+    referenceSpace()?.addEventListener("reset", () => {
+      if (session) trackingBreak(session, "reset_ruang_referensi");
+    });
+    started();
+  });
+  xr.on("update", (frame: XRFrame) => {
+    lastFrame = frame;
+    if (ready) onFrame();
+  });
+  xr.on("end", () => {
+    ready = false;
+    lastFrame = null;
+    if (readFramebuffer) gl.deleteFramebuffer(readFramebuffer);
+    if (scaledFramebuffer) gl.deleteFramebuffer(scaledFramebuffer);
+    if (scaledRenderbuffer) gl.deleteRenderbuffer(scaledRenderbuffer);
+    readFramebuffer = null;
+    scaledFramebuffer = null;
+    scaledRenderbuffer = null;
+    scaledSize = "";
+    ended();
+    // ponytail: ulang otomatis bisa ditolak browser karena aktivasi pengguna sudah habis; ketukan Mulai AR
+    // berikutnya tetap berjalan tanpa kedalaman.
+    if (retryAfterEnd && !destroyed) {
+      retryAfterEnd = false;
+      startXr();
+    }
+  });
+
+  app.start();
+  emit({ phase: xr.isAvailable(pc.XRTYPE_AR) ? "ready" : "checking" });
+  // PlayCanvas hanya mengirim event "available" bila WebXR ada; tanpa navigator.xr (desktop, iPhone) status akan
+  // tertahan di "checking". Tanya browser langsung supaya halaman bisa menyebut AR tidak tersedia.
+  const webXr = (navigator as Navigator & { xr?: XRSystem }).xr;
+  if (!webXr) {
+    emit({ phase: "unsupported" });
+  } else {
+    void webXr.isSessionSupported("immersive-ar")
+      .then((supported) => {
+        if (!destroyed && !session && state.phase === "checking") emit({ phase: supported ? "ready" : "unsupported" });
+      })
+      .catch(() => {
+        if (!destroyed && !session && state.phase === "checking") emit({ phase: "unsupported" });
+      });
+  }
+
+  function startXr() {
+    emit({ phase: "starting", note: "Memulai sesi AR." });
+    xr.domOverlay.root = overlay;
+    const withDepth = requestDepth;
+    // cameraColor ada di PlayCanvas 2.23.3 tetapi belum di tipe opsinya.
+    const options = {
+      cameraColor: true,
+      // Oklusi kedalaman seperti AROcclusionManager native; opsional, diulang tanpa kedalaman bila merusak kamera.
+      ...(withDepth ? { depthSensing: { usagePreference: pc.XRDEPTHSENSINGUSAGE_GPU, dataFormatPreference: pc.XRDEPTHSENSINGFORMAT_F32 } } : {}),
+      callback(error: Error | null) {
+        if (!error) return;
+        if (shouldRetryWithoutDepth(withDepth, true, false)) {
+          requestDepth = false;
+          record({ time: new Date().toISOString(), mode: "kedalaman", status: `sesi_gagal_dengan_kedalaman (${error.message})` });
+          startXr();
+          return;
+        }
+        emit({ phase: "error", note: "Sesi AR gagal dimulai. Periksa dukungan perangkat dan izin kamera, lalu ketuk Mulai AR lagi." });
+      },
+    } as unknown as Parameters<typeof xr.start>[3];
+    xr.start(camera.camera!, pc.XRTYPE_AR, pc.XRSPACE_LOCAL, options);
+  }
+
+  return {
+    start() {
+      startXr();
+    },
+    end() {
+      xr.end();
+    },
+    preview(from) {
+      if (session || !Number.isFinite(navgraph.floor_z)) return;
+      started();
+      const run = session as unknown as Run;
+      // Penyelarasan identitas: ruang sesi = gedung bersumbu XR, jadi kamera bisa ditaruh langsung di koordinat G.
+      const alignment: Alignment = { yawDeg: 0, translation: [0, 0, 0] };
+      run.shown = alignment;
+      setRootAlignment(markers.root, alignment);
+      const floor = navgraph.floor_z as number;
+      camera.camera!.clearColor = new pc.Color(0.12, 0.13, 0.15, 1);
+      camera.setPosition(...gToXr([from.x, from.y, floor + 1.4]));
+      const look = gToXr([target.x, target.y, floor + 1.2]);
+      camera.lookAt(look[0], look[1], look[2]);
+      note(work.measure("rute_pertama", () => placeMarkers(alignment, navgraph.area_id ?? null, navgraph.map_version ?? null)));
+      let last = performance.now();
+      app.on("update", () => {
+        if (session !== run) return;
+        const now = performance.now();
+        renderTick(run, now, Math.min(0.1, (now - last) / 1000));
+        last = now;
+      });
+    },
+    downloadLog(filename = "nav-ar-log.json") {
+      const url = URL.createObjectURL(new Blob([JSON.stringify(log, null, 2)], { type: "application/json" }));
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = filename;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    },
+    readLog() {
+      return log;
+    },
+    setDepthOcclusion(on) {
+      depthUserEnabled = on;
+      record({ time: new Date().toISOString(), mode: "debug", status: `oklusi ${on ? "nyala" : "mati"}` });
+      refreshOcclusion();
+    },
+    setDepthView(on) {
+      depth.setView(on);
+    },
+    setOccluderView(on) {
+      occlusion.setDebug(on);
+    },
+    markGroundTruth(pointName) {
+      const truth = grid?.targets.find((t) => t.name === pointName);
+      const shown = session?.shown;
+      if (!truth || !shown) return "Belum ada graf atau belum ada posisi";
+      const appXY = cameraG(camera, shown);
+      const errorM = Math.hypot(appXY[0] - truth.x, appXY[1] - truth.y);
+      const f = camera.forward;
+      const [hx, hy] = xrToG(applyAlignment({ yawDeg: shown.yawDeg, translation: [0, 0, 0] }, [f.x, f.y, f.z]));
+      const message = `${pointName}: galat ${errorM.toFixed(2).replace(".", ",")} m dicatat`;
+      record({
+        time: new Date().toISOString(), mode: "ground_truth", status: message, point: pointName,
+        appXY, truthXY: [truth.x, truth.y], errorM, appYawDeg: Math.atan2(hy, hx) * 180 / Math.PI,
+      });
+      return message;
+    },
+    destroy() {
+      destroyed = true;
+      if (xr.active) xr.end();
+      app.destroy();
+    },
+  };
+}

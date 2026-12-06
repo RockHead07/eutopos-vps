@@ -1,0 +1,12 @@
+{
+  "mode": "chevron",
+  "chevron": {
+    "image": "panah.png",
+    "spacingM": 1.2,
+    "lengthM": 0.6,
+    "widthM": 0.5,
+    "maxAheadM": 10,
+    "fadeM": 2.5,
+    "flowSpeedMps": 0.8
+  }
+}
