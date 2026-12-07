@@ -5,6 +5,7 @@ import { EditorCameraControls } from "@/components/editor3d/EditorCameraControls
 import type { NavLinkData, RegistrationFrame, WalkableData } from "@/lib/api";
 import { useT, type TranslationKey } from "@/lib/i18n";
 import { poseFromPlayCanvas, poseToPlayCanvas, type Pose4, type Vec3 } from "@/lib/mapset/pose";
+import { residualClass } from "@/lib/mapset/status";
 import type { NavObjectData } from "@/lib/navbake/types";
 import { buildingToPlayCanvas, playCanvasToBuilding } from "@/lib/splatAxes";
 import { cellOn } from "@/lib/walkable";
@@ -158,6 +159,9 @@ export function MapSetViewport(props: Props) {
     let gizmos: Record<"move" | "rotate", pc.TransformGizmo> | undefined;
     let detach: (() => void) | undefined;
     let pins: pc.StandardMaterial | undefined;
+    let frameMaterials: Record<ReturnType<typeof residualClass>, pc.StandardMaterial> | undefined;
+    let frameLayer: pc.Entity | undefined;
+    let renderedFrames: RegistrationFrame[] | null = null;
     let disposed = false;
     const records = new Map<number, Rendered>();
     const hits = new Map<pc.MeshInstance, number>();
@@ -189,6 +193,11 @@ export function MapSetViewport(props: Props) {
       engine.root.addChild(light);
       engine.scene.ambientLight = new pc.Color(0.5, 0.5, 0.5);
       const roomMaterial = pins = flatMaterial(new pc.Color(1, 0.64, 0.22));
+      const colors = frameMaterials = {
+        good: flatMaterial(new pc.Color(0.22, 0.9, 0.52)),
+        fair: flatMaterial(new pc.Color(1, 0.74, 0.2)),
+        outlier: flatMaterial(new pc.Color(0.95, 0.25, 0.29)),
+      };
       const reader = picker = new pc.Picker(engine, 1, 1, true);
       const layer = pc.Gizmo.createLayer(engine);
       cam.layers = [...cam.layers, layer.id];
@@ -298,7 +307,22 @@ export function MapSetViewport(props: Props) {
       }
 
       function sync() {
-        const { members, tint } = current.current;
+        const { members, tint, frames } = current.current;
+        if (frames !== renderedFrames) {
+          renderedFrames = frames;
+          frameLayer?.destroy();
+          frameLayer = new pc.Entity("Registration frames");
+          engine.root.addChild(frameLayer);
+          // ponytail: server membatasi 200 titik. Batch mesh bila frame overlay menekan waktu render.
+          for (const frame of frames ?? []) {
+            const marker = new pc.Entity(frame.name);
+            marker.addComponent("render", { type: "sphere", material: colors[residualClass(frame)] });
+            marker.setLocalScale(0.13, 0.13, 0.13);
+            position(marker, frame.position_m);
+            marker.render!.meshInstances[0].pick = false;
+            frameLayer.addChild(marker);
+          }
+        }
         const active = new Set(members.map((view) => view.entryId));
         for (const [id, record] of records) {
           if (active.has(id)) continue;
@@ -412,6 +436,8 @@ export function MapSetViewport(props: Props) {
       scene.current = null;
       for (const record of records.values()) clear(record);
       pins?.destroy();
+      frameLayer?.destroy();
+      if (frameMaterials) for (const material of Object.values(frameMaterials)) material.destroy();
       app?.destroy();
     };
   }, []);

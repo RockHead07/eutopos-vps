@@ -6,10 +6,10 @@ import { Button } from "@/components/ui/button";
 import { EditorFrame, EditorWorkspace } from "@/components/editor3d/EditorWorkspace";
 import { Chip } from "@/components/editor3d/ui/Chip";
 import { IconButton } from "@/components/editor3d/ui/IconButton";
-import { api, areaApi, mapsetApi, navApi, type MapSetEntry, type MapSetPose, type NavSettings, type Room, type WalkableData } from "@/lib/api";
+import { api, ApiError, areaApi, mapsetApi, navApi, type MapSetEntry, type MapSetPose, type NavSettings, type Room, type WalkableData } from "@/lib/api";
 import { useFormatNumber, useT } from "@/lib/i18n";
 import { IDENTITY, roundPose, samePose, type Pose4 } from "@/lib/mapset/pose";
-import { isStaleRevision, memberColor, memberMeshState, readyAfterRemoval } from "@/lib/mapset/status";
+import { affectedEntries, isStaleRevision, memberColor, memberMeshState, originReloadState, readyAfterRemoval, versionSwitch } from "@/lib/mapset/status";
 import { readWithProgress } from "@/lib/meshDownload";
 import { glbTriangles } from "@/lib/navbake/glb";
 import type { NavObjectData } from "@/lib/navbake/types";
@@ -18,6 +18,7 @@ import { decodeBits } from "@/lib/walkable";
 import { MapSetHierarchy } from "./MapSetHierarchy";
 import { MapSetInspector } from "./MapSetInspector";
 import { MapSetViewport, type MapSetSelection, type MapSetTool, type MemberView } from "./MapSetViewport";
+import { RegistrationPanel, VersionActions } from "./RegistrationPanel";
 
 type AreaAssets = {
   settings: NavSettings | null;
@@ -52,6 +53,8 @@ export function MapSetEditor({ id, onBack }: { id: number; onBack(): void }) {
   const [tool, setTool] = useState<MapSetTool>("select");
   const [drafts, setDrafts] = useState<Partial<Record<number, { pose: Pose4; revision: number }>>>({});
   const [error, setError] = useState<string | null>(null);
+  const [warning, setWarning] = useState<string | null>(null);
+  const [originPending, setOriginPending] = useState<{ entryId: number; areaId: string; id: number; version: number } | null>(null);
   const [busy, setBusy] = useState(false);
   const writing = useRef(false);
   const [hidden, setHidden] = useState<ReadonlySet<number>>(new Set());
@@ -60,6 +63,36 @@ export function MapSetEditor({ id, onBack }: { id: number; onBack(): void }) {
   const [assets, setAssets] = useState<Record<number, AreaAssets>>({});
   const meshCache = useRef(new Map<string, { mesh: ArrayBuffer; floorZ: number | null }>());
   const areaKey = JSON.stringify(detail?.entries.map((e) => [e.id, e.area_id, e.published_version?.id ?? null]) ?? []);
+  const selected = selection?.kind === "entry" ? detail?.entries.find((e) => e.id === selection.entryId) : undefined;
+  const watching = detail?.entries.filter((entry) => entry.registration &&
+    (entry.id === selected?.id || ["queued", "running"].includes(entry.registration.status))) ?? [];
+  const running = watching.some((entry) => entry.registration?.status === "queued" || entry.registration?.status === "running");
+  const watched = usePoll(() => Promise.all(watching.map(async (entry) => ({
+    entryId: entry.id, job: await mapsetApi.registration(entry.id),
+  }))), running ? 2000 : 30000, [watching.map((entry) => `${entry.id}:${entry.registration?.id}`).join("|")],
+  { enabled: watching.length > 0, resetOnDepsChange: true });
+  const service = usePoll(async () => ({ id: originPending?.id, state: await api.service() }), 2000, [originPending?.id],
+    { enabled: !!originPending, resetOnDepsChange: true });
+
+  useEffect(() => {
+    if (watched.data?.some(({ entryId, job }) => {
+      const before = detail?.entries.find((e) => e.id === entryId)?.registration;
+      return job && before && (before.id !== job.id || (["queued", "running"].includes(before.status) &&
+        ["done", "failed"].includes(job.status)));
+    })) snapshot.refresh();
+  }, [watched.data, detail, snapshot.refresh]);
+
+  useEffect(() => {
+    if (!originPending || !service.data || service.data.id !== originPending.id) return;
+    const result = originReloadState(service.data.state);
+    if (result === "loading") return;
+    if (result === "failed") setError(service.data.state.reload_error);
+    else if (service.data.state.area_id !== originPending.areaId || service.data.state.map_version !== originPending.version) {
+      setError(t("editor3d.mapset.reloadMismatch"));
+    }
+    setOriginPending(null);
+    snapshot.refresh();
+  }, [originPending, service.data, snapshot.refresh, t]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -150,7 +183,7 @@ export function MapSetEditor({ id, onBack }: { id: number; onBack(): void }) {
     setBusy(true);
     setError(null);
     try {
-      await action();
+      if (await action() === false) return false;
       if (discard && entryId !== undefined) reset(entryId);
       snapshot.refresh();
       return true;
@@ -175,6 +208,7 @@ export function MapSetEditor({ id, onBack }: { id: number; onBack(): void }) {
   }
 
   function revert(entry: MapSetEntry, pose: MapSetPose) {
+    if (drafts[entry.id] && !window.confirm(t("editor3d.mapset.discardDraft"))) return;
     void write(() => mapsetApi.revertPose(pose.id, entry.revision), entry.id, true);
   }
 
@@ -182,10 +216,62 @@ export function MapSetEditor({ id, onBack }: { id: number; onBack(): void }) {
     void write(async () => {
       const ready = readyAfterRemoval(await api.versions(), entry.area_id);
       const warning = ready.length ? `\n\n${t("mapsets.readyAfterRemoval", { versions: ready.map((v) => `v${number(v)}`).join(", ") })}` : "";
-      if (!window.confirm(t("editor3d.mapset.removeConfirm", { name: entry.label }) + warning)) return;
+      if (!window.confirm(t("editor3d.mapset.removeConfirm", { name: entry.label }) + warning)) return false;
       await mapsetApi.removeEntry(entry.id);
       reset(entry.id);
       select({ kind: "set" });
+    });
+  }
+
+  function chooseVersion(entry: MapSetEntry, targetId: number) {
+    void write(async () => {
+      if (!entry.is_origin) {
+        await mapsetApi.register(entry.id, targetId === entry.published_version?.id ? undefined : targetId);
+        return;
+      }
+      const target = versions.data?.find((v) => v.id === targetId);
+      if (!target && entry.published_version?.id !== targetId) throw new Error(t("editor3d.mapset.versionUnavailable"));
+      const result = await mapsetApi.switchOrigin(entry.id, targetId, entry.revision);
+      setWarning(result.warning);
+      if (result.reload === "started" && target) {
+        setOriginPending({ entryId: entry.id, areaId: entry.area_id, id: targetId, version: target.version });
+      }
+    }, entry.id);
+  }
+
+  function apply(entry: MapSetEntry) {
+    const proposal = entry.proposed;
+    if (!proposal) return;
+    void write(async () => {
+      const prompts: string[] = [];
+      const publishedId = entry.published_version?.id ?? null;
+      if (publishedId !== proposal.map_version_id) {
+        const change = versionSwitch(publishedId, proposal.map_version_id, await api.versions());
+        if (!change) throw new Error(t("editor3d.mapset.versionUnavailable"));
+        const prior = change.from ?? entry.published_version?.version;
+        prompts.push(t("editor3d.mapset.applySwitch", {
+          from: prior == null ? t("editor3d.mapset.noPublished") : `v${number(prior)}`, to: number(change.to),
+        }));
+      }
+      if (drafts[entry.id]) prompts.push(t("editor3d.mapset.discardDraft"));
+      if (prompts.length && !window.confirm(prompts.join("\n\n"))) return false;
+      await mapsetApi.applyPose(proposal.id, entry.revision);
+    }, entry.id, true);
+  }
+
+  function registerAffected(ids: number[]) {
+    void write(async () => {
+      const results = await Promise.allSettled(ids.map((entryId) => mapsetApi.register(entryId)));
+      const failures = results.flatMap((result) => {
+        if (result.status === "fulfilled") return [];
+        const err = result.reason;
+        if (err instanceof ApiError && err.status === 409 && err.message === "registration is already active") return [];
+        return [(err as Error).message];
+      });
+      if (failures.length) {
+        snapshot.refresh();
+        throw new Error(failures.join("\n"));
+      }
     });
   }
 
@@ -219,7 +305,8 @@ export function MapSetEditor({ id, onBack }: { id: number; onBack(): void }) {
     const asset = assets[entry.id];
     return !!asset && (asset.meshError || memberMeshState(asset.settings) === "missing");
   }).map((entry) => entry.id));
-  const selected = selection?.kind === "entry" ? detail.entries.find((e) => e.id === selection.entryId) : undefined;
+  const registration = watched.data?.find((record) => record.entryId === selected?.id)?.job ?? null;
+  const affected = affectedEntries(detail.entries);
   const links = snapshot.data?.links ?? [];
   const building = buildings.data?.find((b) => b.id === detail.building_id);
   const availableAreas = building?.area_ids.filter((area) => !detail.entries.some((entry) => entry.area_id === area) &&
@@ -238,12 +325,17 @@ export function MapSetEditor({ id, onBack }: { id: number; onBack(): void }) {
     left={<MapSetHierarchy detail={detail} links={links} selection={selection} hidden={hidden}
       isolated={isolated} missingMeshes={missing} onSelect={select} onToggle={toggle}
       onIsolate={(entryId) => setIsolated((old) => old === entryId ? null : entryId)} />}
-    viewport={<MapSetViewport members={members} links={links} frames={null} selected={selection} tint={tint}
+    viewport={<MapSetViewport members={members} links={links} frames={registration?.summary.frames ?? null} selected={selection} tint={tint}
       tool={tool} canEdit={canEdit && !busy} onSelect={select} onPoseChange={changePose} onLinkEndMove={() => {}} onPick={() => {}} />}
     right={<MapSetInspector key={selected?.id ?? "set"} detail={detail} entry={selected}
       pose={selected ? drafts[selected.id]?.pose ?? selected.applied ?? IDENTITY : IDENTITY}
       dirty={!!selected && drafts[selected.id] !== undefined}
-      availableAreas={availableAreas} canEdit={canEdit} busy={busy}
+      availableAreas={availableAreas} canEdit={canEdit} busy={busy} originLoading={originPending?.entryId === selected?.id && !!originPending}
+      actions={canEdit && (selected ? <VersionActions key={selected.id} entry={selected} versions={versions.data ?? []}
+        disabled={busy || originPending?.entryId === selected.id} onChoose={(target) => chooseVersion(selected, target)} /> :
+        <Button size="sm" variant="outline" className="mt-2" disabled={busy || affected.length === 0} onClick={() => registerAffected(affected)}>
+          {t("editor3d.mapset.registerAffected", { count: number(affected.length) })}
+        </Button>)}
       onChange={(pose) => { if (selected) changePose(selected.id, pose); }}
       onReset={() => { if (selected) reset(selected.id); }}
       onSave={() => { if (selected) save(selected); }}
@@ -254,9 +346,16 @@ export function MapSetEditor({ id, onBack }: { id: number; onBack(): void }) {
         const entry = await mapsetApi.addEntry(id, { area_id, label });
         select({ kind: "entry", entryId: entry.id });
       })} />}
-    bottom={null}
+    bottom={<section className="editor-panel-content" aria-label={t("editor3d.mapset.registrationTab")}>
+      <h2 className="editor-panel-heading">{t("editor3d.mapset.registrationTab")}</h2>
+      <RegistrationPanel entry={selected} registration={registration} error={watched.error}
+        canApply={canEdit && !busy && !!selected && !["queued", "running"].includes(selected.registration?.status ?? "")}
+        onApply={() => { if (selected) apply(selected); }} />
+    </section>}
     status={<>
-      {(error || snapshot.error) && <p role="alert" className="error">{error || snapshot.error}</p>}
+      {(error || snapshot.error || service.error) && <p role="alert" className="error whitespace-pre-line">{error || snapshot.error || service.error}</p>}
+      {originPending && <Chip tone="warn">{t("editor3d.mapset.originLoading")}</Chip>}
+      {warning && <p role="status">{warning}</p>}
       {detail.entries.map((entry) => {
         const asset = assets[entry.id];
         if (!asset) return null;

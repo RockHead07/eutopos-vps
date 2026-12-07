@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { LockKeyhole } from "lucide-react";
 import { AxisField } from "@/components/editor3d/ui/AxisField";
 import { Chip } from "@/components/editor3d/ui/Chip";
@@ -17,7 +17,7 @@ const axes = [
 ] as const;
 
 export function MapSetInspector({
-  detail, entry, pose, dirty, availableAreas, canEdit, busy,
+  detail, entry, pose, dirty, availableAreas, canEdit, busy, actions, originLoading,
   onChange, onSave, onReset, onRename, onRemove, onRevert, onAdd,
 }: {
   detail: MapSetDetail;
@@ -27,6 +27,8 @@ export function MapSetInspector({
   availableAreas: string[];
   canEdit: boolean;
   busy: boolean;
+  actions?: ReactNode;
+  originLoading?: boolean;
   onChange(pose: Pose4): void;
   onSave(): void;
   onReset(): void;
@@ -76,6 +78,7 @@ export function MapSetInspector({
         <Button size="sm" disabled={busy || !eligible.data?.length}>{t("editor3d.mapset.addMember")}</Button>
       </form>}
     </div>}
+    {actions}
   </aside>;
 
   const status = entryStatus(entry, dirty);
@@ -97,7 +100,9 @@ export function MapSetInspector({
       {canEdit && <div><Button size="sm" variant="outline" disabled={busy}>{t("editor3d.mapset.rename")}</Button></div>}
     </form>
     <p>{entry.area_id}{entry.published_version ? ` · v${format(entry.published_version.version)}` : ""}</p>
-    <Chip tone={status.kind === "stale" || dirty ? "warn" : "ok"}>{t(`editor3d.mapset.poseStatus.${status.kind}`)}</Chip>
+    <Chip tone={originLoading || status.kind === "stale" || dirty ? "warn" : "ok"}>
+      {t(originLoading ? "editor3d.mapset.originLoading" : `editor3d.mapset.poseStatus.${status.kind}`)}
+    </Chip>
     {status.reason && <p className="text-destructive">{t(status.reason)}</p>}
     {status.kind === "stale" && dirty && <p>{t("editor3d.mapset.poseStatus.unsaved")}</p>}
     <Foldout title={t("editor3d.mapset.pose")}>
@@ -113,6 +118,7 @@ export function MapSetInspector({
         <Button size="sm" variant="outline" onClick={onRemove}>{t("editor3d.mapset.removeMember")}</Button>
       </div>}
     </Foldout>
+    {actions}
     <Foldout title={t("editor3d.mapset.history")}>
       {history.loading && <p role="status">{t("generic.loading")}</p>}
       {history.error && <p role="alert" className="editor-panel-error">{history.error}</p>}
