@@ -235,7 +235,7 @@ def _get_object(s: Session, area_id: str, oid: int) -> NavObject:
 
 @router.get("/api/areas/{area_id}/nav-objects")
 def list_nav_objects(area_id: str, request: Request, user: uploads.User, s: uploads.DB) -> dict:
-    area_api._aligned(request, area_id)
+    area_api._aligned(request, s, area_id)
     rows = s.exec(
         select(NavObject).where(NavObject.area_id == area_id).order_by(NavObject.id)
     ).all()
@@ -251,7 +251,7 @@ def create_nav_object(
     area_id: str, body: NavObjectIn, request: Request, user: uploads.User, s: uploads.DB
 ) -> dict:
     area_api._write(request, user)
-    area_api._aligned(request, area_id)
+    area_api._aligned(request, s, area_id)
     rev = _check_revision_int(body.revision)
     fields = _validate_object_fields(body.model_dump())
     new_rev = _bump_revision(s, area_id, rev)
@@ -272,7 +272,7 @@ def patch_nav_object(
     s: uploads.DB,
 ) -> dict:
     area_api._write(request, user)
-    area_api._aligned(request, area_id)
+    area_api._aligned(request, s, area_id)
     rev = _check_revision_int(body.revision)
     obj = _get_object(s, area_id, oid)
     merged = _obj_dict(obj)
@@ -300,7 +300,7 @@ def delete_nav_object(
 ) -> dict:
     if not auth.is_admin(user):
         raise HTTPException(403, "only admins can change navigation objects")
-    area_api._aligned(request, area_id)
+    area_api._aligned(request, s, area_id)
     rev = _check_revision_int(revision)
     obj = _get_object(s, area_id, oid)
     new_rev = _bump_revision(s, area_id, rev)
@@ -311,9 +311,9 @@ def delete_nav_object(
 
 @router.get("/api/areas/{area_id}/nav-settings")
 def get_nav_settings(area_id: str, request: Request, user: uploads.User, s: uploads.DB) -> dict:
-    loc = area_api._aligned(request, area_id)
+    loc = area_api._aligned(request, s, area_id)
     grid = area_api.expected_grid(area_id, loc)
-    mesh_file = area_api.active_mesh(request, s, area_id)
+    mesh_file = area_api.active_mesh(request, s, area_id, version_id=loc.version_id)
     nav = s.get(AreaNav, area_id) or AreaNav(area_id=area_id)
     return _settings_dict(nav, grid, mesh_file, _camera_z_median(area_id, loc))
 
@@ -323,7 +323,7 @@ def patch_nav_settings(
     area_id: str, body: NavSettingsPatch, request: Request, user: uploads.User, s: uploads.DB
 ) -> dict:
     area_api._write(request, user)
-    loc = area_api._aligned(request, area_id)
+    loc = area_api._aligned(request, s, area_id)
     rev = _check_revision_int(body.revision)
     fields_set = body.model_fields_set
 
@@ -354,7 +354,7 @@ def patch_nav_settings(
             new_params[key] = float(val)
 
     grid = area_api.expected_grid(area_id, loc)
-    mesh_file = area_api.active_mesh(request, s, area_id)
+    mesh_file = area_api.active_mesh(request, s, area_id, version_id=loc.version_id)
     if new_source == "mesh" and mesh_file is None:
         raise HTTPException(409, "no mesh for the active version")
 
@@ -417,8 +417,8 @@ def get_mesh_glb(
     s: uploads.DB,
     sha: str | None = None,
 ) -> Response:
-    area_api._aligned(request, area_id)
-    mesh_file = area_api.active_mesh(request, s, area_id)
+    loc = area_api._aligned(request, s, area_id)
+    mesh_file = area_api.active_mesh(request, s, area_id, version_id=loc.version_id)
     if mesh_file is None:
         raise HTTPException(404, "mesh not available")
     return mesh_response(mesh_file, request, sha)
@@ -463,7 +463,7 @@ def mesh_response(mesh_file: Path, request: Request, sha: str | None) -> Respons
 def check_walkable(
     area_id: str, body: CheckIn, request: Request, user: uploads.User, s: uploads.DB
 ) -> dict:
-    loc = area_api._aligned(request, area_id)
+    loc = area_api._aligned(request, s, area_id)
     expected = area_api.expected_grid(area_id, loc)
     try:
         grid = navmesh.validate_bake(body.grid, expected)
@@ -479,7 +479,7 @@ def check_walkable(
 
 @router.get("/api/areas/{area_id}/nav-published")
 def get_nav_published(area_id: str, request: Request, user: uploads.User, s: uploads.DB) -> dict:
-    area_api._aligned(request, area_id)
+    area_api._aligned(request, s, area_id)
     row = s.get(PublishedGraph, area_id)
     return {
         "walkable": (
@@ -496,9 +496,9 @@ def put_bake(
     area_id: str, body: BakeIn, request: Request, user: uploads.User, s: uploads.DB
 ) -> dict:
     area_api._write(request, user)
-    loc = area_api._aligned(request, area_id)
+    loc = area_api._aligned(request, s, area_id)
 
-    mesh_file = area_api.active_mesh(request, s, area_id)
+    mesh_file = area_api.active_mesh(request, s, area_id, version_id=loc.version_id)
     if mesh_file is None:
         raise HTTPException(409, "no mesh for the active version")
     current_sha = area_api.mesh_sha(mesh_file)

@@ -227,7 +227,7 @@ def test_publish_with_no_route_is_refused(client):
 
 def test_other_area_is_409(client):
     r = client.get("/api/areas/lain/graph")
-    assert r.status_code == 409 and "not served" in r.json()["detail"]
+    assert r.status_code == 409 and "no published version" in r.json()["detail"]
 
 
 def test_photo_returns_the_nearest_frame(client):

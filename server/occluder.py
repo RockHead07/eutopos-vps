@@ -178,7 +178,7 @@ def occluder_for_area(request: Request, s: Session, area_id: str) -> tuple[bytes
     bake = s.get(NavBake, area_id)
     if bake is None:
         return None
-    path = area_api.active_mesh(request, s, area_id)
+    path = area_api.served_mesh(request, s, area_id)
     if path is None:
         return None
     objects = s.exec(

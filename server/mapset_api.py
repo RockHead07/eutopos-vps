@@ -2,7 +2,6 @@
 
 from datetime import UTC, datetime
 from math import isfinite
-from pathlib import Path
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -18,8 +17,6 @@ from server import (
     mapset,
     mapset_registration,
     nav_api,
-    navgraph,
-    navmesh,
     uploads,
 )
 from server.buildings_api import _admin_json
@@ -464,20 +461,13 @@ def register_entry(entry_id: int, body: RegisterIn, user: uploads.User, s: uploa
     return _registration_out(job)
 
 
-def _published_mesh(version: MapVersion | None) -> Path | None:
-    if version is None:
-        return None
-    mesh = navmesh.mesh_path(version.path).resolve()
-    return mesh if mesh.is_relative_to(navgraph.maps_root().resolve()) and mesh.is_file() else None
-
-
 @router.get("/api/map-set-entries/{entry_id}/assets")
 def get_entry_assets(entry_id: int, user: uploads.User, s: uploads.DB) -> dict:
     """Aset editor di G dari versi terbit anggota dan navigasi area."""
     entry = _get(s, MapSetEntry, entry_id, "entry")
     area_id = entry.area_id
     version = active_version(s, area_id)
-    mesh = _published_mesh(version)
+    mesh = area_api.version_mesh(version)
     sha = area_api.mesh_sha(mesh) if mesh is not None else None
     nav = s.get(AreaNav, area_id)
     bake = s.get(NavBake, area_id)
@@ -507,7 +497,7 @@ def get_entry_mesh(
 ):
     entry = _get(s, MapSetEntry, entry_id, "entry")
     version = active_version(s, entry.area_id)
-    mesh = _published_mesh(version) if version and version.id == version_id else None
+    mesh = area_api.version_mesh(version) if version and version.id == version_id else None
     if mesh is None:
         raise HTTPException(404, "mesh not available")
     if sha is not None and area_api.mesh_sha(mesh) != sha:
