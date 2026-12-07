@@ -43,6 +43,21 @@ export const id: Record<TranslationKey, string> = {
   "mapsets.deleteConfirm": "Hapus {name} beserta pose anggota dan penghubungnya?",
   "mapsets.readyAfterRemoval": "Versi ready yang dapat terbit otomatis: {versions}.",
 
+  // Workspace MapSet
+  "editor3d.mapset.invalidId": "Pilih MapSet yang akan dibuka.",
+  "editor3d.mapset.back": "Kembali ke daftar MapSet",
+  "editor3d.mapset.members": "Anggota peta",
+  "editor3d.mapset.isolate": "Isolasi {name}",
+  "editor3d.mapset.exitIsolation": "Akhiri isolasi {name}",
+  "editor3d.mapset.meshMissing": "Mesh belum tersedia",
+  "editor3d.mapset.tint": "Warna per anggota",
+  "editor3d.mapset.fit": "Bingkai peta yang terlihat",
+  "editor3d.mapset.loadingMesh": "Mengunduh {name}: {size}",
+  "editor3d.mapset.meshError": "Mesh untuk {name} gagal dimuat.",
+  "editor3d.mapset.viewportError": "Viewport MapSet gagal dimulai.",
+  "editor3d.mapset.pickError": "Titik pilihan gagal dibaca.",
+  "editor3d.mapset.readOnly": "Tampilan baca saja",
+
   // Navigation
   "nav.overview": "Ringkasan",
   "nav.jobs": "Pekerjaan",

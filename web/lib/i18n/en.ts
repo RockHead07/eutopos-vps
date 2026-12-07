@@ -39,6 +39,21 @@ export const en = {
   "mapsets.deleteConfirm": "Delete {name} and its member poses and links?",
   "mapsets.readyAfterRemoval": "Ready versions eligible for automatic publishing: {versions}.",
 
+  // Workspace MapSet
+  "editor3d.mapset.invalidId": "Choose a MapSet to open.",
+  "editor3d.mapset.back": "Back to MapSets",
+  "editor3d.mapset.members": "Map members",
+  "editor3d.mapset.isolate": "Isolate {name}",
+  "editor3d.mapset.exitIsolation": "Exit isolation for {name}",
+  "editor3d.mapset.meshMissing": "Mesh unavailable",
+  "editor3d.mapset.tint": "Member colors",
+  "editor3d.mapset.fit": "Fit visible maps",
+  "editor3d.mapset.loadingMesh": "Downloading {name}: {size}",
+  "editor3d.mapset.meshError": "Could not load the mesh for {name}.",
+  "editor3d.mapset.viewportError": "Could not initialize the MapSet viewport.",
+  "editor3d.mapset.pickError": "Could not read the selected point.",
+  "editor3d.mapset.readOnly": "Read-only view",
+
   // Navigation
   "nav.overview": "Overview",
   "nav.jobs": "Jobs",
