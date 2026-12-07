@@ -20,6 +20,15 @@ def applied_pose(s: Session, entry_id: int) -> MapSetPose | None:
     ).first()
 
 
+def reference_changed(s: Session, pose: MapSetPose) -> bool:
+    """Bandingkan pose acuan tersimpan dengan pose yang sekarang berlaku."""
+    if "reference_pose_id" not in pose.stats:
+        return False
+    entry_id = pose.stats.get("reference_entry_id")
+    reference = applied_pose(s, entry_id) if entry_id is not None else None
+    return reference is None or reference.id != pose.stats["reference_pose_id"]
+
+
 def version_hash(s: Session, version: MapVersion) -> str | None:
     align = alignment.version_alignment(s, version, navgraph.maps_root())
     return mesh_jobs.align_hash(align) if align is not None else None
@@ -44,7 +53,9 @@ def freshness(s: Session, entry: MapSetEntry) -> str:
         return "no_alignment"
     if pose is None:
         return "no_pose"
-    return "ok" if pose.align_hash == digest else "alignment_changed"
+    if pose.align_hash != digest:
+        return "alignment_changed"
+    return "reference_changed" if reference_changed(s, pose) else "ok"
 
 
 def install_pose(

@@ -6,13 +6,15 @@ baru, pada ketinggian ponsel (G hanya 2D). Graf yang sudah diterbitkan berupa gr
 aman diputar, jadi hanya ditandai harus diterbitkan ulang.
 """
 
+import math
 from collections.abc import Callable
 
 import numpy as np
+from sqlalchemy import update
 from sqlmodel import Session, select
 
 from server import sim3
-from server.db import PublishedGraph, Room, RouteEdit, WalkableStroke
+from server.db import AreaNav, NavBake, NavObject, PublishedGraph, Room, RouteEdit, WalkableStroke
 
 DEFAULT_HEIGHT_M = 1.3
 
@@ -34,10 +36,20 @@ def plane_transform(
 
 def migrate(s: Session, area_id: str, old_align: dict | None, new_align: dict) -> dict:
     """Pindahkan konten area; tanpa commit. old_align None = belum ada konten di G."""
-    out = {"rooms": 0, "strokes": 0, "edits": 0}
+    out = {"rooms": 0, "strokes": 0, "edits": 0, "objects": 0}
     if old_align is not None:
+        revision = s.execute(
+            update(AreaNav)
+            .where(AreaNav.area_id == area_id)
+            .values(nav_revision=AreaNav.nav_revision + 1)
+        )
+        if revision.rowcount == 0:
+            s.add(AreaNav(area_id=area_id, nav_revision=1))
+            s.flush()
+
+        old, new = old_align["meter_from_model"], new_align["meter_from_model"]
         z = new_align.get("phone_height_m", DEFAULT_HEIGHT_M)
-        move = plane_transform(old_align["meter_from_model"], new_align["meter_from_model"], z)
+        move = plane_transform(old, new, z)
         for r in s.exec(select(Room).where(Room.area_id == area_id)):
             r.x, r.y = move(r.x, r.y)
             s.add(r)
@@ -52,5 +64,22 @@ def migrate(s: Session, area_id: str, old_align: dict | None, new_align: dict) -
             st.radius = st.radius * move.scale  # type: ignore[attr-defined]
             s.add(st)
             out["strokes"] += 1
-    graph = s.get(PublishedGraph, area_id)
-    return {**out, "republish_required": graph is not None}
+        transform = sim3.from_align(new) * sim3.from_align(old).inverse()
+        for obj in s.exec(select(NavObject).where(NavObject.area_id == area_id)):
+            center = np.array([obj.cx, obj.cy, obj.cz], float)
+            yaw = math.radians(obj.yaw_deg)
+            axis = np.array([math.cos(yaw), math.sin(yaw), 0.0])
+            moved, tip = transform * np.stack((center, center + axis))
+            obj.cx, obj.cy, obj.cz = map(float, moved)
+            obj.sx *= transform.scale
+            obj.sy *= transform.scale
+            obj.sz *= transform.scale
+            # ponytail: NavObject hanya menyimpan yaw. Untuk tilt, model perlu roll dan pitch.
+            dx, dy = tip[:2] - moved[:2]
+            obj.yaw_deg = math.degrees(math.atan2(dy, dx))
+            out["objects"] += 1
+    return {
+        **out,
+        "republish_required": s.get(PublishedGraph, area_id) is not None,
+        "rebake_required": s.get(NavBake, area_id) is not None,
+    }

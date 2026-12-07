@@ -8,7 +8,16 @@ import pytest
 from sqlmodel import Session, SQLModel, create_engine, select
 
 from server import content_migration, sim3
-from server.db import Area, PublishedGraph, Room, RouteEdit, WalkableStroke
+from server.db import (
+    Area,
+    AreaNav,
+    NavBake,
+    NavObject,
+    PublishedGraph,
+    Room,
+    RouteEdit,
+    WalkableStroke,
+)
 
 
 def align(scale, q, t, h=1.3):
@@ -143,3 +152,87 @@ def test_first_alignment_moves_nothing(session):
     session.commit()
     assert (n["rooms"], n["strokes"], n["edits"]) == (0, 0, 0)
     assert (session.exec(select(Room)).one().x) == 1.0
+
+
+def add_nav_object(session, center, area="floor10"):
+    obj = NavObject(
+        area_id=area,
+        name="Benda",
+        shape="box",
+        role="obstacle",
+        cx=center[0],
+        cy=center[1],
+        cz=center[2],
+        sx=1,
+        sy=2,
+        sz=3,
+        yaw_deg=0,
+        created_by="a",
+    )
+    session.add(obj)
+    session.commit()
+    return obj
+
+
+def test_nav_object_moves_with_alignment(session):
+    obj = add_nav_object(session, (1, 0, 0.5))
+    other = add_nav_object(session, (1, 0, 0.5), area="floor9")
+    old = align(1, [0, 0, 0, 1], [0, 0, 0])
+    new = align(1, [0, 0, 1, 1], [2, 0, 0])
+    moved = content_migration.migrate(session, "floor10", old, new)
+    session.commit()
+    assert (obj.cx, obj.cy, obj.cz) == pytest.approx((2, 1, 0.5))
+    assert (obj.sx, obj.sy, obj.sz) == pytest.approx((1, 2, 3))
+    assert obj.yaw_deg == pytest.approx(90)
+    assert (other.cx, other.cy, other.cz, other.yaw_deg) == (1, 0, 0.5, 0)
+    assert moved["objects"] == 1
+    assert session.get(AreaNav, "floor10").nav_revision == 1
+    assert session.get(AreaNav, "floor9") is None
+
+
+def test_nav_object_size_scales_with_alignment(session):
+    obj = add_nav_object(session, (1, 1, 1))
+    old = align(1, [0, 0, 0, 1], [0, 0, 0])
+    new = align(2, [0, 0, 0, 1], [0, 0, 0])
+    content_migration.migrate(session, "floor10", old, new)
+    session.commit()
+    assert (obj.cx, obj.cy, obj.cz) == pytest.approx((2, 2, 2))
+    assert (obj.sx, obj.sy, obj.sz) == pytest.approx((2, 4, 6))
+
+
+def test_alignment_change_makes_bake_stale(session):
+    from server import area_api, walkable
+
+    rev = 7
+    session.add(AreaNav(area_id="floor10", nav_revision=rev))
+    session.add(
+        NavBake(
+            area_id="floor10",
+            grid=walkable.encode(walkable.make_grid((0, 0, 1, 1), margin=0)),
+            nav_revision=rev,
+            mesh_sha256="synthetic",
+            settings={},
+            recast_version="synthetic",
+            floor_z=0,
+            baked_by="a",
+        )
+    )
+    session.commit()
+    moved = content_migration.migrate(session, "floor10", OLD, NEW)
+    session.commit()
+    assert session.get(AreaNav, "floor10").nav_revision == rev + 1
+    assert moved["rebake_required"] is True
+    assert area_api.bake_state(session, None, "floor10", None)[0] == "stale"
+
+
+def test_first_alignment_does_not_move_objects_or_bump_revision(session):
+    obj = add_nav_object(session, (1, 2, 3))
+    session.add(AreaNav(area_id="floor10", nav_revision=4))
+    session.commit()
+    moved = content_migration.migrate(session, "floor10", None, NEW)
+    session.commit()
+    assert moved["objects"] == 0
+    assert moved["rebake_required"] is False
+    assert (obj.cx, obj.cy, obj.cz) == (1, 2, 3)
+    assert (obj.sx, obj.sy, obj.sz, obj.yaw_deg) == (1, 2, 3, 0)
+    assert session.get(AreaNav, "floor10").nav_revision == 4

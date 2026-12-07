@@ -27,23 +27,41 @@ from tempfile import TemporaryDirectory
 import numpy as np
 from sqlmodel import Session, select
 
-from server import alignment, floorplan, jobs, mesh_jobs, navgraph, navmesh, quick_align
+from server import alignment, floorplan, jobs, mapset, mesh_jobs, navgraph, navmesh, quick_align
 from server.db import (
     DEFAULT_ORG_SLUG,
     Alignment,
     Area,
     Building,
     MapJob,
+    MapSet,
     MapVersion,
     MeshJob,
     Organization,
     engine_from_env,
+    lock_area,
     publish,
     register,
 )
 from server.map_layout import missing_files
 from server.pipeline import missing_inputs, run_dir
 from server.worker import DATA, MAPS, backfill_previews, backfill_reports, backfill_thumbs
+
+
+def _guard_map_set(session: Session, area_id: str, force: bool) -> None:
+    """Jaga keanggotaan area selama CLI mengubah versi atau penyelarasan."""
+    lock_area(session, area_id)
+    entry = mapset.member_entry(session, area_id)
+    if entry is None:
+        return
+    group = session.get(MapSet, entry.map_set_id)
+    message = (
+        f"Area {area_id} anggota MapSet {group.slug}. Perubahan ini dapat membuat pose menjadi "
+        "basi. Gunakan editor MapSet atau --force untuk melanjutkan."
+    )
+    if not force:
+        raise SystemExit(message)
+    print(f"PERINGATAN: {message}")
 
 
 def _warn_dashboard_alignment(version_id: int, dashboard_id: int) -> None:
@@ -73,6 +91,8 @@ def _quick_align(args: argparse.Namespace, session: Session) -> None:
     version = session.get(MapVersion, args.version)
     if version is None:
         raise SystemExit(f"versi peta id {args.version} tidak ada")
+    if args.install:
+        _guard_map_set(session, version.area_id, args.force)
     map_dir = Path(version.path)
     run = run_dir(map_dir)
     destination = run / "align.json"
@@ -199,6 +219,8 @@ def main():
     qa.add_argument("--out", type=Path, help="ekspor hasil JSON")
     qa.add_argument("--install", action="store_true", help="pasang align.json untuk versi ini")
     qa.add_argument("--replace-survey", action="store_true", help="izinkan install saat ada survey")
+    for command in (r, p, al, qa):
+        command.add_argument("--force", action="store_true", help="izinkan perubahan area MapSet")
     b = sub.add_parser("building", help="kelola gedung")
     b_sub = b.add_subparsers(dest="building_cmd", required=True)
     b_sub.add_parser("list", help="tampilkan daftar gedung")
@@ -248,6 +270,8 @@ def main():
             bld = s.exec(select(Building).where(Building.slug == a.building)).first()
             if bld is None:
                 raise SystemExit(f"building {a.building} not found")
+            if a.publish and not a.force:
+                _guard_map_set(s, a.area_id, a.force)
             # Setelan sama dengan layanan (server/app.py): diperiksa persis berkas yang dimuat.
             missing = missing_files(
                 Path(a.path),
@@ -265,9 +289,14 @@ def main():
             except ValueError as e:
                 raise SystemExit(str(e)) from e
             if a.publish:
+                # register sudah commit. Periksa lagi karena area bisa bergabung setelahnya.
+                _guard_map_set(s, v.area_id, a.force)
                 v = publish(s, v.id)
             print(f"{v.area_id} v{v.version} (id {v.id}): {v.status}, {v.path}")
         elif a.cmd == "publish":
+            target = s.get(MapVersion, a.version_id)
+            if target is not None:
+                _guard_map_set(s, target.area_id, a.force)
             v = publish(s, a.version_id)
             print(f"{v.area_id} v{v.version} (id {v.id}) sekarang aktif")
         elif a.cmd == "job":
@@ -310,6 +339,8 @@ def main():
             v = s.get(MapVersion, a.version)
             if v is None:
                 raise SystemExit(f"versi peta id {a.version} tidak ada")
+            if a.align is not None:
+                _guard_map_set(s, v.area_id, a.force)
             run_name = (
                 f"kp{int(os.environ.get('EUTOPOS_MAX_KP', 1024))}"
                 f"-r{int(os.environ.get('EUTOPOS_RESIZE', 1024))}"

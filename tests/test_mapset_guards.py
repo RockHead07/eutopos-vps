@@ -71,22 +71,48 @@ def _calibration(c, vid, monkeypatch):
     return cal_id, current_id
 
 
-def test_calibration_apply_refuses_published_member_version(member, monkeypatch):
+def _shifted_alignment():
+    return {**ALIGN, "meter_from_model": {**ALIGN["meter_from_model"], "scale": 2.0}}
+
+
+def _assert_member_pose_stale(c, entry, response):
+    assert response.status_code == 200, response.text
+    [group] = c.get(f"/api/buildings/{c.building_id}/map-sets").json()
+    assert response.json()["map_set"] == {"id": group["id"], "slug": "test-set"}
+    assert response.json()["rebake_required"] is False
+    entries = c.get(f"/api/map-sets/{group['id']}").json()["entries"]
+    assert next(e for e in entries if e["id"] == entry["id"])["freshness"] == "alignment_changed"
+
+
+def test_calibration_apply_on_published_member_marks_pose_stale(member, monkeypatch):
+    from tests.test_mapset_api import save_pose
+
     c, entry = member
+    assert save_pose(c, entry).status_code == 200
     cal, current = _calibration(c, entry["published_version"]["id"], monkeypatch)
-    r = c.post(f"/api/calibration/{cal}/apply", json={"base_alignment_id": current})
-    assert r.status_code == 409
-    assert "calibrate before adding it" in r.json()["detail"]
+    monkeypatch.setattr(
+        calibration_api, "_compute", lambda *_: FitResult(_shifted_alignment(), {}, [])
+    )
+    response = c.post(f"/api/calibration/{cal}/apply", json={"base_alignment_id": current})
+    _assert_member_pose_stale(c, entry, response)
+
+    cal, current = _calibration(c, version_id(c), monkeypatch)
+    candidate = c.post(f"/api/calibration/{cal}/apply", json={"base_alignment_id": current})
+    assert candidate.status_code == 200, candidate.text
+    assert candidate.json()["map_set"] is None
 
 
-def test_alignment_revert_refuses_published_member_version(member, monkeypatch):
+def test_alignment_revert_on_published_member_marks_pose_stale(member, monkeypatch):
+    from tests.test_mapset_api import save_pose
+
     c, entry = member
+    assert save_pose(c, entry).status_code == 200
     vid = entry["published_version"]["id"]
     _, current = _calibration(c, vid, monkeypatch)
     with Session(c.engine) as s:
         old = Alignment(
             map_version_id=vid,
-            params=ALIGN,
+            params=_shifted_alignment(),
             stats={},
             source="fit",
             status="superseded",
@@ -96,9 +122,8 @@ def test_alignment_revert_refuses_published_member_version(member, monkeypatch):
         s.flush()
         old_id = old.id
         s.commit()
-    r = c.post(f"/api/alignments/{old_id}/revert", json={"base_alignment_id": current})
-    assert r.status_code == 409
-    assert "calibrate before adding it" in r.json()["detail"]
+    response = c.post(f"/api/alignments/{old_id}/revert", json={"base_alignment_id": current})
+    _assert_member_pose_stale(c, entry, response)
 
 
 def test_calibration_apply_allowed_for_candidate_version_of_member(member, monkeypatch):

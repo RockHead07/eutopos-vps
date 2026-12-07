@@ -308,7 +308,7 @@ def test_apply_moves_rooms_of_the_active_version_only(client):
     other = ready_set(client, sim=other_truth())
     r = apply(client, other, base=first)
     assert r.status_code == 200, r.text
-    assert r.json()["moved"] == {"rooms": 1, "strokes": 0, "edits": 0}
+    assert r.json()["moved"] == {"rooms": 1, "strokes": 0, "edits": 0, "objects": 0}
     assert r.json()["republish_required"] is False
     old = json.loads(history_params(client, first))["meter_from_model"]
     new = served(client)["meter_from_model"]
@@ -329,7 +329,7 @@ def test_apply_for_a_candidate_version_does_not_touch_rooms(client):
     add_room(client)
     r = apply(client, ready_set(client, version_id=2, sim=other_truth()), base=first)
     assert r.status_code == 200, r.text
-    assert r.json()["moved"] == {"rooms": 0, "strokes": 0, "edits": 0}
+    assert r.json()["moved"] == {"rooms": 0, "strokes": 0, "edits": 0, "objects": 0}
     assert room_xy(client) == (3.0, 1.0)
 
 
