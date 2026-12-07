@@ -244,3 +244,166 @@ def test_write_requires_json_and_admin(client):
     )
     client.app.dependency_overrides[auth.current_user] = lambda: "user@example.test"
     assert client.post(path, json={}).status_code == 403
+
+
+def test_pose_history_includes_applied_at(client):
+    from datetime import datetime, timedelta
+
+    group = create_group(client)
+    entry = add_member(client, group["id"])
+    saved = save_pose(client, entry)
+    assert saved.status_code == 200, saved.text
+    applied = saved.json()["applied"]
+    with Session(client.engine) as s:
+        s.add(
+            MapSetPose(
+                entry_id=entry["id"],
+                map_version_id=applied["map_version_id"],
+                align_hash="synthetic",
+                tx=0,
+                ty=0,
+                tz=0,
+                yaw_deg=0,
+                source="registration",
+                status="proposed",
+                created_by=ADMIN,
+            )
+        )
+        s.commit()
+
+    response = client.get(f"/api/map-set-entries/{entry['id']}/poses")
+    assert response.status_code == 200, response.text
+    history = {row["status"]: row for row in response.json()}
+    assert datetime.fromisoformat(history["applied"]["applied_at"]).utcoffset() == timedelta(0)
+    assert history["proposed"]["applied_at"] is None
+
+
+def test_area_map_set_reports_membership(client):
+    group = create_group(client)
+    member = add_member(client, group["id"])
+    common = {key: group[key] for key in ("id", "slug", "name")}
+    for area, entry, is_origin in (
+        ("origin", group["entries"][0], True),
+        ("member", member, False),
+    ):
+        response = client.get(f"/api/areas/{area}/map-set")
+        assert response.status_code == 200, response.text
+        assert response.json() == {**common, "entry_id": entry["id"], "is_origin": is_origin}
+    outside = client.get("/api/areas/outside/map-set")
+    assert outside.status_code == 200 and outside.json() is None
+    assert client.get("/api/areas/missing/map-set").status_code == 404
+
+
+def test_mapset_assets_use_each_published_version_without_switching_service(
+    client, tmp_path, monkeypatch
+):
+    from hashlib import sha256
+
+    from server.db import NavBake, NavObject, PublishedGraph, Room
+
+    monkeypatch.setenv("EUTOPOS_MAPS_ROOT", str(tmp_path))
+    group = create_group(client)
+    member = add_member(client, group["id"])
+    served = object()
+    client.app.state.area_id = "origin"
+    client.app.state.map_version = 1
+    client.app.state.localizer = served
+    grid = {"cell_m": 0.2, "origin": [1, 2], "width": 1, "height": 1, "bits": "AQ=="}
+    content = {"origin": b"glb origin", "member": b"glb member"}
+    with Session(client.engine) as s:
+        version = add_version(s, "member", 2, "candidate")
+        version_id = version.id
+        publish(s, version_id, by=ADMIN)
+        for area_id, data in content.items():
+            row = s.exec(
+                select(MapVersion).where(
+                    MapVersion.area_id == area_id, MapVersion.status == "published"
+                )
+            ).one()
+            folder = tmp_path / area_id / str(row.version)
+            folder.mkdir(parents=True)
+            (folder / "mesh.glb").write_bytes(data)
+            row.path = str(folder)
+            s.add(row)
+        s.add(PublishedGraph(area_id="member", graph={}, walkable=grid, published_by=ADMIN))
+        s.add(Room(area_id="member", name="Test room", x=1, y=2, created_by=ADMIN))
+        s.add(
+            NavObject(
+                area_id="member",
+                name="Test obstacle",
+                shape="box",
+                role="obstacle",
+                cx=1,
+                cy=2,
+                cz=3,
+                sx=1,
+                sy=1,
+                sz=1,
+                yaw_deg=0,
+                created_by=ADMIN,
+            )
+        )
+        digest = sha256(content["member"]).hexdigest()
+        s.add(
+            NavBake(
+                area_id="member",
+                grid=grid,
+                nav_revision=0,
+                mesh_sha256=digest,
+                settings={},
+                recast_version="synthetic",
+                floor_z=3.5,
+                baked_by=ADMIN,
+            )
+        )
+        s.commit()
+
+    for entry in (group["entries"][0], member):
+        area_id = entry["area_id"]
+        url = f"/api/map-set-entries/{entry['id']}"
+        metadata = client.get(f"{url}/assets")
+        assert metadata.status_code == 200, metadata.text
+        body = metadata.json()
+        sha = sha256(content[area_id]).hexdigest()
+        assert body["mesh"] == {"available": True, "sha256": sha}
+        if area_id == "member":
+            assert body["map_version_id"] == version_id
+            assert body["floor_z"] == 3.5
+            assert body["walkable"] == grid
+            assert [r["name"] for r in body["rooms"]] == ["Test room"]
+            assert [o["name"] for o in body["objects"]] == ["Test obstacle"]
+        mesh_url = f"{url}/mesh.glb?version_id={body['map_version_id']}&sha={sha}"
+        mesh = client.get(mesh_url)
+        assert mesh.status_code == 200, mesh.text
+        assert mesh.content == content[area_id]
+        assert mesh.headers["etag"] == f'"{sha}"'
+        assert client.get(mesh_url, headers={"If-None-Match": f'"{sha}"'}).status_code == 304
+
+    assert (
+        client.get(f"/api/map-set-entries/{member['id']}/mesh.glb?version_id=1").status_code == 404
+    )
+    assert client.app.state.area_id == "origin"
+    assert client.app.state.map_version == 1
+    assert client.app.state.localizer is served
+
+
+def test_mapset_assets_keep_member_without_mesh_and_reject_outside_maps(
+    client, tmp_path, monkeypatch
+):
+    monkeypatch.setenv("EUTOPOS_MAPS_ROOT", str(tmp_path / "maps"))
+    group = create_group(client)
+    member = add_member(client, group["id"])
+    version_id = member["published_version"]["id"]
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "mesh.glb").write_bytes(b"not a permitted mesh")
+    with Session(client.engine) as s:
+        version = s.get(MapVersion, version_id)
+        version.path = str(outside)
+        s.commit()
+
+    url = f"/api/map-set-entries/{member['id']}"
+    result = client.get(f"{url}/assets")
+    assert result.status_code == 200, result.text
+    assert result.json()["mesh"] == {"available": False, "sha256": None}
+    assert client.get(f"{url}/mesh.glb?version_id={version_id}").status_code == 404

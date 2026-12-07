@@ -1,0 +1,596 @@
+import { useEffect, useRef, useState } from "react";
+import * as pc from "playcanvas";
+import { Button } from "@/components/ui/button";
+import { EditorCameraControls } from "@/components/editor3d/EditorCameraControls";
+import type { MapSetGrid, NavLinkData, RegistrationFrame } from "@/lib/api";
+import { useT, type TranslationKey } from "@/lib/i18n";
+import { applyPose, dragReleased, poseFromPlayCanvas, poseToPlayCanvas, rotateAboutPivot, type Pose4, type Vec3 } from "@/lib/mapset/pose";
+import { endpointToM } from "@/lib/mapset/links";
+import { residualClass } from "@/lib/mapset/status";
+import type { NavObjectData } from "@/lib/navbake/types";
+import { buildingToPlayCanvas, playCanvasToBuilding } from "@/lib/splatAxes";
+import { cellOn } from "@/lib/walkable";
+
+export type MapSetSelection = { kind: "set" } | { kind: "entry"; entryId: number }
+  | { kind: "link"; linkId: number; end: "a" | "b" | null };
+export type MemberView = {
+  entryId: number;
+  areaId: string;
+  mesh: ArrayBuffer | null;
+  pose: Pose4;
+  pivotG: Vec3;
+  color: string;
+  visible: boolean;
+  locked: boolean;
+  revision: number;
+  rooms: { name: string; x: number; y: number }[];
+  objects?: NavObjectData[];
+  walkable?: { grid: MapSetGrid; bits: Uint8Array } | null;
+  floorZ?: number | null;
+};
+export type MapSetTool = "select" | "move" | "rotate" | "link";
+type Props = {
+  members: MemberView[];
+  links: NavLinkData[];
+  frames: RegistrationFrame[] | null;
+  selected: MapSetSelection | null;
+  tint: boolean;
+  tool: MapSetTool;
+  canEdit: boolean;
+  onSelect(sel: MapSetSelection | null): void;
+  onFlyingChange(flying: boolean): void;
+  onPoseChange(entryId: number, pose: Pose4, done: boolean, revision: number): void;
+  onLinkEndMove(linkId: number, end: "a" | "b", pointM: Vec3): void;
+  onPick(entryId: number, pointM: Vec3): void;
+};
+
+type Rendered = {
+  root: pc.Entity;
+  content: pc.Entity;
+  view?: MemberView;
+  instances: Map<pc.MeshInstance, pc.Material | null>;
+  colored?: pc.StandardMaterial;
+  releaseMesh?(): void;
+  releaseOverlays?(): void;
+};
+
+function setPose(entity: pc.Entity, pose: Pose4) {
+  const { position, eulerY } = poseToPlayCanvas(pose);
+  entity.setLocalPosition(...position);
+  entity.setLocalEulerAngles(0, eulerY, 0);
+}
+
+function position(entity: pc.Entity, point: Vec3) {
+  entity.setLocalPosition(buildingToPlayCanvas(new pc.Vec3(...point)));
+}
+
+function flatMaterial(color: pc.Color, opacity = 1) {
+  const material = new pc.StandardMaterial();
+  material.useLighting = false;
+  material.diffuse.set(0, 0, 0);
+  material.emissive.copy(color);
+  if (opacity < 1) {
+    material.blendType = pc.BLEND_NORMAL;
+    material.opacity = opacity;
+    material.depthWrite = false;
+  }
+  material.update();
+  return material;
+}
+
+function addOverlays(app: pc.Application, root: pc.Entity, view: MemberView, pins: pc.StandardMaterial) {
+  const layer = new pc.Entity("Area overlays");
+  root.addChild(layer);
+  const volume = flatMaterial(new pc.Color(0.43, 0.74, 1), 0.28);
+  for (const object of view.objects ?? []) {
+    const objectNode = new pc.Entity(object.name);
+    objectNode.addComponent("render", { type: "box", material: volume });
+    const [x, y, z] = object.size;
+    objectNode.setLocalScale(x, Math.max(z, 0.025), y);
+    position(objectNode, object.center);
+    objectNode.setLocalEulerAngles(0, object.yaw_deg, 0);
+    objectNode.render!.meshInstances[0].pick = false;
+    layer.addChild(objectNode);
+  }
+  const floorZ = view.floorZ;
+  let texture: pc.Texture | undefined;
+  let paint: pc.StandardMaterial | undefined;
+  let gridMesh: pc.Mesh | undefined;
+  if (floorZ !== undefined && floorZ !== null) {
+    for (const room of view.rooms) {
+      const pin = new pc.Entity(room.name);
+      pin.addComponent("render", { type: "sphere", material: pins });
+      pin.setLocalScale(0.25, 0.25, 0.25);
+      position(pin, [room.x, room.y, floorZ + 0.16]);
+      pin.render!.meshInstances[0].pick = false;
+      layer.addChild(pin);
+    }
+    if (view.walkable) {
+      const { grid: { origin: [x, y], width, height, cell_m }, bits } = view.walkable;
+      texture = new pc.Texture(app.graphicsDevice, {
+        width, height, format: pc.PIXELFORMAT_RGBA8, mipmaps: false,
+        minFilter: pc.FILTER_NEAREST, magFilter: pc.FILTER_NEAREST,
+        addressU: pc.ADDRESS_CLAMP_TO_EDGE, addressV: pc.ADDRESS_CLAMP_TO_EDGE,
+      });
+      const pixels = texture.lock() as Uint8Array;
+      for (let i = 0; i < width * height; i++) {
+        if (cellOn(bits, i)) pixels.set([65, 200, 150, 120], i * 4);
+      }
+      texture.unlock();
+      gridMesh = new pc.Mesh(app.graphicsDevice);
+      const z = floorZ + 0.025, xmax = x + width * cell_m, ymax = y + height * cell_m;
+      gridMesh.setPositions([x, z, -y, xmax, z, -y, xmax, z, -ymax, x, z, -ymax]);
+      gridMesh.setUvs(0, [0, 0, 1, 0, 1, 1, 0, 1]);
+      gridMesh.setIndices([0, 1, 2, 0, 2, 3]);
+      gridMesh.update();
+      paint = flatMaterial(new pc.Color(1, 1, 1), 1);
+      paint.emissiveMap = texture;
+      paint.opacityMap = texture;
+      paint.opacityMapChannel = "a";
+      paint.blendType = pc.BLEND_NORMAL;
+      paint.depthWrite = false;
+      paint.update();
+      const instance = new pc.MeshInstance(gridMesh, paint, layer);
+      instance.pick = false;
+      layer.addComponent("render", { meshInstances: [instance] });
+    }
+  }
+  return () => {
+    layer.destroy();
+    gridMesh?.destroy();
+    texture?.destroy();
+    paint?.destroy();
+    volume.destroy();
+  };
+}
+
+export function MapSetViewport(props: Props) {
+  const t = useT();
+  const canvas = useRef<HTMLCanvasElement>(null);
+  const holder = useRef<HTMLDivElement>(null);
+  const scene = useRef<{ sync(): void; fit(): void }>(null);
+  const current = useRef(props);
+  current.current = props;
+  const [error, setError] = useState<TranslationKey | null>(null);
+
+  useEffect(() => { scene.current?.sync(); }, [props]);
+
+  useEffect(() => {
+    const node = canvas.current, container = holder.current;
+    if (!node || !container) return;
+    let app: pc.Application | undefined;
+    let observer: ResizeObserver | undefined;
+    let picker: pc.Picker | undefined;
+    let gizmos: Record<"move" | "rotate", pc.TransformGizmo> | undefined;
+    let detach: (() => void) | undefined;
+    let pins: pc.StandardMaterial | undefined;
+    let linksMaterial: pc.StandardMaterial | undefined;
+    let frameMaterials: Record<ReturnType<typeof residualClass>, pc.StandardMaterial> | undefined;
+    let frameLayer: pc.Entity | undefined;
+    let renderedFrames: RegistrationFrame[] | null = null;
+    let disposed = false;
+    const records = new Map<number, Rendered>();
+    const hits = new Map<pc.MeshInstance, number>();
+    const linkHits = new Map<pc.MeshInstance, { kind: "link"; linkId: number; end: "a" | "b" }>();
+    const linkNodes = new Map<number, Record<"a" | "b", pc.Entity>>();
+    function clear(record: Rendered) {
+      record.releaseMesh?.();
+      record.releaseOverlays?.();
+      record.colored?.destroy();
+      record.root.destroy();
+    }
+
+    try {
+      const engine = app = new pc.Application(node, { graphicsDeviceOptions: { antialias: true } });
+      engine.setCanvasFillMode(pc.FILLMODE_NONE);
+      engine.setCanvasResolution(pc.RESOLUTION_AUTO);
+      engine.graphicsDevice.maxPixelRatio = Math.min(window.devicePixelRatio, 2);
+      const camera = new pc.Entity("MapSet camera");
+      camera.addComponent("camera", { clearColor: new pc.Color(0.09, 0.098, 0.11), fov: 45, nearClip: 0.05, farClip: 1500 });
+      const cam = camera.camera!;
+      engine.root.addChild(camera);
+      camera.setPosition(12, 12, 12);
+      camera.lookAt(pc.Vec3.ZERO);
+      camera.addComponent("script");
+      const controls = camera.script!.create(EditorCameraControls) as EditorCameraControls;
+      controls.pitchRange = new pc.Vec2(-90, 90);
+      controls.zoomRange = new pc.Vec2(0.4, 500);
+      const light = new pc.Entity("MapSet light");
+      light.addComponent("light", { type: "directional", intensity: 1.15 });
+      light.setEulerAngles(45, 35, 0);
+      engine.root.addChild(light);
+      engine.scene.ambientLight = new pc.Color(0.5, 0.5, 0.5);
+      const roomMaterial = pins = flatMaterial(new pc.Color(1, 0.64, 0.22));
+      const linkColor = new pc.Color(0.48, 0.83, 1);
+      const connectorMaterial = linksMaterial = flatMaterial(linkColor);
+      const colors = frameMaterials = {
+        good: flatMaterial(new pc.Color(0.22, 0.9, 0.52)),
+        fair: flatMaterial(new pc.Color(1, 0.74, 0.2)),
+        outlier: flatMaterial(new pc.Color(0.95, 0.25, 0.29)),
+      };
+      const reader = picker = new pc.Picker(engine, 1, 1, true);
+      controls.on("flying", (flying: boolean) => current.current.onFlyingChange(flying));
+
+      const layer = pc.Gizmo.createLayer(engine);
+      cam.layers = [...cam.layers, layer.id];
+      const move = new pc.TranslateGizmo(cam, layer);
+      const rotate = new pc.RotateGizmo(cam, layer);
+      move.coordSpace = "world";
+      for (const axis of ["x", "z", "xyz", "f"] as const) rotate.enableShape(axis, false);
+      gizmos = { move, rotate };
+      type Attachment = {
+        selection: { kind: "entry"; entryId: number } | { kind: "link"; linkId: number; end: "a" | "b" };
+        entity: pc.Entity;
+        mode: "move" | "rotate";
+      };
+      let attached: Attachment | null = null;
+      type Drag = Attachment & {
+        pointerId: number;
+        member?: MemberView;
+        tool: MapSetTool;
+        selected: MapSetSelection | null;
+      };
+      let dragging: Drag | null = null;
+      let pointerId: number | null = null;
+      let releasedId: number | null = null;
+      let ignoreClick = false;
+
+      function interrupted(gesture: Drag) {
+        const { canEdit, selected, tool } = current.current;
+        return !canEdit || selected !== gesture.selected || tool !== gesture.tool;
+      }
+
+      for (const mode of ["move", "rotate"] as const) {
+        const gizmo = gizmos[mode];
+        gizmo.size = 0.8;
+        gizmo.on(pc.TransformGizmo.EVENT_TRANSFORMSTART, () => {
+          if (attached?.mode !== mode || !current.current.canEdit || pointerId === null) return;
+          const selection = attached.selection;
+          const member = selection.kind === "entry" ? records.get(selection.entryId)?.view : undefined;
+          if (selection.kind === "entry" && !member) return;
+          const { tool, selected } = current.current;
+          dragging = { ...attached, pointerId, member, tool, selected };
+          ignoreClick = true;
+          controls.enabled = false;
+        });
+        gizmo.on(pc.TransformGizmo.EVENT_TRANSFORMEND, () => {
+          if (!dragging || dragging.mode !== mode) return;
+          const gesture = dragging;
+          dragging = null;
+          controls.enabled = true;
+          if (disposed) return;
+          if (!dragReleased(gesture.pointerId, releasedId, disposed, interrupted(gesture))) {
+            sync();
+            return;
+          }
+          const { entity, selection, member } = gesture;
+          const point = entity.getPosition();
+          if (selection.kind === "link") {
+            const g = playCanvasToBuilding(point);
+            current.current.onLinkEndMove(selection.linkId, selection.end, [g.x, g.y, g.z]);
+          } else if (member) {
+            const q = entity.getRotation();
+            const handle = poseFromPlayCanvas([point.x, point.y, point.z], [q.x, q.y, q.z, q.w]);
+            const next = mode === "rotate"
+              ? rotateAboutPivot(member.pose, member.pivotG, handle.yaw_deg) : member.pose;
+            const [x, y, z] = applyPose(next, member.pivotG);
+            current.current.onPoseChange(selection.entryId, {
+              ...next, tx: next.tx + (handle.tx - x), ty: next.ty + (handle.ty - y), tz: next.tz + (handle.tz - z),
+            }, true, member.revision);
+          }
+        });
+      }
+      observer = new ResizeObserver(([entry]) => {
+        if (!disposed && entry.contentRect.width > 0 && entry.contentRect.height > 0) {
+          engine.resizeCanvas(entry.contentRect.width, entry.contentRect.height);
+        }
+      });
+      observer.observe(container);
+
+      function fit() {
+        let bounds: pc.BoundingBox | undefined;
+        for (const record of records.values()) {
+          if (!record.root.enabled) continue;
+          for (const inst of record.instances.keys()) {
+            if (bounds) bounds.add(inst.aabb);
+            else bounds = inst.aabb.clone();
+          }
+        }
+        if (!bounds) return;
+        const { center, halfExtents } = bounds;
+        const size = Math.max(3, halfExtents.length() * 2.8);
+        controls.reset(center, center.clone().add(new pc.Vec3(0.6, 1, 0.8).normalize().mulScalar(size)));
+      }
+
+      function addLinkEnd(link: NavLinkData, end: "a" | "b") {
+        const marker = new pc.Entity(link.name);
+        marker.addComponent("render", { type: "sphere", material: connectorMaterial });
+        marker.setLocalScale(0.30, 0.30, 0.30);
+        linkHits.set(marker.render!.meshInstances[0], { kind: "link", linkId: link.id, end });
+        engine.root.addChild(marker);
+        return marker;
+      }
+
+      function syncLinks(members: MemberView[], links: NavLinkData[], tool: MapSetTool) {
+        const areaViews = new Map(members.map((m) => [m.areaId, m]));
+        const active = new Set(links.map((link) => link.id));
+        for (const [id, nodes] of linkNodes) {
+          if (active.has(id)) continue;
+          for (const node of Object.values(nodes)) {
+            linkHits.delete(node.render!.meshInstances[0]);
+            node.destroy();
+          }
+          linkNodes.delete(id);
+        }
+        for (const link of links) {
+          let nodes = linkNodes.get(link.id);
+          if (!nodes) {
+            nodes = { a: addLinkEnd(link, "a"), b: addLinkEnd(link, "b") };
+            linkNodes.set(link.id, nodes);
+          }
+          for (const end of ["a", "b"] as const) {
+            const member = areaViews.get(link[end].area_id);
+            const node = nodes[end];
+            node.enabled = !!member?.visible;
+            node.render!.meshInstances[0].pick = tool !== "link";
+            if (member && dragging?.entity !== node) position(node, endpointToM(link[end], member.pose));
+          }
+        }
+      }
+
+      engine.on("update", () => {
+        for (const { a, b } of linkNodes.values()) {
+          if (a.enabled && b.enabled) engine.drawLine(a.getPosition(), b.getPosition(), linkColor);
+        }
+      });
+
+      let framed = false;
+      function loadMesh(record: Rendered, data: ArrayBuffer, id: number) {
+        const url = URL.createObjectURL(new Blob([data], { type: "model/gltf-binary" }));
+        let cancelled = false;
+        let entity: pc.Entity | undefined;
+        let asset: pc.Asset | undefined;
+        function unload(item: pc.Asset) {
+          item.unload();
+          engine.assets.remove(item);
+        }
+        record.releaseMesh = () => {
+          cancelled = true;
+          URL.revokeObjectURL(url);
+          for (const inst of record.instances.keys()) hits.delete(inst);
+          record.instances.clear();
+          entity?.destroy();
+          if (asset) unload(asset);
+        };
+        engine.assets.loadFromUrlAndFilename(url, "mesh.glb", "container", (err, loaded) => {
+          URL.revokeObjectURL(url);
+          if (disposed || cancelled) {
+            if (loaded && !disposed) unload(loaded);
+            return;
+          }
+          asset = loaded;
+          if (err || !loaded?.resource) {
+            setError("editor3d.mapset.viewportError");
+            return;
+          }
+          try {
+            entity = (loaded.resource as pc.ContainerResource).instantiateRenderEntity();
+            record.content.addChild(entity);
+            for (const render of entity.findComponents("render") as pc.RenderComponent[]) {
+              for (const inst of render.meshInstances) {
+                hits.set(inst, id);
+                record.instances.set(inst, inst.material);
+              }
+            }
+            sync();
+            if (!framed) {
+              fit();
+              framed = true;
+            }
+          } catch {
+            setError("editor3d.mapset.viewportError");
+          }
+        });
+      }
+
+      function sync() {
+        const { members, tint, frames, selected, tool, canEdit, links } = current.current;
+        if (dragging && interrupted(dragging)) discardDrag();
+        if (frames !== renderedFrames) {
+          renderedFrames = frames;
+          frameLayer?.destroy();
+          frameLayer = new pc.Entity("Registration frames");
+          engine.root.addChild(frameLayer);
+          // ponytail: server membatasi 200 titik. Batch mesh bila frame overlay menekan waktu render.
+          for (const frame of frames ?? []) {
+            const marker = new pc.Entity(frame.name);
+            marker.addComponent("render", { type: "sphere", material: colors[residualClass(frame)] });
+            marker.setLocalScale(0.13, 0.13, 0.13);
+            position(marker, frame.position_m);
+            marker.render!.meshInstances[0].pick = false;
+            frameLayer.addChild(marker);
+          }
+        }
+        const active = new Set(members.map((view) => view.entryId));
+        for (const [id, record] of records) {
+          if (active.has(id)) continue;
+          clear(record);
+          records.delete(id);
+        }
+        for (const view of members) {
+          let record = records.get(view.entryId);
+          if (!record) {
+            const root = new pc.Entity(view.areaId);
+            engine.root.addChild(root);
+            const content = new pc.Entity("member-content");
+            root.addChild(content);
+            record = { root, content, instances: new Map() };
+            records.set(view.entryId, record);
+          }
+          const before = record.view;
+          record.view = view;
+          record.root.enabled = view.visible;
+          if (dragging?.entity !== record.root) {
+            // Root berada di poros. Anak tetap memakai koordinat scan asli dalam G.
+            const [tx, ty, tz] = applyPose(view.pose, view.pivotG);
+            setPose(record.root, { ...view.pose, tx, ty, tz });
+            position(record.content, [-view.pivotG[0], -view.pivotG[1], -view.pivotG[2]]);
+          }
+          if (before?.mesh !== view.mesh) {
+            record.releaseMesh?.();
+            record.releaseMesh = undefined;
+            if (view.mesh) loadMesh(record, view.mesh, view.entryId);
+          }
+          if (!before || before.rooms !== view.rooms || before.objects !== view.objects ||
+              before.walkable !== view.walkable || before.floorZ !== view.floorZ) {
+            record.releaseOverlays?.();
+            record.releaseOverlays = addOverlays(engine, record.content, view, roomMaterial);
+          }
+          if (tint && (!record.colored || before?.color !== view.color)) {
+            const prior = record.colored;
+            record.colored = flatMaterial(new pc.Color().fromString(view.color));
+            for (const inst of record.instances.keys()) inst.material = record.colored;
+            prior?.destroy();
+          }
+          for (const [inst, original] of record.instances) {
+            const material = tint && record.colored ? record.colored : original;
+            if (inst.material !== material) inst.material = material;
+          }
+        }
+        syncLinks(members, links, tool);
+        if (!dragging && gizmos) {
+          let next: Attachment | null = null;
+          if (canEdit && selected?.kind === "entry" && (tool === "move" || tool === "rotate")) {
+            const record = records.get(selected.entryId);
+            if (record?.root.enabled && !record.view?.locked && record.instances.size > 0) {
+              next = { entity: record.root, mode: tool, selection: selected };
+            }
+          } else if (canEdit && tool !== "link" && selected?.kind === "link" && selected.end) {
+            const entity = linkNodes.get(selected.linkId)?.[selected.end];
+            if (entity?.enabled) next = { entity, mode: "move", selection: { ...selected, end: selected.end } };
+          }
+          if (attached?.entity !== next?.entity || attached?.mode !== next?.mode) {
+            if (attached) gizmos[attached.mode].detach();
+            if (next) gizmos[next.mode].attach(next.entity);
+            attached = next;
+          }
+        }
+      }
+
+      let down: { x: number; y: number } | null = null;
+      let reading = false;
+      const onDown = (event: PointerEvent) => {
+        down = event.button === 0 && !event.altKey && event.isPrimary ? { x: event.offsetX, y: event.offsetY } : null;
+        if (!down) return;
+        pointerId = event.pointerId;
+        ignoreClick = false;
+      };
+      const onUp = async (event: PointerEvent) => {
+        const start = down;
+        down = null;
+        if (!start || reading || ignoreClick || event.button !== 0 || event.altKey ||
+            Math.hypot(event.offsetX - start.x, event.offsetY - start.y) > 4) return;
+        const x = Math.floor(event.offsetX), y = Math.floor(event.offsetY);
+        const width = node.clientWidth, height = node.clientHeight;
+        if (x < 0 || x >= width || y < 0 || y >= height) return;
+        reading = true;
+        try {
+          reader.resize(width, height);
+          const world = engine.scene.layers.getLayerById(pc.LAYERID_WORLD)!;
+          reader.prepare(cam, engine.scene, [world]);
+          const [hit] = await reader.getSelectionAsync(x, y);
+          if (disposed) return;
+          const id = hit instanceof pc.MeshInstance ? hits.get(hit) : undefined;
+          const end = hit instanceof pc.MeshInstance ? linkHits.get(hit) : undefined;
+          if (current.current.tool === "link") {
+            if (!current.current.canEdit || id === undefined) return;
+            const point = await reader.getWorldPointAsync(x, y);
+            if (disposed || !point || current.current.tool !== "link") return;
+            const g = playCanvasToBuilding(point);
+            current.current.onPick(id, [g.x, g.y, g.z]);
+          } else {
+            current.current.onSelect(end ?? (id === undefined ? null : { kind: "entry", entryId: id }));
+          }
+        } catch {
+          if (!disposed) setError("editor3d.mapset.pickError");
+        } finally {
+          reading = false;
+        }
+      };
+      function captureRelease(event: PointerEvent) {
+        if (event.button !== 0 || event.pointerId !== pointerId) return;
+        releasedId = event.pointerId;
+        pointerId = null;
+        // Listener PlayCanvas menerima pointerup pada fase bubble.
+        setTimeout(() => { if (releasedId === event.pointerId) releasedId = null; }, 0);
+      }
+
+      function discardDrag() {
+        const mode = dragging?.mode;
+        dragging = null;
+        pointerId = null;
+        releasedId = null;
+        down = null;
+        if (!mode) return;
+        controls.enabled = true;
+        // Detach memicu transform:end sintetis. Hapus seretan dulu, lalu pulihkan pose tersimpan.
+        attached = null;
+        gizmos?.[mode].detach();
+      }
+
+      function cancelDrag(event: Event) {
+        if (event instanceof PointerEvent && event.pointerId !== pointerId &&
+            event.pointerId !== dragging?.pointerId) return;
+        discardDrag();
+        sync();
+      }
+
+      node.addEventListener("pointerdown", onDown, true);
+      node.addEventListener("pointerup", captureRelease, true);
+      node.addEventListener("pointerup", onUp);
+      node.addEventListener("pointercancel", cancelDrag);
+      node.addEventListener("lostpointercapture", cancelDrag);
+      window.addEventListener("blur", cancelDrag);
+      detach = () => {
+        node.removeEventListener("pointerdown", onDown, true);
+        node.removeEventListener("pointerup", captureRelease, true);
+        node.removeEventListener("pointerup", onUp);
+        node.removeEventListener("pointercancel", cancelDrag);
+        node.removeEventListener("lostpointercapture", cancelDrag);
+        window.removeEventListener("blur", cancelDrag);
+      };
+      scene.current = { sync, fit };
+      sync();
+      engine.start();
+    } catch {
+      setError("editor3d.mapset.viewportError");
+    }
+    return () => {
+      disposed = true;
+      observer?.disconnect();
+      detach?.();
+      picker?.destroy();
+      if (gizmos) for (const gizmo of Object.values(gizmos)) gizmo.destroy();
+      scene.current = null;
+      for (const record of records.values()) clear(record);
+      pins?.destroy();
+      frameLayer?.destroy();
+      if (frameMaterials) for (const material of Object.values(frameMaterials)) material.destroy();
+      for (const nodes of linkNodes.values()) for (const node of Object.values(nodes)) node.destroy();
+      linksMaterial?.destroy();
+      app?.destroy();
+    };
+  }, []);
+
+  return (
+    <div ref={holder} className="editor-scene" aria-label={t("editor3d.ui.viewport")}>
+      <canvas ref={canvas} className="block h-full w-full touch-none" aria-label={t("editor3d.ui.viewport")} />
+      <div className="editor-scene-top">
+        <div className="editor-scene-tools">
+          <Button size="sm" variant="outline" onClick={() => scene.current?.fit()}>{t("editor3d.mapset.fit")}</Button>
+        </div>
+        {error && <p role="alert" className="editor-panel-error">{t(error)}</p>}
+      </div>
+    </div>
+  );
+}

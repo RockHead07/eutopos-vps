@@ -1,4 +1,5 @@
 import type { Building } from "./buildings";
+import type { Pose4, Vec3 } from "./mapset/pose";
 import type { GridGeom, NavObjectData, NavParams } from "./navbake/types";
 import type { BakeOutput } from "./navbake/bake";
 export type { Building };
@@ -648,6 +649,118 @@ export const calibrationApi = {
     call<AlignmentRow[]>(`/api/versions/${versionId}/alignments`),
   revert: (alignmentId: number, base: number | null) =>
     call<ApplyResult>(`/api/alignments/${alignmentId}/revert`, post({ base_alignment_id: base })),
+};
+
+export type Freshness = "ok" | "no_published_version" | "no_alignment" | "version_changed"
+  | "alignment_changed" | "no_pose" | "reference_changed";
+export type MapSetPose = Pose4 & {
+  id: number;
+  source: "origin" | "registration" | "manual" | "revert";
+  status: "proposed" | "applied" | "superseded";
+  map_version_id: number;
+  stats: Record<string, unknown>;
+  created_by: string;
+  created_at: string;
+  applied_at: string | null;
+};
+export type RegistrationFrame = { name: string; position_m: Vec3; residual_m: number | null; inlier: boolean };
+export type Registration = {
+  id: number;
+  entry_id: number;
+  map_version_id: number;
+  status: "queued" | "running" | "done" | "failed";
+  progress: number;
+  error: string | null;
+  summary: {
+    target_area_id?: string | null;
+    pairs?: number;
+    inliers?: number;
+    median_residual_m?: number | null;
+    spread_m?: number;
+    tilt_deg_median?: number | null;
+    reasons?: string[];
+    warnings?: string[];
+    per_target?: unknown[];
+    frames?: RegistrationFrame[];
+    skipped?: { area_id: string; freshness: Freshness }[];
+  };
+  created_at: string;
+  started_at: string | null;
+  finished_at: string | null;
+  result_pose_id: number | null;
+};
+export type MapSetEntry = {
+  id: number;
+  area_id: string;
+  label: string;
+  is_origin: boolean;
+  revision: number;
+  published_version: { id: number; version: number } | null;
+  freshness: Freshness;
+  applied: MapSetPose | null;
+  proposed: MapSetPose | null;
+  registration: Pick<Registration, "id" | "status" | "progress" | "error"> | null;
+};
+export type MapSetDetail = {
+  id: number; slug: string; name: string; building_id: number; origin_area_id: string; entries: MapSetEntry[];
+};
+export type MapSetSummary = { id: number; slug: string; name: string; origin_area_id: string; entry_count: number };
+export type MapSetGrid = Pick<WalkableData, "cell_m" | "origin" | "width" | "height" | "bits">;
+export type MapSetAssets = {
+  map_version_id: number | null;
+  mesh: { available: boolean; sha256: string | null };
+  floor_z: number | null;
+  rooms: Room[];
+  objects: NavObjectData[];
+  walkable: MapSetGrid | null;
+};
+export type AreaMapSet = { id: number; slug: string; name: string; entry_id: number; is_origin: boolean };
+export type LinkEndpoint = { area_id: string; x: number; y: number; z: number };
+export type NavLinkData = {
+  id: number; name: string; kind: "stairs" | "elevator"; a: LinkEndpoint; b: LinkEndpoint;
+  bidirectional: boolean; cost_factor: number;
+};
+type LinkPatch = Partial<Omit<NavLinkData, "id" | "a" | "b">> & { a?: Partial<LinkEndpoint>; b?: Partial<LinkEndpoint> };
+
+const mapset = (id: number) => `/api/map-sets/${id}`;
+const mapsetBuilding = (id: number) => `/api/buildings/${id}/map-sets`;
+const mapsetEntry = (id: number) => `/api/map-set-entries/${id}`;
+const mapsetPose = (id: number) => `/api/map-set-poses/${id}`;
+const mapsetLink = (id: number) => `/api/map-set-links/${id}`;
+export const mapsetApi = {
+  list: (buildingId: number) => call<MapSetSummary[]>(mapsetBuilding(buildingId)),
+  create: (buildingId: number, body: { slug: string; name: string; origin_area_id: string; origin_label: string }) =>
+    call<MapSetDetail>(mapsetBuilding(buildingId), post(body)),
+  get: (id: number) => call<MapSetDetail>(mapset(id)),
+  remove: (id: number) => call<void>(mapset(id), { method: "DELETE" }),
+  addEntry: (id: number, body: { area_id: string; label: string }) =>
+    call<MapSetEntry>(`${mapset(id)}/entries`, post(body)),
+  renameEntry: (entryId: number, label: string) =>
+    call<MapSetEntry>(mapsetEntry(entryId), { method: "PATCH", body: JSON.stringify({ label }) }),
+  removeEntry: (entryId: number) => call<void>(mapsetEntry(entryId), { method: "DELETE" }),
+  savePose: (entryId: number, pose: Pose4, revision: number) => call<MapSetEntry>(`${mapsetEntry(entryId)}/pose`, {
+    method: "PUT", body: JSON.stringify({ ...pose, revision }),
+  }),
+  poses: (entryId: number) => call<MapSetPose[]>(`${mapsetEntry(entryId)}/poses`),
+  assets: (entryId: number, signal: AbortSignal) =>
+    call<MapSetAssets>(`${mapsetEntry(entryId)}/assets`, { signal }),
+  meshUrl: (entryId: number, versionId: number, sha: string) =>
+    `${mapsetEntry(entryId)}/mesh.glb?version_id=${versionId}&sha=${encodeURIComponent(sha)}`,
+  applyPose: (poseId: number, revision: number) => call<MapSetEntry>(`${mapsetPose(poseId)}/apply`, post({ revision })),
+  revertPose: (poseId: number, revision: number) => call<MapSetEntry>(`${mapsetPose(poseId)}/revert`, post({ revision })),
+  register: (entryId: number, mapVersionId?: number) =>
+    call<Registration>(`${mapsetEntry(entryId)}/register`, post({ map_version_id: mapVersionId })),
+  registration: (entryId: number) => call<Registration | null>(`${mapsetEntry(entryId)}/registration`),
+  switchOrigin: (entryId: number, mapVersionId: number, revision: number) =>
+    call<{ entry: MapSetEntry; reload: "not_needed" | "started"; warning: string | null }>(
+      `${mapsetEntry(entryId)}/origin-version`, post({ map_version_id: mapVersionId, revision }),
+    ),
+  links: (id: number) => call<NavLinkData[]>(`${mapset(id)}/links`),
+  addLink: (id: number, body: Omit<NavLinkData, "id">) => call<NavLinkData>(`${mapset(id)}/links`, post(body)),
+  editLink: (linkId: number, patch: LinkPatch) =>
+    call<NavLinkData>(mapsetLink(linkId), { method: "PATCH", body: JSON.stringify(patch) }),
+  removeLink: (linkId: number) => call<void>(mapsetLink(linkId), { method: "DELETE" }),
+  areaMapSet: (areaId: string) => call<AreaMapSet | null>(`${area(areaId)}/map-set`),
 };
 
 export const api = {

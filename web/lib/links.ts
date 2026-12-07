@@ -12,5 +12,6 @@ export const LINKS: NavLink[] = [
   { href: "/", labelKey: "nav.overview", icon: "overview", match: (p: string) => p === "/" },
   { href: "/jobs/", labelKey: "nav.jobs", icon: "stack", match: (p: string) => p.startsWith("/job") },
   { href: "/new/", labelKey: "nav.newSession", icon: "new-session", match: (p: string) => p.startsWith("/new") },
-  { href: "/maps/", labelKey: "nav.mapVersions", icon: "map-versions", match: (p: string) => p.startsWith("/maps") },
+  { href: "/maps/", labelKey: "nav.mapVersions", icon: "map-versions", match: (p: string) => p === "/maps" || p.startsWith("/maps/") },
+  { href: "/mapsets/", labelKey: "nav.mapSets", icon: "stack", match: (p: string) => /^\/mapsets?(?:\/|$)/.test(p) },
 ];

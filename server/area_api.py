@@ -2,22 +2,28 @@
 
 Spesifikasi `docs/specs/2026-10-21-dashboard-rute-otomatis-design.md` bagian 5 dan 6. Semua
 endpoint di bawah /api (Cloudflare Access + JWT); menulis dan menerbitkan hanya admin. Graf dasar
-diturunkan dari jalur kamera versi peta yang dilayani; ruangan, editan, dan graf terbit di database.
+diturunkan dari jalur kamera versi area yang dibuka; ruangan, editan, dan graf terbit di database.
 """
 
 import hashlib
 import json
 import math
+from contextlib import nullcontext
+from dataclasses import dataclass
 from datetime import UTC, datetime
+from functools import lru_cache
 from pathlib import Path
+from threading import Lock
 from typing import Annotated
+from weakref import finalize
 
 import numpy as np
+import pycolmap
 from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel, Field, StringConstraints
-from sqlmodel import select
+from sqlmodel import Session, select
 
-from server import auth, floorplan, navgraph, navmesh, routegraph, uploads, walkable
+from server import alignment, auth, floorplan, navgraph, navmesh, routegraph, uploads, walkable
 from server.db import (
     AreaNav,
     MapVersion,
@@ -30,10 +36,20 @@ from server.db import (
     iso_utc,
 )
 from server.floorplan import to_building
+from server.pipeline import run_dir
 
 router = APIRouter()
 _cache: dict = {}
 _sha_cache: dict[tuple[str, int, int], str] = {}
+_model_load_lock = Lock()
+
+
+@dataclass(frozen=True)
+class AreaModel:
+    model: pycolmap.Reconstruction
+    align: dict | None
+    version_id: int | None
+
 
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
 XY = Annotated[list[float], Field(min_length=2, max_length=2)]
@@ -61,15 +77,61 @@ def clear_cache() -> None:
     _sha_cache.clear()
 
 
-def _area(request: Request, area_id: str):
+def _served_version(s: Session, area_id: str, number: int | None) -> MapVersion | None:
+    if number is None:
+        return None
+    return s.exec(
+        select(MapVersion).where(MapVersion.area_id == area_id, MapVersion.version == number)
+    ).first()
+
+
+def _drop_model_cache(model_id: int) -> None:
+    for key in tuple(_cache):
+        if key[0] == model_id:
+            _cache.pop(key, None)
+
+
+@lru_cache(maxsize=2)
+def _read_model(
+    version_id: int, path: Path, stamps: tuple[tuple[str, int], ...]
+) -> pycolmap.Reconstruction:
+    # ponytail: cache dua model luar layanan. Ukur RSS sebelum memilih batas berbasis byte.
+    model = pycolmap.Reconstruction(path)
+    finalize(model, _drop_model_cache, id(model))
+    return model
+
+
+def _area(request: Request, s: Session, area_id: str) -> AreaModel:
     st = request.app.state
-    if area_id != getattr(st, "area_id", None) or getattr(st, "localizer", None) is None:
-        raise HTTPException(409, f"area not served: {area_id}")
-    return st.localizer
+    if area_id == getattr(st, "area_id", None):
+        with getattr(st, "lock", nullcontext()):
+            served = area_id == getattr(st, "area_id", None)
+            localizer, number = getattr(st, "localizer", None), getattr(st, "map_version", None)
+        if served and localizer is not None:
+            version = _served_version(s, area_id, number)
+            return AreaModel(localizer.model, localizer.align, version.id if version else None)
+
+    version = active_version(s, area_id)
+    if version is None:
+        raise HTTPException(409, "area has no published version")
+    root = navgraph.maps_root().resolve()
+    path = (run_dir(Path(version.path)) / "sfm").resolve()
+    try:
+        if not path.is_relative_to(root):
+            raise FileNotFoundError(path)
+        files = sorted(p for p in path.iterdir() if p.suffix in {".bin", ".txt"} and p.is_file())
+        if any(not p.resolve().is_relative_to(root) for p in files):
+            raise FileNotFoundError(path)
+        stamps = tuple((p.name, p.stat().st_mtime_ns) for p in files)
+        with _model_load_lock:
+            model = _read_model(version.id, path, stamps)
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise HTTPException(409, "map files are missing") from exc
+    return AreaModel(model, alignment.version_alignment(s, version, root), version.id)
 
 
-def _aligned(request: Request, area_id: str):
-    loc = _area(request, area_id)
+def _aligned(request: Request, s: Session, area_id: str) -> AreaModel:
+    loc = _area(request, s, area_id)
     if loc.align is None:
         raise HTTPException(409, "map version not aligned")
     return loc
@@ -84,9 +146,14 @@ def _write(request: Request, user: str) -> None:
         raise HTTPException(403, "only admins can change rooms and routes")
 
 
+def _cache_key(kind, area_id, loc) -> tuple:
+    version_id = getattr(loc, "version_id", None)
+    return id(loc.model), kind, area_id, version_id, json.dumps(loc.align, sort_keys=True)
+
+
 def _sequences(area_id: str, loc) -> list[list[tuple[float, float]]]:
     """Urutan pusat kamera (urut nama frame) di G, dipotong bila loncat; di-cache."""
-    key = ("seq", area_id, json.dumps(loc.align, sort_keys=True), len(loc.model.images))
+    key = _cache_key("seq", area_id, loc)
     if key not in _cache:
         imgs = sorted(loc.model.images.values(), key=lambda im: im.name)
         seqs = []
@@ -100,7 +167,7 @@ def _sequences(area_id: str, loc) -> list[list[tuple[float, float]]]:
 
 def base_graph(area_id: str, loc) -> routegraph.Graph:
     """Graf dasar dari urutan kamera, di-cache per area dan align.json."""
-    key = ("graph", area_id, json.dumps(loc.align, sort_keys=True), len(loc.model.images))
+    key = _cache_key("graph", area_id, loc)
     if key not in _cache:
         _cache[key] = routegraph.build_base_graph(_sequences(area_id, loc))
     return _cache[key]
@@ -127,7 +194,7 @@ def _draft(s, area_id: str, loc):
 
 @router.get("/api/areas/{area_id}/graph")
 def get_graph(area_id: str, request: Request, user: uploads.User, s: uploads.DB) -> dict:
-    loc = _aligned(request, area_id)
+    loc = _aligned(request, s, area_id)
     base, nav, warnings, unmatched = _draft(s, area_id, loc)
     pub = s.get(PublishedGraph, area_id)
     return {
@@ -150,7 +217,7 @@ def _unique_name(s, area_id: str, name: str, room_id: int | None = None) -> None
 @router.post("/api/areas/{area_id}/rooms", status_code=201)
 def add_room(area_id: str, body: RoomIn, request: Request, user: uploads.User, s: uploads.DB):
     _write(request, user)
-    _area(request, area_id)
+    _area(request, s, area_id)
     _unique_name(s, area_id, body.name)
     room = Room(area_id=area_id, name=body.name, x=body.x, y=body.y, created_by=user)
     s.add(room)
@@ -212,7 +279,7 @@ def _grid(s, area_id: str, loc) -> walkable.Grid:
     rows = [{"mode": r.mode, "radius": r.radius, "points": r.points} for r in _strokes(s, area_id)]
     # Isi goresan ikut kunci: id bisa dipakai ulang setelah hapus (sqlite), id saja tidak cukup.
     digest = hashlib.sha1(json.dumps(rows).encode()).hexdigest()
-    key = ("grid", area_id, json.dumps(loc.align, sort_keys=True), len(loc.model.images), digest)
+    key = (*_cache_key("grid", area_id, loc), digest)
     if key not in _cache:
         bounds = plan_bounds(area_id, loc)
         try:
@@ -222,18 +289,34 @@ def _grid(s, area_id: str, loc) -> walkable.Grid:
     return _cache[key]
 
 
-def active_mesh(request: Request, s, area_id: str) -> Path | None:
-    """Jalur berkas mesh.glb untuk versi peta yang sedang dilayani, atau None bila tidak ada."""
-    ver_num = getattr(request.app.state, "map_version", None)
-    if ver_num is None:
+def version_mesh(version: MapVersion | None, *, check_root: bool = True) -> Path | None:
+    """Jalur GLB versi terpilih, dibatasi ke akar peta untuk aset editor luar layanan."""
+    if version is None:
         return None
-    ver = s.exec(
-        select(MapVersion).where(MapVersion.area_id == area_id, MapVersion.version == ver_num)
-    ).first()
-    if ver is None:
-        return None
-    path = navmesh.mesh_path(ver.path)
+    path = navmesh.mesh_path(version.path)
+    if check_root:
+        path = path.resolve()
+        if not path.is_relative_to(navgraph.maps_root().resolve()):
+            return None
     return path if path.is_file() else None
+
+
+def served_mesh(request: Request, s: Session, area_id: str) -> Path | None:
+    """Jalur mesh versi yang digunakan layanan publik."""
+    version = _served_version(s, area_id, getattr(request.app.state, "map_version", None))
+    return version_mesh(version, check_root=False)
+
+
+def active_mesh(
+    request: Request, s: Session, area_id: str, *, version_id: int | None = None
+) -> Path | None:
+    """Jalur mesh editor, memakai versi model yang telah dipilih bila tersedia."""
+    served = area_id == getattr(request.app.state, "area_id", None)
+    if version_id is not None:
+        return version_mesh(s.get(MapVersion, version_id), check_root=not served)
+    if served:
+        return served_mesh(request, s, area_id)
+    return version_mesh(active_version(s, area_id))
 
 
 def mesh_sha(path: Path) -> str:
@@ -263,7 +346,7 @@ def bake_state(s, request: Request, area_id: str, loc) -> tuple[str, walkable.Gr
     current_rev = nav.nav_revision if nav is not None else 0
     if bake.nav_revision < current_rev:
         return "stale", decoded
-    mesh = active_mesh(request, s, area_id)
+    mesh = active_mesh(request, s, area_id, version_id=loc.version_id)
     if mesh is None or bake.mesh_sha256 != mesh_sha(mesh):
         return "stale", decoded
     expected = expected_grid(area_id, loc)
@@ -287,7 +370,7 @@ def active_grid(s, request: Request, area_id: str, loc) -> walkable.Grid:
 
 @router.get("/api/areas/{area_id}/walkable")
 def get_walkable(area_id: str, request: Request, user: uploads.User, s: uploads.DB) -> dict:
-    loc = _aligned(request, area_id)
+    loc = _aligned(request, s, area_id)
     nav = s.get(AreaNav, area_id)
     source = nav.walkable_source if nav is not None else "scan"
     revision = nav.nav_revision if nav is not None else 0
@@ -315,7 +398,7 @@ def get_walkable(area_id: str, request: Request, user: uploads.User, s: uploads.
 
 @router.post("/api/areas/{area_id}/route")
 def test_route(area_id: str, body: RouteIn, request: Request, user: uploads.User, s: uploads.DB):
-    loc = _aligned(request, area_id)
+    loc = _aligned(request, s, area_id)
     room = _room(s, area_id, body.room_id)
     route = walkable.plan_route(
         active_grid(s, request, area_id, loc), tuple(body.start), (room.x, room.y)
@@ -326,7 +409,7 @@ def test_route(area_id: str, body: RouteIn, request: Request, user: uploads.User
 @router.post("/api/areas/{area_id}/publish-graph")
 def publish_graph(area_id: str, request: Request, user: uploads.User, s: uploads.DB) -> dict:
     _write(request, user)
-    loc = _aligned(request, area_id)
+    loc = _aligned(request, s, area_id)
     base, nav, _, _ = _draft(s, area_id, loc)  # graf lama tetap diterbitkan untuk APK lama
     if not base["edges"]:
         raise HTTPException(409, "no route graph to publish: the scan path is empty")
@@ -357,16 +440,16 @@ def publish_graph(area_id: str, request: Request, user: uploads.User, s: uploads
 
 def _scene(area_id: str, loc):
     """Pusat kamera (urut nama), titik, dan peta 2D di G; di-cache per area dan align.json."""
-    key = ("scene", area_id, json.dumps(loc.align, sort_keys=True), len(loc.model.images))
+    key = _cache_key("scene", area_id, loc)
     if key not in _cache:
         m = loc.align["meter_from_model"]
-        imgs = sorted(loc.model.images.values(), key=lambda im: im.name)
-        cams = to_building(np.array([im.projection_center() for im in imgs]).reshape(-1, 3), m)
-        pts = list(loc.model.points3D.values())
-        xyz = to_building(np.array([p.xyz for p in pts]).reshape(-1, 3), m)
-        rgb = np.array([p.color for p in pts]).reshape(-1, 3)
-        png, meta = floorplan.render_floorplan(xyz, cams)
-        _cache[key] = {"imgs": imgs, "cams": cams, "xyz": xyz, "rgb": rgb, "png": png, "meta": meta}
+        ids = sorted(loc.model.images, key=lambda image_id: loc.model.images[image_id].name)
+        centers = np.array([loc.model.images[image_id].projection_center() for image_id in ids])
+        cams = to_building(centers.reshape(-1, 3), m)
+        xyz = to_building(np.array([p.xyz for p in loc.model.points3D.values()]).reshape(-1, 3), m)
+        _, meta = floorplan.render_floorplan(xyz, cams)
+        # Simpan id, supaya cache adegan tidak ikut menahan objek SfM dalam memori.
+        _cache[key] = {"image_ids": ids, "cams": cams, "meta": meta}
     return _cache[key]
 
 
@@ -374,18 +457,23 @@ def _scene(area_id: str, loc):
 def get_photo(
     area_id: str, x: float, y: float, request: Request, user: uploads.User, s: uploads.DB
 ) -> Response:
-    loc = _aligned(request, area_id)
+    loc = _aligned(request, s, area_id)
     sc = _scene(area_id, loc)
-    v = active_version(s, area_id)
+    v = s.get(MapVersion, loc.version_id) if loc.version_id is not None else None
     if v is None or not len(sc["cams"]):
         raise HTTPException(404, "photo not available")
     i = int(np.argmin(np.hypot(sc["cams"][:, 0] - x, sc["cams"][:, 1] - y)))
-    path = Path(v.path) / "thumbs" / Path(sc["imgs"][i].name).name
-    if not path.is_file():
+    image = loc.model.images[sc["image_ids"][i]]
+    path = Path(v.path) / "thumbs" / Path(image.name).name
+    outside_root = False
+    if area_id != getattr(request.app.state, "area_id", None):
+        path = path.resolve()
+        outside_root = not path.is_relative_to(navgraph.maps_root().resolve())
+    if outside_root or not path.is_file():
         raise HTTPException(404, "photo not available: scan photos were not prepared for this map")
     # Arah depan kamera COLMAP (z) di dunia = baris ketiga cam_from_world, lalu diputar ke G.
     fwd = floorplan.to_building(
-        sc["imgs"][i].cam_from_world().rotation.matrix()[2][None, :],
+        image.cam_from_world().rotation.matrix()[2][None, :],
         {**loc.align["meter_from_model"], "scale": 1.0, "translation": [0, 0, 0]},
     )[0]
     heading = math.degrees(math.atan2(fwd[1], fwd[0]))
