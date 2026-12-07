@@ -97,6 +97,13 @@ diselaraskan ulang, M ikut berubah untuk semua anggota.
     anggota lain, admin meninjau, lalu satu transaksi menerbitkan versi dan menerapkan pose barunya
   - menerapkan kalibrasi (`/api/calibration/{id}/apply`, `/api/alignments/{id}/revert`) untuk versi terbitnya
     ditolak 409 dengan pesan yang menunjuk ke editor MapSet. Berlaku juga untuk induk
+- Induk (disetujui Bagus 7 Des, opsi A): **Ganti versi** juga berlaku untuk induk, tanpa registrasi. Pose induk
+  tetap identitas, hanya versi dan `align_hash` yang diperbarui. Pose anggota lain dipertahankan dan hanya tetap benar
+  bila versi baru induk diselaraskan ke kerangka gedung yang sama, jadi editor menampilkan peringatan. Karena induk
+  biasanya area yang dilayani v1, versi baru dimuat di latar dulu, baru diterbitkan dan ditukar dalam satu transaksi
+  bersama pose identitasnya. Jalur yang sama dipakai untuk menerima versi induk yang sudah diterbitkan lewat CLI.
+- Registrasi yang tidak punya anggota acuan berpose segar gagal dengan alasan `no_ready_target` (beserta daftar
+  anggota yang dilewati dan `freshness`-nya), terpisah dari `no_overlap`.
 - Mengeluarkan area dari MapSet mengembalikan semua perilaku biasa.
 - Akibatnya, kalibrasi tiap lantai diselesaikan sebelum lantai itu dimasukkan ke MapSet.
 
