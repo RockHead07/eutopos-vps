@@ -14,6 +14,7 @@ from server import (
     alignment,
     auth,
     jobs,
+    mapset,
     mesh_jobs,
     navgraph,
     splat_frame,
@@ -23,7 +24,17 @@ from server import (
     system,
     uploads,
 )
-from server.db import Area, Building, MapJob, MapVersion, MeshJob, SplatJob, publish
+from server.db import (
+    Area,
+    Building,
+    MapJob,
+    MapSet,
+    MapVersion,
+    MeshJob,
+    SplatJob,
+    lock_area,
+    publish,
+)
 
 MAPS_ROOT = Path("/maps")  # jalur peta di dalam container (deploy/compose.yaml)
 PLOTLY_JS = Path(plotly.__file__).parent / "package_data" / "plotly.min.js"
@@ -314,6 +325,13 @@ def publish_version(version_id: int, request: Request, user: uploads.User, s: up
         select(MapJob.id).where(MapJob.map_version_id == v.id, MapJob.status == "deleting")
     ).first():
         raise HTTPException(409, "its job is being deleted")
+    lock_area(s, v.area_id)
+    s.refresh(v)
+    if entry := mapset.member_entry(s, v.area_id):
+        slug = s.get(MapSet, entry.map_set_id).slug
+        raise HTTPException(
+            409, f"this area belongs to map set {slug}; switch versions from the map set editor"
+        )
     st = request.app.state
     serving = v.area_id == active_map.serving_area()
     # ponytail: pemeriksaan tanpa kunci, dua klik dalam milidetik yang sama masih bisa lolos.
@@ -342,6 +360,8 @@ def delete_version(version_id: int, response: Response, user: uploads.User, s: u
     v = s.get(MapVersion, version_id)
     if v is None:
         raise HTTPException(404, "version not found")
+    lock_area(s, v.area_id)
+    s.refresh(v)
     if v.status == "published":
         raise HTTPException(409, "this version is published; publish another version first")
     job = s.exec(select(MapJob).where(MapJob.map_version_id == v.id)).first()

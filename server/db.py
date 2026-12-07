@@ -368,6 +368,123 @@ class NavBake(SQLModel, table=True):
     )
 
 
+class MapSet(SQLModel, table=True):
+    """Sekumpulan area dengan kerangka metrik milik area induk."""
+
+    __tablename__ = "map_set"
+    __table_args__ = (UniqueConstraint("building_id", "slug"),)
+
+    id: int | None = Field(default=None, primary_key=True)
+    building_id: int = Field(foreign_key="building.id", index=True)
+    slug: str
+    name: str
+    origin_area_id: str = Field(foreign_key="area.id")
+    created_by: str
+    created_at: datetime = Field(
+        default_factory=lambda: datetime.now(UTC), sa_type=DateTime(timezone=True)
+    )
+
+
+class MapSetEntry(SQLModel, table=True):
+    __tablename__ = "map_set_entry"
+
+    id: int | None = Field(default=None, primary_key=True)
+    map_set_id: int = Field(foreign_key="map_set.id", ondelete="CASCADE")
+    area_id: str = Field(foreign_key="area.id", unique=True)
+    label: str
+    revision: int = 0
+    created_at: datetime = Field(
+        default_factory=lambda: datetime.now(UTC), sa_type=DateTime(timezone=True)
+    )
+
+
+class MapSetPose(SQLModel, table=True):
+    """Riwayat pose 4-DoF dalam kerangka MapSet."""
+
+    __tablename__ = "map_set_pose"
+    __table_args__ = (
+        Index(
+            "one_applied_pose_per_entry",
+            "entry_id",
+            unique=True,
+            postgresql_where=text("status = 'applied'"),
+            sqlite_where=text("status = 'applied'"),
+        ),
+    )
+
+    id: int | None = Field(default=None, primary_key=True)
+    entry_id: int = Field(foreign_key="map_set_entry.id", ondelete="CASCADE", index=True)
+    tx: float
+    ty: float
+    tz: float
+    yaw_deg: float
+    map_version_id: int = Field(foreign_key="map_version.id", ondelete="CASCADE")
+    align_hash: str
+    source: str
+    status: str
+    stats: dict = Field(default_factory=dict, sa_type=JSON)
+    created_by: str
+    created_at: datetime = Field(
+        default_factory=lambda: datetime.now(UTC), sa_type=DateTime(timezone=True)
+    )
+    applied_at: datetime | None = Field(default=None, sa_type=DateTime(timezone=True))
+
+
+class MapSetRegistration(SQLModel, table=True):
+    __tablename__ = "map_set_registration"
+    __table_args__ = (
+        Index(
+            "one_active_registration_per_entry",
+            "entry_id",
+            unique=True,
+            postgresql_where=text("status IN ('queued', 'running')"),
+            sqlite_where=text("status IN ('queued', 'running')"),
+        ),
+    )
+
+    id: int | None = Field(default=None, primary_key=True)
+    entry_id: int = Field(foreign_key="map_set_entry.id", ondelete="CASCADE", index=True)
+    map_version_id: int = Field(foreign_key="map_version.id", ondelete="CASCADE")
+    status: str = "queued"
+    progress: float = 0
+    error: str | None = None
+    summary: dict = Field(default_factory=dict, sa_type=JSON)
+    result_pose_id: int | None = Field(
+        default=None, foreign_key="map_set_pose.id", ondelete="SET NULL"
+    )
+    created_by: str
+    created_at: datetime = Field(
+        default_factory=lambda: datetime.now(UTC), sa_type=DateTime(timezone=True)
+    )
+    started_at: datetime | None = Field(default=None, sa_type=DateTime(timezone=True))
+    finished_at: datetime | None = Field(default=None, sa_type=DateTime(timezone=True))
+
+
+class NavLink(SQLModel, table=True):
+    """Penghubung dengan ujung di kerangka lokal tiap area."""
+
+    __tablename__ = "nav_link"
+
+    id: int | None = Field(default=None, primary_key=True)
+    map_set_id: int = Field(foreign_key="map_set.id", ondelete="CASCADE", index=True)
+    name: str
+    kind: str
+    a_area_id: str = Field(foreign_key="area.id")
+    ax: float
+    ay: float
+    az: float
+    b_area_id: str = Field(foreign_key="area.id")
+    bx: float
+    by: float
+    bz: float
+    bidirectional: bool = True
+    cost_factor: float = 1.0
+    created_by: str
+    updated_at: datetime = Field(
+        default_factory=lambda: datetime.now(UTC), sa_type=DateTime(timezone=True)
+    )
+
+
 def iso_utc(at: datetime) -> str:
     """ISO 8601 dengan zona. PostgreSQL mengembalikan waktu dengan zona dan SQLite tidak, jadi
     tanpa ini klien menerima dua bentuk berbeda untuk nilai yang sama."""
@@ -392,6 +509,11 @@ def get_session():
 
 
 DB = Annotated[Session, Depends(get_session)]
+
+
+def lock_area(session: Session, area_id: str) -> None:
+    """Urutkan perubahan keanggotaan, versi terbit, dan kalibrasi dalam transaksi PostgreSQL."""
+    session.exec(select(Area.id).where(Area.id == area_id).with_for_update()).first()
 
 
 def active_version(session: Session, area_id: str) -> MapVersion | None:
@@ -448,7 +570,9 @@ def set_status(
     return version
 
 
-def publish(session: Session, version_id: int, by: str | None = None) -> MapVersion:
+def publish(
+    session: Session, version_id: int, by: str | None = None, *, commit: bool = True
+) -> MapVersion:
     """Jadikan versi ini aktif. Versi aktif sebelumnya menjadi "retired", dalam satu transaksi."""
     v = session.get(MapVersion, version_id)
     if v is None:
@@ -461,6 +585,9 @@ def publish(session: Session, version_id: int, by: str | None = None) -> MapVers
     v.status = "published"
     v.published_by = by
     session.add(v)
-    session.commit()
-    session.refresh(v)
+    if commit:
+        session.commit()
+        session.refresh(v)
+    else:
+        session.flush()
     return v

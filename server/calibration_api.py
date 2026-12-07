@@ -16,15 +16,17 @@ from pydantic import BaseModel
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import select
 
-from server import area_api, calibration, content_migration, mesh_jobs, uploads
+from server import area_api, calibration, content_migration, mapset, mesh_jobs, uploads
 from server.area_api import _write  # ponytail: aturan JSON + admin yang sama dengan area_api
 from server.db import (
     Alignment,
     CalibrationObservation,
     CalibrationPoint,
     CalibrationSet,
+    MapSet,
     MapVersion,
     iso_utc,
+    lock_area,
 )
 
 router = APIRouter()
@@ -224,11 +226,24 @@ def _install(s, v, current, params, stats, set_id, source, user) -> dict:
     return {"alignment_id": alignment_id, "republish_required": republish, "moved": moved}
 
 
+def _check_map_set(s: uploads.DB, version: MapVersion) -> None:
+    lock_area(s, version.area_id)
+    s.refresh(version)
+    if version.status == "published" and (entry := mapset.member_entry(s, version.area_id)):
+        slug = s.get(MapSet, entry.map_set_id).slug
+        raise HTTPException(
+            409,
+            f"this area belongs to map set {slug}; calibrate before adding it, "
+            "or remove it from the map set",
+        )
+
+
 @router.post("/api/calibration/{set_id}/apply")
 def apply(set_id: int, body: BaseIn, request: Request, user: uploads.User, s: uploads.DB) -> dict:
     _write(request, user)
     cal = _set(s, set_id)
     v = _version(s, cal.map_version_id)
+    _check_map_set(s, v)
     current = _current(s, v.id)
     _check_base(current, body.base_alignment_id)
     r = _compute(s, cal)
@@ -244,6 +259,7 @@ def revert(
     if target is None:
         raise HTTPException(404, "alignment not found")
     v = _version(s, target.map_version_id)
+    _check_map_set(s, v)
     current = _current(s, v.id)
     _check_base(current, body.base_alignment_id)
     if current is not None and current.id == target.id:
