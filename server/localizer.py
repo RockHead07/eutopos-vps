@@ -16,6 +16,7 @@ import time
 from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import h5py
 import numpy as np
@@ -29,6 +30,9 @@ from hloc.utils.base_model import dynamic_load
 from server import sim3
 from server.alignment import AlignFile
 from server.map_layout import missing_files
+
+if TYPE_CHECKING:
+    from server.map_frames import MapFrame
 
 # ponytail: ambang awal. Di spike, pose salah punya 6 sampai 14 inlier dan pose benar ratusan.
 # Setel ulang dengan kolom inliers di errors_m.csv dari data lapangan.
@@ -597,6 +601,22 @@ class Localizer:
                 )
             )
         return results
+
+    @torch.inference_mode()
+    def localize_features(self, frame: "MapFrame") -> Result:
+        """Lokalisasi dengan fitur tersimpan, tanpa ekstraksi ulang atau prior."""
+        return self._localize_from_features(
+            half(frame.global_desc),
+            half(frame.keypoints),
+            half(frame.descriptors),
+            np.asarray(frame.image_size, dtype=np.intp),
+            frame.camera,
+            t_init={},
+        )
+
+    def global_scores(self, global_desc: np.ndarray) -> np.ndarray:
+        """Skor retrieval tertinggi per deskriptor sumber terhadap basis data ini."""
+        return np.asarray((half(global_desc) @ self.db_global.T).max(axis=-1))
 
     def to_building(self, cam_from_world: pycolmap.Rigid3d):
         """Pose kamera di kerangka gedung (meter) lewat align.json, atau None kalau belum ada."""
