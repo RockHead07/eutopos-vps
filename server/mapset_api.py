@@ -1,0 +1,377 @@
+"""API admin untuk MapSet, anggota, dan riwayat pose."""
+
+from math import isfinite
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, Field, StringConstraints
+from sqlalchemy import delete
+from sqlalchemy.exc import IntegrityError
+from sqlmodel import select
+
+from server import mapset, uploads
+from server.buildings_api import _admin_json
+from server.db import (
+    Area,
+    Building,
+    MapSet,
+    MapSetEntry,
+    MapSetPose,
+    MapSetRegistration,
+    NavLink,
+    active_version,
+    iso_utc,
+)
+from server.mapset_math import IDENTITY, Pose4
+
+router = APIRouter()
+WRITE = [Depends(_admin_json)]
+Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
+
+
+class MapSetIn(BaseModel):
+    slug: str = Field(pattern=r"^[a-z0-9][a-z0-9-]{0,39}$")
+    name: Name
+    origin_area_id: str
+    origin_label: Name
+
+
+class EntryIn(BaseModel):
+    area_id: str
+    label: Name
+
+
+class LabelIn(BaseModel):
+    label: Name
+
+
+class RevisionIn(BaseModel):
+    revision: int = Field(ge=0)
+
+
+class PoseIn(RevisionIn):
+    tx: float
+    ty: float
+    tz: float
+    yaw_deg: float
+
+
+def _get(s, model, row_id, name):
+    row = s.get(model, row_id)
+    if row is None:
+        raise HTTPException(404, f"{name} not found")
+    return row
+
+
+def _is_origin(s, entry):
+    return entry.area_id == _get(s, MapSet, entry.map_set_id, "map set").origin_area_id
+
+
+def _require_non_origin(s, entry):
+    if _is_origin(s, entry):
+        raise HTTPException(409, "origin is locked")
+
+
+def _commit(s):
+    try:
+        s.commit()
+    except IntegrityError as exc:
+        s.rollback()
+        raise HTTPException(409, "another map set edit conflicts with this change") from exc
+
+
+def _current(s, area_id):
+    value = mapset.current_version_and_hash(s, area_id)
+    if value is None:
+        raise HTTPException(409, "area has no published aligned version")
+    return value
+
+
+def _eligible(s, building_id, area_id):
+    area = _get(s, Area, area_id, "area")
+    if area.building_id != building_id:
+        raise HTTPException(409, "area belongs to another building")
+    if mapset.member_entry(s, area_id) is not None:
+        raise HTTPException(409, "area already belongs to a map set")
+    return _current(s, area_id)
+
+
+def _pose_out(row):
+    if row is None:
+        return None
+    return {
+        **row.model_dump(
+            include={
+                "id",
+                "tx",
+                "ty",
+                "tz",
+                "yaw_deg",
+                "source",
+                "status",
+                "map_version_id",
+                "stats",
+                "created_by",
+            }
+        ),
+        "created_at": iso_utc(row.created_at),
+    }
+
+
+def _latest_proposed(s, entry_id):
+    return s.exec(
+        select(MapSetPose)
+        .where(MapSetPose.entry_id == entry_id, MapSetPose.status == "proposed")
+        .order_by(MapSetPose.id.desc())
+        .limit(1)
+    ).first()
+
+
+def _latest_registration(s, entry_id):
+    return s.exec(
+        select(MapSetRegistration)
+        .where(MapSetRegistration.entry_id == entry_id)
+        .order_by(MapSetRegistration.id.desc())
+        .limit(1)
+    ).first()
+
+
+def _entry_out(s, entry):
+    version = active_version(s, entry.area_id)
+    registration = _latest_registration(s, entry.id)
+    return {
+        "id": entry.id,
+        "area_id": entry.area_id,
+        "label": entry.label,
+        "is_origin": _is_origin(s, entry),
+        "revision": entry.revision,
+        "published_version": {"id": version.id, "version": version.version} if version else None,
+        "freshness": mapset.freshness(s, entry),
+        "applied": _pose_out(mapset.applied_pose(s, entry.id)),
+        "proposed": _pose_out(_latest_proposed(s, entry.id)),
+        "registration": registration.model_dump(include={"id", "status", "progress", "error"})
+        if registration
+        else None,
+    }
+
+
+def _entries(s, group_id):
+    return s.exec(
+        select(MapSetEntry).where(MapSetEntry.map_set_id == group_id).order_by(MapSetEntry.id)
+    ).all()
+
+
+def _detail(s, group):
+    return {
+        "id": group.id,
+        "slug": group.slug,
+        "name": group.name,
+        "building_id": group.building_id,
+        "origin_area_id": group.origin_area_id,
+        "entries": [_entry_out(s, entry) for entry in _entries(s, group.id)],
+    }
+
+
+def _install(s, entry, pose, *, source, version, digest, stats, user, revision):
+    try:
+        mapset.install_pose(
+            s,
+            entry,
+            pose,
+            source=source,
+            map_version_id=version.id,
+            align_hash=digest,
+            stats=stats,
+            user=user,
+            base_revision=revision,
+        )
+        _commit(s)
+    except (ValueError, IntegrityError) as exc:
+        s.rollback()
+        message = "origin is locked" if str(exc) == "origin" else "stale revision"
+        raise HTTPException(409, message) from exc
+    return _entry_out(s, entry)
+
+
+@router.get("/api/buildings/{building_id}/map-sets")
+def list_map_sets(building_id: int, user: uploads.User, s: uploads.DB) -> list[dict]:
+    _get(s, Building, building_id, "building")
+    groups = s.exec(select(MapSet).where(MapSet.building_id == building_id).order_by(MapSet.id))
+    return [
+        {
+            **group.model_dump(include={"id", "slug", "name", "origin_area_id"}),
+            "entry_count": len(_entries(s, group.id)),
+        }
+        for group in groups
+    ]
+
+
+@router.post("/api/buildings/{building_id}/map-sets", status_code=201, dependencies=WRITE)
+def create_map_set(
+    building_id: int,
+    body: MapSetIn,
+    user: uploads.User,
+    s: uploads.DB,
+) -> dict:
+    _get(s, Building, building_id, "building")
+    version, digest = _eligible(s, building_id, body.origin_area_id)
+    group = MapSet(
+        building_id=building_id,
+        slug=body.slug,
+        name=body.name,
+        origin_area_id=body.origin_area_id,
+        created_by=user,
+    )
+    try:
+        s.add(group)
+        s.flush()
+        origin = MapSetEntry(
+            map_set_id=group.id, area_id=body.origin_area_id, label=body.origin_label
+        )
+        s.add(origin)
+        s.flush()
+        mapset.install_pose(
+            s,
+            origin,
+            IDENTITY,
+            source="origin",
+            map_version_id=version.id,
+            align_hash=digest,
+            stats={},
+            user=user,
+            base_revision=0,
+        )
+        _commit(s)
+    except IntegrityError as exc:
+        s.rollback()
+        raise HTTPException(409, "slug or membership already exists") from exc
+    return _detail(s, group)
+
+
+@router.get("/api/map-sets/{group_id}")
+def get_map_set(group_id: int, user: uploads.User, s: uploads.DB) -> dict:
+    return _detail(s, _get(s, MapSet, group_id, "map set"))
+
+
+def _remove_entries(s, ids):
+    # Registrasi bisa menunjuk pose hasil, jadi hapus registrasi lebih dulu.
+    for model in (MapSetRegistration, MapSetPose):
+        s.execute(delete(model).where(model.entry_id.in_(ids)))
+    s.execute(delete(MapSetEntry).where(MapSetEntry.id.in_(ids)))
+
+
+@router.delete("/api/map-sets/{group_id}", status_code=204, dependencies=WRITE)
+def delete_map_set(group_id: int, s: uploads.DB) -> None:
+    group = _get(s, MapSet, group_id, "map set")
+    s.execute(delete(NavLink).where(NavLink.map_set_id == group_id))
+    _remove_entries(s, [entry.id for entry in _entries(s, group_id)])
+    s.delete(group)
+    _commit(s)
+
+
+@router.post("/api/map-sets/{group_id}/entries", status_code=201, dependencies=WRITE)
+def add_entry(group_id: int, body: EntryIn, s: uploads.DB) -> dict:
+    group = _get(s, MapSet, group_id, "map set")
+    _eligible(s, group.building_id, body.area_id)
+    entry = MapSetEntry(map_set_id=group_id, area_id=body.area_id, label=body.label)
+    s.add(entry)
+    _commit(s)
+    return _entry_out(s, entry)
+
+
+@router.patch("/api/map-set-entries/{entry_id}", dependencies=WRITE)
+def rename_entry(entry_id: int, body: LabelIn, s: uploads.DB) -> dict:
+    entry = _get(s, MapSetEntry, entry_id, "entry")
+    entry.label = body.label
+    s.add(entry)
+    _commit(s)
+    return _entry_out(s, entry)
+
+
+@router.delete("/api/map-set-entries/{entry_id}", status_code=204, dependencies=WRITE)
+def delete_entry(entry_id: int, s: uploads.DB) -> None:
+    entry = _get(s, MapSetEntry, entry_id, "entry")
+    _require_non_origin(s, entry)
+    _remove_entries(s, [entry_id])
+    _commit(s)
+
+
+@router.put("/api/map-set-entries/{entry_id}/pose", dependencies=WRITE)
+def save_pose(entry_id: int, body: PoseIn, user: uploads.User, s: uploads.DB) -> dict:
+    entry = _get(s, MapSetEntry, entry_id, "entry")
+    _require_non_origin(s, entry)
+    values = (body.tx, body.ty, body.tz, body.yaw_deg)
+    if not all(map(isfinite, values)):
+        raise HTTPException(422, "pose must be finite")
+    version, digest = _current(s, entry.area_id)
+    return _install(
+        s,
+        entry,
+        Pose4(*values),
+        source="manual",
+        version=version,
+        digest=digest,
+        stats={},
+        user=user,
+        revision=body.revision,
+    )
+
+
+@router.get("/api/map-set-entries/{entry_id}/poses")
+def list_poses(entry_id: int, user: uploads.User, s: uploads.DB) -> list[dict]:
+    _get(s, MapSetEntry, entry_id, "entry")
+    poses = s.exec(
+        select(MapSetPose).where(MapSetPose.entry_id == entry_id).order_by(MapSetPose.id.desc())
+    )
+    return [_pose_out(pose) for pose in poses]
+
+
+@router.post("/api/map-set-poses/{pose_id}/apply", dependencies=WRITE)
+def apply_pose(pose_id: int, body: RevisionIn, user: uploads.User, s: uploads.DB) -> dict:
+    target = _get(s, MapSetPose, pose_id, "pose")
+    entry = _get(s, MapSetEntry, target.entry_id, "entry")
+    _require_non_origin(s, entry)
+    latest = _latest_proposed(s, entry.id)
+    if latest is None or latest.id != pose_id:
+        raise HTTPException(409, "pose is not the latest proposal")
+    version, digest = _current(s, entry.area_id)
+    if target.map_version_id != version.id:
+        raise HTTPException(409, "version switch not available")
+    if target.align_hash != digest:
+        raise HTTPException(409, "pose alignment has changed")
+    return _install(
+        s,
+        entry,
+        Pose4(target.tx, target.ty, target.tz, target.yaw_deg),
+        source=target.source,
+        version=version,
+        digest=digest,
+        stats=target.stats,
+        user=user,
+        revision=body.revision,
+    )
+
+
+@router.post("/api/map-set-poses/{pose_id}/revert", dependencies=WRITE)
+def revert_pose(pose_id: int, body: RevisionIn, user: uploads.User, s: uploads.DB) -> dict:
+    target = _get(s, MapSetPose, pose_id, "pose")
+    entry = _get(s, MapSetEntry, target.entry_id, "entry")
+    _require_non_origin(s, entry)
+    version, digest = _current(s, entry.area_id)
+    if (
+        target.status != "superseded"
+        or target.map_version_id != version.id
+        or target.align_hash != digest
+    ):
+        raise HTTPException(409, "pose is not historical for the published aligned version")
+    return _install(
+        s,
+        entry,
+        Pose4(target.tx, target.ty, target.tz, target.yaw_deg),
+        source="revert",
+        version=version,
+        digest=digest,
+        stats=target.stats,
+        user=user,
+        revision=body.revision,
+    )
