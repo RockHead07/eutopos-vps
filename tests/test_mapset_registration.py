@@ -380,3 +380,26 @@ def test_revert_cannot_install_a_never_applied_proposal(client):
     assert (
         client.post(f"/api/map-set-poses/{pose_id}/revert", json={"revision": 1}).status_code == 409
     )
+
+
+def test_registration_without_ready_target_reports_skipped_members(client, monkeypatch):
+    from server.db import publish
+
+    group = create_group(client)
+    with Session(client.engine) as s:
+        version = add_version(s, "origin", 2, "candidate")
+        publish(s, version.id)
+    entry = add_member(client, group["id"])
+    frames_read = []
+
+    def frames(*args, **kwargs):
+        frames_read.append(True)
+        return fake_frames()
+
+    monkeypatch.setattr(mapset_registration, "read_map_frames", frames)
+    row, pose = registered(client, entry, loader=lambda *a, **kw: FakeLocalizer(None))
+    assert row.status == "failed"
+    assert row.error == "no_ready_target"
+    assert row.summary["skipped"] == [{"area_id": "origin", "freshness": "version_changed"}]
+    assert pose is None
+    assert frames_read == []

@@ -3,6 +3,7 @@
 import logging
 import math
 import threading
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -63,12 +64,7 @@ class Target:
     pose: Pose4
 
 
-def _targets(s: Session, source: MapSetEntry) -> list[Target]:
-    entries = s.exec(
-        select(MapSetEntry)
-        .where(MapSetEntry.map_set_id == source.map_set_id, MapSetEntry.id != source.id)
-        .order_by(MapSetEntry.id)
-    )
+def _targets(s: Session, entries: Sequence[MapSetEntry]) -> list[Target]:
     targets = []
     for entry in entries:
         pose = mapset.applied_pose(s, entry.id)
@@ -202,6 +198,8 @@ def _finish(engine, rid, *, error=None, summary=None, pose=None, digest=None):
 def run_registration(
     engine, registration_id: int, *, loader=active_map.load_localizer, k: int = 60
 ) -> None:
+    targets = []
+    skipped = []
     with Session(engine) as s:
         claimed = s.execute(
             update(MapSetRegistration)
@@ -217,19 +215,34 @@ def run_registration(
         version = s.get(MapVersion, row.map_version_id)
         entry = s.get(MapSetEntry, row.entry_id)
         if entry is None or version is None:
-            map_dir, align, targets = None, None, []
+            map_dir, align = None, None
         else:
             map_dir = Path(version.path)
             align = alignment.version_alignment(s, version, navgraph.maps_root())
-            try:
-                targets = _targets(s, entry) if align is not None else []
-            except FileNotFoundError:
-                targets = None
+            if align is not None:
+                entries = s.exec(
+                    select(MapSetEntry)
+                    .where(MapSetEntry.map_set_id == entry.map_set_id, MapSetEntry.id != entry.id)
+                    .order_by(MapSetEntry.id)
+                ).all()
+                try:
+                    targets = _targets(s, entries)
+                except FileNotFoundError:
+                    targets = None
+                else:
+                    if not targets:
+                        skipped = [
+                            {"area_id": other.area_id, "freshness": mapset.freshness(s, other)}
+                            for other in entries
+                        ]
     if map_dir is None or targets is None or (align is None and not map_dir.is_dir()):
         _finish(engine, registration_id, error="map_unavailable")
         return
     if align is None:
         _finish(engine, registration_id, error="no_alignment")
+        return
+    if not targets:
+        _finish(engine, registration_id, error="no_ready_target", summary={"skipped": skipped})
         return
 
     attempts = []
@@ -241,7 +254,7 @@ def run_registration(
             if frame.heading_deg is not None
         ]
         count = min(k, len(frames))
-        if count > 0 and targets:
+        if count > 0:
             with gpu_lock(engine):
                 for index, target in enumerate(targets):
                     pairs, metrics = _match_target(
