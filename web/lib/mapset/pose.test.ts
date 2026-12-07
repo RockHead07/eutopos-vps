@@ -76,3 +76,8 @@ test("meshPivot", () => {
   assert.deepEqual(pivots.meshPivot(new Float32Array([0, 0, 1, 4, 2, 3, 2, -2, 0])), [2, 0, 0]);
   assert.equal(pivots.meshPivot(new Float32Array()), null);
 });
+
+test("gizmo rejects release after the edit context changed", () => {
+  assert.equal(pivots.dragReleased(1, 1, false, true), false);
+  assert.equal(pivots.dragReleased(1, 1, false, false), true);
+});

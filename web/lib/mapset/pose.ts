@@ -67,8 +67,10 @@ export function stagePoseDraft(pose: Pose4, previous: PoseDraft | undefined, rev
   return { pose: roundPose(pose), revision: previous?.revision ?? revisionAtStart };
 }
 
-export function dragReleased(pointerId: number | null, releaseId: number | null, disposed: boolean): boolean {
-  return !disposed && pointerId !== null && pointerId === releaseId;
+export function dragReleased(
+  pointerId: number | null, releaseId: number | null, disposed: boolean, interrupted = false,
+): boolean {
+  return !disposed && !interrupted && pointerId !== null && pointerId === releaseId;
 }
 
 export function samePose(a: Pose4, b: Pose4, eps = 1e-6): boolean {

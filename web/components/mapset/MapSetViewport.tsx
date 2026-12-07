@@ -38,6 +38,7 @@ type Props = {
   tool: MapSetTool;
   canEdit: boolean;
   onSelect(sel: MapSetSelection | null): void;
+  onFlyingChange(flying: boolean): void;
   onPoseChange(entryId: number, pose: Pose4, done: boolean, revision: number): void;
   onLinkEndMove(linkId: number, end: "a" | "b", pointM: Vec3): void;
   onPick(entryId: number, pointM: Vec3): void;
@@ -208,6 +209,8 @@ export function MapSetViewport(props: Props) {
         outlier: flatMaterial(new pc.Color(0.95, 0.25, 0.29)),
       };
       const reader = picker = new pc.Picker(engine, 1, 1, true);
+      controls.on("flying", (flying: boolean) => current.current.onFlyingChange(flying));
+
       const layer = pc.Gizmo.createLayer(engine);
       cam.layers = [...cam.layers, layer.id];
       const move = new pc.TranslateGizmo(cam, layer);
@@ -221,10 +224,22 @@ export function MapSetViewport(props: Props) {
         mode: "move" | "rotate";
       };
       let attached: Attachment | null = null;
-      let dragging: (Attachment & { pointerId: number; member?: MemberView }) | null = null;
+      type Drag = Attachment & {
+        pointerId: number;
+        member?: MemberView;
+        tool: MapSetTool;
+        selected: MapSetSelection | null;
+      };
+      let dragging: Drag | null = null;
       let pointerId: number | null = null;
       let releasedId: number | null = null;
       let ignoreClick = false;
+
+      function interrupted(gesture: Drag) {
+        const { canEdit, selected, tool } = current.current;
+        return !canEdit || selected !== gesture.selected || tool !== gesture.tool;
+      }
+
       for (const mode of ["move", "rotate"] as const) {
         const gizmo = gizmos[mode];
         gizmo.size = 0.8;
@@ -233,7 +248,8 @@ export function MapSetViewport(props: Props) {
           const selection = attached.selection;
           const member = selection.kind === "entry" ? records.get(selection.entryId)?.view : undefined;
           if (selection.kind === "entry" && !member) return;
-          dragging = { ...attached, pointerId, member };
+          const { tool, selected } = current.current;
+          dragging = { ...attached, pointerId, member, tool, selected };
           ignoreClick = true;
           controls.enabled = false;
         });
@@ -242,7 +258,11 @@ export function MapSetViewport(props: Props) {
           const gesture = dragging;
           dragging = null;
           controls.enabled = true;
-          if (!current.current.canEdit || !dragReleased(gesture.pointerId, releasedId, disposed)) return;
+          if (disposed) return;
+          if (!dragReleased(gesture.pointerId, releasedId, disposed, interrupted(gesture))) {
+            sync();
+            return;
+          }
           const { entity, selection, member } = gesture;
           const point = entity.getPosition();
           if (selection.kind === "link") {
@@ -375,6 +395,7 @@ export function MapSetViewport(props: Props) {
 
       function sync() {
         const { members, tint, frames, selected, tool, canEdit, links } = current.current;
+        if (dragging && interrupted(dragging)) discardDrag();
         if (frames !== renderedFrames) {
           renderedFrames = frames;
           frameLayer?.destroy();
@@ -504,9 +525,7 @@ export function MapSetViewport(props: Props) {
         setTimeout(() => { if (releasedId === event.pointerId) releasedId = null; }, 0);
       }
 
-      function cancelDrag(event: Event) {
-        if (event instanceof PointerEvent && event.pointerId !== pointerId &&
-            event.pointerId !== dragging?.pointerId) return;
+      function discardDrag() {
         const mode = dragging?.mode;
         dragging = null;
         pointerId = null;
@@ -517,6 +536,12 @@ export function MapSetViewport(props: Props) {
         // Detach memicu transform:end sintetis. Hapus seretan dulu, lalu pulihkan pose tersimpan.
         attached = null;
         gizmos?.[mode].detach();
+      }
+
+      function cancelDrag(event: Event) {
+        if (event instanceof PointerEvent && event.pointerId !== pointerId &&
+            event.pointerId !== dragging?.pointerId) return;
+        discardDrag();
         sync();
       }
 

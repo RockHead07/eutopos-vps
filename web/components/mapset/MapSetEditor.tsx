@@ -1,13 +1,14 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { Crosshair, Milestone, Move, MousePointer2, RotateCw } from "lucide-react";
+import { ClipboardPaste, Copy, Crosshair, Milestone, Move, MousePointer2, RotateCw, Scissors } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { EditorFrame, EditorWorkspace } from "@/components/editor3d/EditorWorkspace";
 import { Chip } from "@/components/editor3d/ui/Chip";
 import { IconButton } from "@/components/editor3d/ui/IconButton";
 import { api, ApiError, mapsetApi, type LinkEndpoint, type MapSetAssets, type MapSetEntry, type MapSetGrid, type MapSetPose, type NavLinkData, type Room } from "@/lib/api";
-import { useFormatNumber, useT } from "@/lib/i18n";
+import { pasteLink, readClipboard, withRecentLink, writeClipboard, type ClipboardItem } from "@/lib/editorClipboard";
+import { useFormatNumber, useT, type TranslationKey } from "@/lib/i18n";
 import { IDENTITY, meshPivot, samePose, stagePoseDraft, type Pose4, type PoseDraft, type Vec3 } from "@/lib/mapset/pose";
 import { LINK_SNAP_M, endpointFromM, linkProblems } from "@/lib/mapset/links";
 import { affectedEntries, entryStatus, isStaleRevision, memberColor, memberMeshState, originReloadState, readyAfterRemoval, registrationMatchesProposal, versionSwitch } from "@/lib/mapset/status";
@@ -36,10 +37,10 @@ type AreaAssets = {
 const EMPTY_ROOMS: Room[] = [];
 const ORIGIN: Vec3 = [0, 0, 0];
 const poseTools = [
-  { tool: "select", icon: MousePointer2, label: "editor3d.mapset.select" },
-  { tool: "move", icon: Move, label: "editor3d.mapset.move" },
-  { tool: "rotate", icon: RotateCw, label: "editor3d.mapset.rotate" },
-  { tool: "link", icon: Milestone, label: "editor3d.mapset.addLink" },
+  { tool: "select", icon: MousePointer2, label: "editor3d.mapset.select", key: "Q" },
+  { tool: "move", icon: Move, label: "editor3d.mapset.move", key: "W" },
+  { tool: "rotate", icon: RotateCw, label: "editor3d.mapset.rotate", key: "E" },
+  { tool: "link", icon: Milestone, label: "editor3d.mapset.addLink", key: undefined },
 ] as const;
 
 export function MapSetEditor({ id, onBack }: { id: number; onBack(): void }) {
@@ -61,6 +62,9 @@ export function MapSetEditor({ id, onBack }: { id: number; onBack(): void }) {
   const [drafts, setDrafts] = useState<Partial<Record<number, PoseDraft>>>({});
   const [error, setError] = useState<string | null>(null);
   const [warning, setWarning] = useState<string | null>(null);
+  const [clipboardStatus, setClipboardStatus] = useState<TranslationKey>();
+  const flying = useRef(false);
+  const [recentLink, setRecentLink] = useState<NavLinkData | null>(null);
   const [originPending, setOriginPending] = useState<{ entryId: number; areaId: string; id: number; version: number } | null>(null);
   const [busy, setBusy] = useState(false);
   const writing = useRef(false);
@@ -180,7 +184,7 @@ export function MapSetEditor({ id, onBack }: { id: number; onBack(): void }) {
     });
   }
 
-  function changePose(entryId: number, pose: Pose4, revisionAtStart: number) {
+  function changePose(entryId: number, pose: Pose4, revisionAtStart: number, keepUnchanged = false) {
     const entry = detail?.entries.find((row) => row.id === entryId);
     if (!canEdit || !entry || entry.is_origin || writing.current) return;
     if (![pose.tx, pose.ty, pose.tz, pose.yaw_deg].every(Number.isFinite)) {
@@ -190,7 +194,7 @@ export function MapSetEditor({ id, onBack }: { id: number; onBack(): void }) {
     setDrafts((prev) => {
       const next = { ...prev };
       const draft = stagePoseDraft(pose, prev[entryId], revisionAtStart);
-      if (entry.applied && samePose(entry.applied, draft.pose)) delete next[entryId];
+      if (!keepUnchanged && entry.applied && samePose(entry.applied, draft.pose)) delete next[entryId];
       else next[entryId] = draft;
       return next;
     });
@@ -305,6 +309,34 @@ export function MapSetEditor({ id, onBack }: { id: number; onBack(): void }) {
     });
   }
 
+  useEffect(() => {
+    if (recentLink && snapshot.data?.links.some((link) => link.id === recentLink.id)) setRecentLink(null);
+  }, [recentLink, snapshot.data]);
+
+  useEffect(() => {
+    if (!detail) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!canEdit || busy || flying.current || event.repeat || event.defaultPrevented || event.altKey ||
+          (event.target instanceof HTMLElement && event.target.closest("input, textarea, select, [contenteditable]"))) return;
+      const key = event.key.toLowerCase();
+      if (event.ctrlKey || event.metaKey) {
+        if (event.shiftKey) return;
+        if ((key === "c" || key === "x") && (activeLink || selected)) copySelection(key === "x");
+        else if (key === "v") pasteSelection();
+        else return;
+      } else if (key === "q" || key === "escape") {
+        chooseTool("select");
+        if (selection?.kind === "link" && selection.end) select({ ...selection, end: null });
+      } else if (key === "w") chooseTool("move");
+      else if (key === "e") chooseTool("rotate");
+      else if (key === "delete" && activeLink) void removeLink(activeLink);
+      else return;
+      event.preventDefault();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  });
+
   if (!detail) return <EditorFrame>
     <div className="editor-empty">
       {snapshot.error ? <p role="alert" className="error">{snapshot.error}</p> : <p role="status">{t("generic.loading")}</p>}
@@ -327,7 +359,7 @@ export function MapSetEditor({ id, onBack }: { id: number; onBack(): void }) {
   }).map((entry) => entry.id));
   const registration = watched.data?.find((record) => record.entryId === selected?.id)?.job ?? null;
   const affected = affectedEntries(detail.entries);
-  const links = snapshot.data?.links ?? [];
+  const links = withRecentLink(snapshot.data?.links ?? [], recentLink);
   const activeLink = selection?.kind === "link" ? links.find((link) => link.id === selection.linkId) : undefined;
   const grids = new Map(detail.entries.map((entry) => [entry.area_id, assets[entry.id]?.walkable ?? null]));
   const problems = linkProblems(links, grids).flatMap((problem) => {
@@ -375,12 +407,70 @@ export function MapSetEditor({ id, onBack }: { id: number; onBack(): void }) {
     void write(() => mapsetApi.editLink(linkId, { [end]: { x, y, z } }));
   }
 
-  function removeLink(link: NavLinkData) {
-    if (!window.confirm(t("editor3d.mapset.removeLinkConfirm", { name: link.name }))) return;
-    void write(async () => {
+  async function removeLink(link: NavLinkData) {
+    if (!canEdit || writing.current ||
+        !window.confirm(t("editor3d.mapset.removeLinkConfirm", { name: link.name }))) return false;
+    return write(async () => {
       await mapsetApi.removeLink(link.id);
+      setRecentLink((recent) => recent?.id === link.id ? null : recent);
       select({ kind: "set" });
     });
+  }
+
+  function copySelection(cut = false) {
+    if (!canEdit || busy || writing.current) return;
+    let item: ClipboardItem;
+    if (activeLink) {
+      const { id: _id, ...link } = activeLink;
+      item = { v: 1, kind: "link", map_set_id: id, link };
+    } else if (selected) {
+      if (cut) {
+        setClipboardStatus("editor3d.clipboard.cannotCutMember");
+        return;
+      }
+      const pose = drafts[selected.id]?.pose ?? selected.applied ?? IDENTITY;
+      const { tx, ty, tz, yaw_deg } = pose;
+      item = { v: 1, kind: "pose", map_set_id: id, entry_id: selected.id, pose: { tx, ty, tz, yaw_deg } };
+    } else return;
+
+    if (!writeClipboard({ setItem: (key, value) => window.localStorage.setItem(key, value) }, item)) {
+      setClipboardStatus("editor3d.clipboard.unavailable");
+      return;
+    }
+    setClipboardStatus("editor3d.clipboard.copied");
+    if (cut && activeLink) void removeLink(activeLink).then((removed) => {
+      if (removed) setClipboardStatus("editor3d.clipboard.cutLink");
+    });
+  }
+
+  function pasteSelection() {
+    if (!canEdit || busy || writing.current || !detail) return;
+    const item = readClipboard({ getItem: (key) => window.localStorage.getItem(key) });
+    if (!item) {
+      setClipboardStatus("editor3d.clipboard.empty");
+    } else if (item.kind === "link") {
+      setClipboardStatus(undefined);
+      void write(async () => {
+        // Poll belum tentu sudah memuat hasil tempel sebelumnya.
+        const currentLinks = item.map_set_id === id ? await mapsetApi.links(id) : [];
+        const next = pasteLink(item, id, detail.entries.map((entry) => entry.area_id), currentLinks.map((link) => link.name));
+        if (!next.ok) {
+          setClipboardStatus(next.reason === "other_map_set" ? "editor3d.clipboard.otherMapSet" : "editor3d.clipboard.notMembers");
+          return false;
+        }
+        const link = await mapsetApi.addLink(id, next.body);
+        setRecentLink(link);
+        chooseTool("select");
+        select({ kind: "link", linkId: link.id, end: null });
+      });
+    } else if (item.kind === "pose") {
+      if (!selected) setClipboardStatus("editor3d.clipboard.selectMember");
+      else if (selected.is_origin) setClipboardStatus("editor3d.clipboard.originLocked");
+      else {
+        setClipboardStatus(undefined);
+        changePose(selected.id, item.pose, selected.revision, true);
+      }
+    } else setClipboardStatus("editor3d.clipboard.wrongEditor");
   }
 
   const building = buildings.data?.find((b) => b.id === detail.building_id);
@@ -391,8 +481,19 @@ export function MapSetEditor({ id, onBack }: { id: number; onBack(): void }) {
     top={<>
       <Button size="sm" variant="outline" onClick={onBack}>{t("editor3d.mapset.back")}</Button>
       <strong className="truncate">{detail.name}</strong>
-      {canEdit && <div className="flex gap-1">{poseTools.map(({ tool: mode, icon, label }) =>
-        <IconButton key={mode} icon={icon} label={t(label)} primary={tool === mode} aria-pressed={tool === mode} onClick={() => chooseTool(mode)} />)}</div>}
+      {canEdit && <>
+        <div className="flex gap-1">{poseTools.map(({ tool: mode, icon, label, key }) =>
+          <IconButton key={mode} icon={icon} label={t(label)} primary={tool === mode} aria-pressed={tool === mode}
+            aria-keyshortcuts={key} disabled={busy} onClick={() => chooseTool(mode)} />)}</div>
+        <div className="flex gap-1">
+          <IconButton icon={Copy} label={t("editor3d.clipboard.copy")} aria-keyshortcuts="Control+C Meta+C"
+            disabled={busy || !(activeLink || selected)} onClick={() => copySelection()} />
+          <IconButton icon={Scissors} label={t("editor3d.clipboard.cut")} aria-keyshortcuts="Control+X Meta+X"
+            disabled={busy || !(activeLink || selected)} onClick={() => copySelection(true)} />
+          <IconButton icon={ClipboardPaste} label={t("editor3d.clipboard.paste")} aria-keyshortcuts="Control+V Meta+V"
+            disabled={busy} onClick={pasteSelection} />
+        </div>
+      </>}
       <Button variant={tint ? "default" : "ghost"} size="sm" aria-pressed={tint}
         onClick={() => setTint(!tint)}>{t("editor3d.mapset.tint")}</Button>
       {!canEdit && <Chip tone="idle">{t("editor3d.mapset.readOnly")}</Chip>}
@@ -401,12 +502,12 @@ export function MapSetEditor({ id, onBack }: { id: number; onBack(): void }) {
       isolated={isolated} missingMeshes={missing} onSelect={select} onToggle={toggle}
       onIsolate={(entryId) => setIsolated((old) => old === entryId ? null : entryId)} />}
     viewport={<MapSetViewport members={members} links={links} frames={registration?.summary.frames ?? null} selected={selection} tint={tint}
-      tool={tool} canEdit={canEdit && !busy} onSelect={select} onPoseChange={(entryId, pose, _done, revision) => changePose(entryId, pose, revision)} onLinkEndMove={moveEnd} onPick={pickLink} />}
+      tool={tool} canEdit={canEdit && !busy} onSelect={select} onFlyingChange={(value) => { flying.current = value; }} onPoseChange={(entryId, pose, _done, revision) => changePose(entryId, pose, revision)} onLinkEndMove={moveEnd} onPick={pickLink} />}
     right={activeLink ? <LinkInspector key={activeLink.id} link={activeLink} canEdit={canEdit} busy={busy}
       selectedEnd={selection?.kind === "link" ? selection.end : null}
       onFocus={(end) => select({ kind: "link", linkId: activeLink.id, end })}
       onEdit={(fields) => void write(() => mapsetApi.editLink(activeLink.id, fields))}
-      onRemove={() => removeLink(activeLink)} /> :
+      onRemove={() => void removeLink(activeLink)} /> :
       <MapSetInspector key={selected?.id ?? "set"} detail={detail} entry={selected}
       pose={selected ? drafts[selected.id]?.pose ?? selected.applied ?? IDENTITY : IDENTITY}
       pivotG={selected ? assets[selected.id]?.pivotG ?? ORIGIN : ORIGIN}
@@ -449,6 +550,7 @@ export function MapSetEditor({ id, onBack }: { id: number; onBack(): void }) {
         </li>)}
       </ul> : <p className="text-muted-foreground">{t("editor3d.ui.noProblems")}</p>} />}
     status={<>
+      {clipboardStatus && <span role="status">{t(clipboardStatus)}</span>}
       {(error || snapshot.error || service.error) && <p role="alert" className="error whitespace-pre-line">{error || snapshot.error || service.error}</p>}
       {originPending && <Chip tone="warn">{t("editor3d.mapset.originLoading")}</Chip>}
       {warning && <p role="status">{warning}</p>}

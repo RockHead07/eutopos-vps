@@ -114,6 +114,10 @@ export function pasteRoom(item: Extract<ClipboardItem, { kind: "room" }>, target
   };
 }
 
+export function withRecentLink(links: NavLinkData[], recent: NavLinkData | null): NavLinkData[] {
+  return recent && !links.some((link) => link.id === recent.id) ? [...links, recent] : links;
+}
+
 export function pasteLink(item: Extract<ClipboardItem, { kind: "link" }>, mapSetId: number,
   memberAreaIds: readonly string[], takenNames: readonly string[]):
   { ok: true; body: Omit<NavLinkData, "id"> } | { ok: false; reason: "other_map_set" | "not_members" } {

@@ -92,3 +92,12 @@ test("pasteLink refuses other map sets and non-members, offsets both ends", asyn
       a: { ...items.link.link.a, x: 1.5 }, b: { ...items.link.link.b, x: 4.5 } },
   });
 });
+
+test("a recent paste remains selectable without replacing a newer server link", async () => {
+  const { withRecentLink } = await import("./editorClipboard.ts");
+  const link = { ...items.link.link, id: 3 };
+  const updated = { ...link, name: "Updated" };
+  assert.deepEqual(withRecentLink([], link), [link]);
+  assert.deepEqual(withRecentLink([updated], link), [updated]);
+  assert.deepEqual(withRecentLink([link, updated], null), [link, updated]);
+});
