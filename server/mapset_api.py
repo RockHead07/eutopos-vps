@@ -10,18 +10,22 @@ from sqlalchemy import delete, or_
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import select
 
-from server import mapset, uploads
+from server import active_map, candidate_map, mapset, mapset_registration, uploads
 from server.buildings_api import _admin_json
 from server.db import (
     Area,
     Building,
+    MapJob,
     MapSet,
     MapSetEntry,
     MapSetPose,
     MapSetRegistration,
+    MapVersion,
     NavLink,
     active_version,
     iso_utc,
+    lock_area,
+    publish,
 )
 from server.mapset_math import IDENTITY, Pose4
 
@@ -40,6 +44,10 @@ class MapSetIn(BaseModel):
 class EntryIn(BaseModel):
     area_id: str
     label: Name
+
+
+class RegisterIn(BaseModel):
+    map_version_id: int | None = None
 
 
 class LabelIn(BaseModel):
@@ -92,6 +100,7 @@ def _eligible(s, building_id, area_id):
     area = _get(s, Area, area_id, "area")
     if area.building_id != building_id:
         raise HTTPException(409, "area belongs to another building")
+    lock_area(s, area_id)
     if mapset.member_entry(s, area_id) is not None:
         raise HTTPException(409, "area already belongs to a map set")
     return _current(s, area_id)
@@ -173,8 +182,10 @@ def _detail(s, group):
     }
 
 
-def _install(s, entry, pose, *, source, version, digest, stats, user, revision):
+def _install(s, entry, pose, *, source, version, digest, stats, user, revision, switch=False):
     try:
+        if switch:
+            publish(s, version.id, by=user, commit=False)
         mapset.install_pose(
             s,
             entry,
@@ -271,13 +282,72 @@ def delete_map_set(group_id: int, s: uploads.DB) -> None:
 
 
 @router.post("/api/map-sets/{group_id}/entries", status_code=201, dependencies=WRITE)
-def add_entry(group_id: int, body: EntryIn, s: uploads.DB) -> dict:
+def add_entry(group_id: int, body: EntryIn, user: uploads.User, s: uploads.DB) -> dict:
     group = _get(s, MapSet, group_id, "map set")
-    _eligible(s, group.building_id, body.area_id)
+    version, _ = _eligible(s, group.building_id, body.area_id)
     entry = MapSetEntry(map_set_id=group_id, area_id=body.area_id, label=body.label)
-    s.add(entry)
+    try:
+        s.add(entry)
+        s.flush()
+        _queue(s, entry, version.id, user)
+    except IntegrityError as exc:
+        s.rollback()
+        raise HTTPException(409, "area already belongs to a map set") from exc
     _commit(s)
     return _entry_out(s, entry)
+
+
+def _queue(s, entry, version_id, user):
+    try:
+        return mapset_registration.queue_registration(s, entry, version_id, user)
+    except ValueError as exc:
+        s.rollback()
+        raise HTTPException(409, "registration is already active") from exc
+
+
+def _testable(s, entry, version_id, *, require_files=True):
+    version = _get(s, MapVersion, version_id, "version")
+    if version.area_id != entry.area_id or version.status not in candidate_map.TESTABLE:
+        raise HTTPException(409, "version cannot be tested for this area")
+    if require_files:
+        try:
+            candidate_map.testable_version(s, version_id)
+        except candidate_map.CandidateUnavailable as exc:
+            raise HTTPException(exc.status, str(exc)) from exc
+    digest = mapset.version_hash(s, version)
+    if digest is None:
+        raise HTTPException(409, "version has no alignment")
+    return version, digest
+
+
+def _registration_out(row):
+    return {
+        **row.model_dump(),
+        "created_at": iso_utc(row.created_at),
+        "started_at": iso_utc(row.started_at) if row.started_at else None,
+        "finished_at": iso_utc(row.finished_at) if row.finished_at else None,
+    }
+
+
+@router.post("/api/map-set-entries/{entry_id}/register", status_code=202, dependencies=WRITE)
+def register_entry(entry_id: int, body: RegisterIn, user: uploads.User, s: uploads.DB) -> dict:
+    entry = _get(s, MapSetEntry, entry_id, "entry")
+    _require_non_origin(s, entry)
+    if body.map_version_id is None:
+        version, _ = _current(s, entry.area_id)
+    else:
+        version, _ = _testable(s, entry, body.map_version_id)
+    job = _queue(s, entry, version.id, user)
+    _commit(s)
+    s.refresh(job)
+    return _registration_out(job)
+
+
+@router.get("/api/map-set-entries/{entry_id}/registration")
+def get_registration(entry_id: int, user: uploads.User, s: uploads.DB) -> dict | None:
+    _get(s, MapSetEntry, entry_id, "entry")
+    job = _latest_registration(s, entry_id)
+    return _registration_out(job) if job else None
 
 
 @router.patch("/api/map-set-entries/{entry_id}", dependencies=WRITE)
@@ -338,12 +408,22 @@ def apply_pose(pose_id: int, body: RevisionIn, user: uploads.User, s: uploads.DB
     target = _get(s, MapSetPose, pose_id, "pose")
     entry = _get(s, MapSetEntry, target.entry_id, "entry")
     _require_non_origin(s, entry)
+    lock_area(s, entry.area_id)
+    s.refresh(target)
     latest = _latest_proposed(s, entry.id)
     if latest is None or latest.id != pose_id:
         raise HTTPException(409, "pose is not the latest proposal")
-    version, digest = _current(s, entry.area_id)
-    if target.map_version_id != version.id:
-        raise HTTPException(409, "version switch not available")
+    current = active_version(s, entry.area_id)
+    switch = current is None or current.id != target.map_version_id
+    if switch and entry.area_id == active_map.serving_area():
+        raise HTTPException(409, "this area is being served; switch its version in map set mode")
+    if switch:
+        s.exec(
+            select(MapJob.id)
+            .where(MapJob.map_version_id == target.map_version_id)
+            .with_for_update()
+        ).first()
+    version, digest = _testable(s, entry, target.map_version_id, require_files=switch)
     if target.align_hash != digest:
         raise HTTPException(409, "pose alignment has changed")
     return _install(
@@ -356,6 +436,7 @@ def apply_pose(pose_id: int, body: RevisionIn, user: uploads.User, s: uploads.DB
         stats=target.stats,
         user=user,
         revision=body.revision,
+        switch=switch,
     )
 
 
@@ -367,6 +448,7 @@ def revert_pose(pose_id: int, body: RevisionIn, user: uploads.User, s: uploads.D
     version, digest = _current(s, entry.area_id)
     if (
         target.status != "superseded"
+        or target.applied_at is None
         or target.map_version_id != version.id
         or target.align_hash != digest
     ):

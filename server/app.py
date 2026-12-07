@@ -52,6 +52,7 @@ from server import (
     localize_log,
     maps_api,
     mapset_api,
+    mapset_registration,
     nav_api,
     navgraph,
     uploads,
@@ -107,6 +108,10 @@ async def lifespan(app: FastAPI):
                 target=active_map.publish_loop, args=(st, engine, stop), daemon=True
             )
             publisher.start()
+        mapset_registration.recover_interrupted(engine)
+        threading.Thread(
+            target=mapset_registration.registration_loop, args=(engine, stop), daemon=True
+        ).start()
     else:
         st.localizer = active_map.load_localizer(Path(os.environ["EUTOPOS_MAP_DIR"]))
     try:

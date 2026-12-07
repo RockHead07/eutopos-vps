@@ -26,6 +26,7 @@ from server.db import (
     MapSet,
     MapVersion,
     iso_utc,
+    lock_area,
 )
 
 router = APIRouter()
@@ -226,6 +227,8 @@ def _install(s, v, current, params, stats, set_id, source, user) -> dict:
 
 
 def _check_map_set(s: uploads.DB, version: MapVersion) -> None:
+    lock_area(s, version.area_id)
+    s.refresh(version)
     if version.status == "published" and (entry := mapset.member_entry(s, version.area_id)):
         slug = s.get(MapSet, entry.map_set_id).slug
         raise HTTPException(

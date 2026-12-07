@@ -16,7 +16,7 @@ from sqlmodel import Session, select
 
 from server import alignment, jobs, mapset, navgraph
 from server.alignment import DbAlign
-from server.db import MapJob, MapVersion, publish, set_status
+from server.db import MapJob, MapVersion, lock_area, publish, set_status
 from server.localizer import MIN_INLIERS, Localizer
 
 log = logging.getLogger("eutopos")
@@ -61,10 +61,13 @@ def reload_in_background(
         try:
             with Session(engine) as s:
                 v = s.get(MapVersion, version_id)
-                label, path = f"version {v.version}", Path(v.path)
+                area_id, label, path = v.area_id, f"version {v.version}", Path(v.path)
             # tanpa sesi database terbuka selama memuat
             localizer = load_localizer(path, align_source=DbAlign(engine, version_id).get)
             with Session(engine) as s:
+                lock_area(s, area_id)
+                if mapset.member_entry(s, area_id) is not None:
+                    return
                 v = publish(s, version_id, by=by)
             with state.lock:
                 state.localizer, state.area_id, state.map_version = localizer, v.area_id, v.version
@@ -94,7 +97,11 @@ def auto_publish_enabled() -> bool:
 def _reject_failed_publish(engine, version_id: int, error: Exception) -> None:
     with Session(engine) as session:
         version = session.get(MapVersion, version_id)
-        if version is None or version.status != "ready":
+        if version is None:
+            return
+        lock_area(session, version.area_id)
+        session.refresh(version)
+        if version.status != "ready" or mapset.member_entry(session, version.area_id):
             return
         job = session.exec(select(MapJob).where(MapJob.map_version_id == version_id)).first()
         if job is None:
@@ -112,20 +119,25 @@ def publish_ready(state, engine) -> list[threading.Thread]:
             .order_by(MapVersion.area_id, MapVersion.version.desc())
         ).all()
         for area, rows in groupby(ready, key=lambda row: row[0]):
-            if mapset.member_entry(session, area) is not None:
-                continue
             serving = area == serving_area()
             if serving and state.reloading:
                 continue
+            lock_area(session, area)
+            if mapset.member_entry(session, area) is not None:
+                session.rollback()
+                continue
             newest_id, *older_ids = (version_id for _, version_id in rows)
             for older_id in older_ids:
-                set_status(session, older_id, "retired")
+                set_status(session, older_id, "retired", commit=False)
             if serving:
                 version = session.get(MapVersion, newest_id)
-                if (
-                    version is None
-                    or alignment.version_alignment(session, version, navgraph.maps_root()) is None
-                ):
+                aligned = (
+                    version is not None
+                    and alignment.version_alignment(session, version, navgraph.maps_root())
+                    is not None
+                )
+                session.commit()
+                if not aligned:
                     continue
                 threads.append(
                     reload_in_background(

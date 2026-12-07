@@ -20,12 +20,16 @@ def applied_pose(s: Session, entry_id: int) -> MapSetPose | None:
     ).first()
 
 
+def version_hash(s: Session, version: MapVersion) -> str | None:
+    align = alignment.version_alignment(s, version, navgraph.maps_root())
+    return mesh_jobs.align_hash(align) if align is not None else None
+
+
 def current_version_and_hash(s: Session, area_id: str) -> tuple[MapVersion, str] | None:
     version = active_version(s, area_id)
-    if version is None:
-        return None
-    align = alignment.version_alignment(s, version, navgraph.maps_root())
-    return (version, mesh_jobs.align_hash(align)) if align is not None else None
+    if version is not None and (digest := version_hash(s, version)) is not None:
+        return version, digest
+    return None
 
 
 def freshness(s: Session, entry: MapSetEntry) -> str:
@@ -35,12 +39,12 @@ def freshness(s: Session, entry: MapSetEntry) -> str:
     pose = applied_pose(s, entry.id)
     if pose is not None and pose.map_version_id != version.id:
         return "version_changed"
-    align = alignment.version_alignment(s, version, navgraph.maps_root())
-    if align is None:
+    digest = version_hash(s, version)
+    if digest is None:
         return "no_alignment"
     if pose is None:
         return "no_pose"
-    return "ok" if pose.align_hash == mesh_jobs.align_hash(align) else "alignment_changed"
+    return "ok" if pose.align_hash == digest else "alignment_changed"
 
 
 def install_pose(
