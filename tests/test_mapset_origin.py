@@ -122,7 +122,7 @@ def test_origin_switch_publishes_and_reinstalls_identity(client, origin_case):
     )
     assert_identity_applied(client, origin, candidate)
     entries = client.get(f"/api/map-sets/{group['id']}").json()["entries"]
-    assert entries[1] == saved.json()
+    assert entries[1] == {**saved.json(), "freshness": "reference_changed"}
 
 
 def test_origin_switch_for_serving_area_reloads_then_publishes(

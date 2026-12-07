@@ -470,6 +470,9 @@ def save_pose(entry_id: int, body: PoseIn, user: uploads.User, s: uploads.DB) ->
     if not all(map(isfinite, values)):
         raise HTTPException(422, "pose must be finite")
     version, digest = _current(s, entry.area_id)
+    group = _get(s, MapSet, entry.map_set_id, "map set")
+    origin = mapset.member_entry(s, group.origin_area_id)
+    reference = mapset.applied_pose(s, origin.id) if origin is not None else None
     return _install(
         s,
         entry,
@@ -477,7 +480,10 @@ def save_pose(entry_id: int, body: PoseIn, user: uploads.User, s: uploads.DB) ->
         source="manual",
         version=version,
         digest=digest,
-        stats={},
+        stats={
+            "reference_entry_id": origin.id if origin is not None else None,
+            "reference_pose_id": reference.id if reference is not None else None,
+        },
         user=user,
         revision=body.revision,
     )

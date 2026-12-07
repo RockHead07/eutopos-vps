@@ -61,6 +61,8 @@ class Target:
     area_id: str
     path: Path
     version_id: int
+    entry_id: int
+    pose_id: int
     pose: Pose4
 
 
@@ -74,12 +76,14 @@ def _targets(s: Session, entries: Sequence[MapSetEntry]) -> list[Target]:
         digest = mapset.version_hash(s, version)
         if digest is None and not Path(version.path).is_dir():
             raise FileNotFoundError(version.path)
-        if digest == pose.align_hash:
+        if digest == pose.align_hash and not mapset.reference_changed(s, pose):
             targets.append(
                 Target(
                     entry.area_id,
                     Path(version.path),
                     version.id,
+                    entry.id,
+                    pose.id,
                     Pose4(pose.tx, pose.ty, pose.tz, pose.yaw_deg),
                 )
             )
@@ -150,6 +154,8 @@ def _report(attempts) -> tuple[Pose4 | None, dict]:
     )
     hits = set(result.inlier_names)
     summary = _quality(target, pairs, result)
+    if target is not None:
+        summary.update(reference_entry_id=target.entry_id, reference_pose_id=target.pose_id)
     summary["per_target"] = [_quality(*attempt) for attempt in attempts]
     summary["frames"] = [
         {
