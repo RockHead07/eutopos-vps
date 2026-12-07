@@ -20,6 +20,25 @@ export const en = {
   "editor3d.mapset.registration.interrupted": "Registration was interrupted",
   "editor3d.mapset.registration.unknown": "Registration failed",
 
+  // Daftar MapSet
+  "nav.mapSets": "MapSets",
+  "mapsets.title": "MapSets",
+  "mapsets.building": "Building",
+  "mapsets.name": "Name",
+  "mapsets.slug": "Slug",
+  "mapsets.origin": "Origin area",
+  "mapsets.originLabel": "Origin label",
+  "mapsets.members": "Members",
+  "mapsets.open": "Open {name}",
+  "mapsets.create": "Create MapSet",
+  "mapsets.pickOrigin": "Choose an area",
+  "mapsets.noBuildings": "There are no buildings yet.",
+  "mapsets.empty": "There are no MapSets in this building.",
+  "mapsets.noPublished": "There are no areas with a published map in this building.",
+  "mapsets.delete": "Delete {name}",
+  "mapsets.deleteConfirm": "Delete {name} and its member poses and links?",
+  "mapsets.readyAfterRemoval": "Ready versions eligible for automatic publishing: {versions}.",
+
   // Navigation
   "nav.overview": "Overview",
   "nav.jobs": "Jobs",

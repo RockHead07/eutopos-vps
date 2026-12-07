@@ -24,6 +24,25 @@ export const id: Record<TranslationKey, string> = {
   "editor3d.mapset.registration.interrupted": "Registrasi terhenti",
   "editor3d.mapset.registration.unknown": "Registrasi gagal",
 
+  // Daftar MapSet
+  "nav.mapSets": "Daftar MapSet",
+  "mapsets.title": "Daftar MapSet",
+  "mapsets.building": "Gedung",
+  "mapsets.name": "Nama",
+  "mapsets.slug": "Slug MapSet",
+  "mapsets.origin": "Area induk",
+  "mapsets.originLabel": "Label induk",
+  "mapsets.members": "Anggota",
+  "mapsets.open": "Buka {name}",
+  "mapsets.create": "Buat MapSet",
+  "mapsets.pickOrigin": "Pilih area",
+  "mapsets.noBuildings": "Belum ada gedung.",
+  "mapsets.empty": "Belum ada MapSet di gedung ini.",
+  "mapsets.noPublished": "Belum ada area dengan peta terbit di gedung ini.",
+  "mapsets.delete": "Hapus {name}",
+  "mapsets.deleteConfirm": "Hapus {name} beserta pose anggota dan penghubungnya?",
+  "mapsets.readyAfterRemoval": "Versi ready yang dapat terbit otomatis: {versions}.",
+
   // Navigation
   "nav.overview": "Ringkasan",
   "nav.jobs": "Pekerjaan",
