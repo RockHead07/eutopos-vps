@@ -55,3 +55,24 @@ test("PlayCanvas mapping uses (x, z, -y) and euler Y = yaw", () => {
 test("poseFromPlayCanvas wraps a 190 degree drag", () => {
   assert.ok(Math.abs(poseFromPlayCanvas([0, 0, 0], quatFromEulerY(190)).yaw_deg + 170) < 1e-9);
 });
+
+import * as pivots from "./pose.ts";
+
+test("rotateAboutPivot keeps the pivot in place", () => {
+  const pose = { tx: 3, ty: -2, tz: 1, yaw_deg: 20 };
+  const pivot: Vec3 = [10, 4, 0];
+  const next = pivots.rotateAboutPivot(pose, pivot, 200);
+  assertVec(applyPose(next, pivot), applyPose(pose, pivot));
+  assert.equal(next.yaw_deg, -160);
+});
+
+test("rotateAboutPivot from identity", () => {
+  const next = pivots.rotateAboutPivot(IDENTITY, [10, 0, 0], 180);
+  assertVec([next.tx, next.ty, next.tz], [20, 0, 0]);
+  assert.equal(next.yaw_deg, 180);
+});
+
+test("meshPivot", () => {
+  assert.deepEqual(pivots.meshPivot(new Float32Array([0, 0, 1, 4, 2, 3, 2, -2, 0])), [2, 0, 0]);
+  assert.equal(pivots.meshPivot(new Float32Array()), null);
+});

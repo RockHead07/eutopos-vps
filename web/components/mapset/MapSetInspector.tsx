@@ -6,7 +6,7 @@ import { Foldout } from "@/components/editor3d/ui/Foldout";
 import { Button } from "@/components/ui/button";
 import { mapsetApi, type MapSetDetail, type MapSetEntry, type MapSetPose } from "@/lib/api";
 import { useFormatDate, useFormatNumber, useT } from "@/lib/i18n";
-import type { Pose4 } from "@/lib/mapset/pose";
+import { rotateAboutPivot, type Pose4, type Vec3 } from "@/lib/mapset/pose";
 import { entryStatus } from "@/lib/mapset/status";
 import { usePoll } from "@/lib/usePoll";
 
@@ -36,12 +36,13 @@ function MemberAxisField({ revision, onCommit, ...props }: Omit<ComponentProps<t
 }
 
 export function MapSetInspector({
-  detail, entry, pose, dirty, availableAreas, canEdit, busy, actions, originLoading,
+  detail, entry, pose, pivotG, dirty, availableAreas, canEdit, busy, actions, originLoading,
   onChange, onSave, onReset, onRename, onRemove, onRevert, onAdd,
 }: {
   detail: MapSetDetail;
   entry?: MapSetEntry;
   pose: Pose4;
+  pivotG: Vec3;
   dirty: boolean;
   availableAreas: string[];
   canEdit: boolean;
@@ -125,14 +126,18 @@ export function MapSetInspector({
     {status.reason && <p className="text-destructive">{t(status.reason)}</p>}
     {status.kind === "stale" && dirty && <p>{t("editor3d.mapset.poseStatus.unsaved")}</p>}
     <Foldout title={t("editor3d.mapset.pose")}>
-      <div className="editor-form">
+      <fieldset className="editor-axis-row">
+        <legend>{t("editor3d.ui.position")}</legend>
         {axes.map(({ field, axis, label }) => <MemberAxisField key={field} axis={axis} label={t(label)} revision={entry.revision}
           kind="position" value={pose[field]} readOnly={!editable}
           onCommit={(value, revision) => onChange({ ...pose, [field]: value }, revision)} />)}
+      </fieldset>
+      <fieldset className="editor-axis-row">
+        <legend>{t("editor3d.ui.rotation")}</legend>
         <MemberAxisField axis="Z" label={t("editor3d.mapset.yaw")} kind="rotation" value={pose.yaw_deg}
           revision={entry.revision} readOnly={!editable}
-          onCommit={(value, revision) => onChange({ ...pose, yaw_deg: value }, revision)} />
-      </div>
+          onCommit={(value, revision) => onChange(rotateAboutPivot(pose, pivotG, value), revision)} />
+      </fieldset>
       {editable && <div className="editor-panel-actions flex-wrap">
         <Button size="sm" disabled={!dirty} onClick={onSave}>{t("area.save")}</Button>
         <Button size="sm" variant="outline" disabled={!dirty} onClick={onReset}>{t("editor3d.mapset.reset")}</Button>

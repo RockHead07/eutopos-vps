@@ -8,7 +8,7 @@ import { Chip } from "@/components/editor3d/ui/Chip";
 import { IconButton } from "@/components/editor3d/ui/IconButton";
 import { api, ApiError, mapsetApi, type LinkEndpoint, type MapSetAssets, type MapSetEntry, type MapSetGrid, type MapSetPose, type NavLinkData, type Room } from "@/lib/api";
 import { useFormatNumber, useT } from "@/lib/i18n";
-import { IDENTITY, samePose, stagePoseDraft, type Pose4, type PoseDraft, type Vec3 } from "@/lib/mapset/pose";
+import { IDENTITY, meshPivot, samePose, stagePoseDraft, type Pose4, type PoseDraft, type Vec3 } from "@/lib/mapset/pose";
 import { LINK_SNAP_M, endpointFromM, linkProblems } from "@/lib/mapset/links";
 import { affectedEntries, entryStatus, isStaleRevision, memberColor, memberMeshState, originReloadState, readyAfterRemoval, registrationMatchesProposal, versionSwitch } from "@/lib/mapset/status";
 import { readWithProgress } from "@/lib/meshDownload";
@@ -26,6 +26,7 @@ type AreaAssets = {
   metadata: MapSetAssets | null;
   mesh: ArrayBuffer | null;
   floorZ: number | null;
+  pivotG: Vec3;
   rooms: Room[];
   objects: NavObjectData[];
   walkable: { grid: MapSetGrid; bits: Uint8Array } | null;
@@ -33,6 +34,7 @@ type AreaAssets = {
   meshError?: boolean;
 };
 const EMPTY_ROOMS: Room[] = [];
+const ORIGIN: Vec3 = [0, 0, 0];
 const poseTools = [
   { tool: "select", icon: MousePointer2, label: "editor3d.mapset.select" },
   { tool: "move", icon: Move, label: "editor3d.mapset.move" },
@@ -66,7 +68,7 @@ export function MapSetEditor({ id, onBack }: { id: number; onBack(): void }) {
   const [isolated, setIsolated] = useState<number | null>(null);
   const [tint, setTint] = useState(false);
   const [assets, setAssets] = useState<Record<number, AreaAssets>>({});
-  const meshCache = useRef(new Map<string, { mesh: ArrayBuffer; floorZ: number | null }>());
+  const meshCache = useRef(new Map<string, { mesh: ArrayBuffer; pivotG: Vec3 | null }>());
   const areaKey = JSON.stringify(detail?.entries.map((e) => [e.id, e.published_version?.id ?? null]) ?? []);
   const selected = selection?.kind === "entry" ? detail?.entries.find((e) => e.id === selection.entryId) : undefined;
   const watching = detail?.entries.filter((entry) => entry.registration &&
@@ -112,7 +114,7 @@ export function MapSetEditor({ id, onBack }: { id: number; onBack(): void }) {
         if (!signal.aborted) setAssets((old) => ({ ...old, [entryId]: data }));
       };
       const empty: AreaAssets = {
-        metadata: null, mesh: null, floorZ: null, rooms: EMPTY_ROOMS, objects: [], walkable: null,
+        metadata: null, mesh: null, floorZ: null, pivotG: ORIGIN, rooms: EMPTY_ROOMS, objects: [], walkable: null,
       };
       let base = empty;
       try {
@@ -120,7 +122,7 @@ export function MapSetEditor({ id, onBack }: { id: number; onBack(): void }) {
         // Tunggu detail yang sesuai jika publish terjadi di antara dua permintaan.
         if (signal.aborted || meta.map_version_id !== versionId) return;
         base = {
-          metadata: meta, mesh: null, floorZ: meta.floor_z, rooms: meta.rooms, objects: meta.objects,
+          metadata: meta, mesh: null, floorZ: meta.floor_z, pivotG: ORIGIN, rooms: meta.rooms, objects: meta.objects,
           walkable: meta.walkable ? { grid: meta.walkable, bits: decodeBits(meta.walkable.bits) } : null,
         };
         const sha = meta.mesh.sha256;
@@ -135,15 +137,14 @@ export function MapSetEditor({ id, onBack }: { id: number; onBack(): void }) {
           if (!response.ok) throw new Error(String(response.status));
           const mesh = await readWithProgress(response, (loaded, total) =>
             update({ ...base, download: { loaded, total } }), signal);
-          let min = Infinity;
+          let pivotG: Vec3 | null = null;
           try {
-            const { positionsG } = glbTriangles(mesh);
-            for (let i = 2; i < positionsG.length; i += 3) min = Math.min(min, positionsG[i]);
+            pivotG = meshPivot(glbTriangles(mesh).positionsG);
           } catch { /* PlayCanvas tetap dapat mencoba GLB yang tidak cocok untuk bake. */ }
-          ready = { mesh, floorZ: Number.isFinite(min) ? min : null };
+          ready = { mesh, pivotG };
           cache.set(sha, ready);
         }
-        update({ ...base, mesh: ready.mesh, floorZ: base.floorZ ?? ready.floorZ });
+        update({ ...base, mesh: ready.mesh, pivotG: ready.pivotG ?? ORIGIN, floorZ: base.floorZ ?? ready.pivotG?.[2] ?? null });
       } catch {
         update({ ...base, meshError: true });
       }
@@ -317,7 +318,7 @@ export function MapSetEditor({ id, onBack }: { id: number; onBack(): void }) {
       entryId: entry.id, areaId: entry.area_id, mesh: asset?.mesh ?? null, pose: drafts[entry.id]?.pose ?? entry.applied ?? IDENTITY,
       color: memberColor(index), visible: isolated === null ? !hidden.has(entry.id) : isolated === entry.id,
       locked: entry.is_origin, revision: entry.revision, rooms: asset?.rooms ?? EMPTY_ROOMS, objects: asset?.objects,
-      walkable: asset?.walkable, floorZ: asset?.floorZ,
+      walkable: asset?.walkable, floorZ: asset?.floorZ, pivotG: asset?.pivotG ?? ORIGIN,
     };
   });
   const missing = new Set(detail.entries.filter((entry) => {
@@ -408,6 +409,7 @@ export function MapSetEditor({ id, onBack }: { id: number; onBack(): void }) {
       onRemove={() => removeLink(activeLink)} /> :
       <MapSetInspector key={selected?.id ?? "set"} detail={detail} entry={selected}
       pose={selected ? drafts[selected.id]?.pose ?? selected.applied ?? IDENTITY : IDENTITY}
+      pivotG={selected ? assets[selected.id]?.pivotG ?? ORIGIN : ORIGIN}
       dirty={!!selected && drafts[selected.id] !== undefined}
       availableAreas={availableAreas} canEdit={canEdit} busy={busy} originLoading={originPending?.entryId === selected?.id && !!originPending}
       actions={canEdit && (selected ? <VersionActions key={selected.id} entry={selected} versions={versions.data ?? []}

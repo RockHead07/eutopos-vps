@@ -4,7 +4,7 @@ import { Button } from "@/components/ui/button";
 import { EditorCameraControls } from "@/components/editor3d/EditorCameraControls";
 import type { MapSetGrid, NavLinkData, RegistrationFrame } from "@/lib/api";
 import { useT, type TranslationKey } from "@/lib/i18n";
-import { dragReleased, poseFromPlayCanvas, poseToPlayCanvas, type Pose4, type Vec3 } from "@/lib/mapset/pose";
+import { applyPose, dragReleased, poseFromPlayCanvas, poseToPlayCanvas, rotateAboutPivot, type Pose4, type Vec3 } from "@/lib/mapset/pose";
 import { endpointToM } from "@/lib/mapset/links";
 import { residualClass } from "@/lib/mapset/status";
 import type { NavObjectData } from "@/lib/navbake/types";
@@ -18,6 +18,7 @@ export type MemberView = {
   areaId: string;
   mesh: ArrayBuffer | null;
   pose: Pose4;
+  pivotG: Vec3;
   color: string;
   visible: boolean;
   locked: boolean;
@@ -44,6 +45,7 @@ type Props = {
 
 type Rendered = {
   root: pc.Entity;
+  content: pc.Entity;
   view?: MemberView;
   instances: Map<pc.MeshInstance, pc.Material | null>;
   colored?: pc.StandardMaterial;
@@ -219,7 +221,7 @@ export function MapSetViewport(props: Props) {
         mode: "move" | "rotate";
       };
       let attached: Attachment | null = null;
-      let dragging: (Attachment & { pointerId: number; revision: number }) | null = null;
+      let dragging: (Attachment & { pointerId: number; member?: MemberView }) | null = null;
       let pointerId: number | null = null;
       let releasedId: number | null = null;
       let ignoreClick = false;
@@ -229,9 +231,9 @@ export function MapSetViewport(props: Props) {
         gizmo.on(pc.TransformGizmo.EVENT_TRANSFORMSTART, () => {
           if (attached?.mode !== mode || !current.current.canEdit || pointerId === null) return;
           const selection = attached.selection;
-          const revision = selection.kind === "entry" ? records.get(selection.entryId)?.view?.revision : 0;
-          if (revision === undefined) return;
-          dragging = { ...attached, pointerId, revision };
+          const member = selection.kind === "entry" ? records.get(selection.entryId)?.view : undefined;
+          if (selection.kind === "entry" && !member) return;
+          dragging = { ...attached, pointerId, member };
           ignoreClick = true;
           controls.enabled = false;
         });
@@ -241,15 +243,20 @@ export function MapSetViewport(props: Props) {
           dragging = null;
           controls.enabled = true;
           if (!current.current.canEdit || !dragReleased(gesture.pointerId, releasedId, disposed)) return;
-          const { entity, selection, revision } = gesture;
+          const { entity, selection, member } = gesture;
           const point = entity.getPosition();
           if (selection.kind === "link") {
             const g = playCanvasToBuilding(point);
             current.current.onLinkEndMove(selection.linkId, selection.end, [g.x, g.y, g.z]);
-          } else {
+          } else if (member) {
             const q = entity.getRotation();
-            current.current.onPoseChange(selection.entryId,
-              poseFromPlayCanvas([point.x, point.y, point.z], [q.x, q.y, q.z, q.w]), true, revision);
+            const handle = poseFromPlayCanvas([point.x, point.y, point.z], [q.x, q.y, q.z, q.w]);
+            const next = mode === "rotate"
+              ? rotateAboutPivot(member.pose, member.pivotG, handle.yaw_deg) : member.pose;
+            const [x, y, z] = applyPose(next, member.pivotG);
+            current.current.onPoseChange(selection.entryId, {
+              ...next, tx: next.tx + (handle.tx - x), ty: next.ty + (handle.ty - y), tz: next.tz + (handle.tz - z),
+            }, true, member.revision);
           }
         });
       }
@@ -348,7 +355,7 @@ export function MapSetViewport(props: Props) {
           }
           try {
             entity = (loaded.resource as pc.ContainerResource).instantiateRenderEntity();
-            record.root.addChild(entity);
+            record.content.addChild(entity);
             for (const render of entity.findComponents("render") as pc.RenderComponent[]) {
               for (const inst of render.meshInstances) {
                 hits.set(inst, id);
@@ -394,13 +401,20 @@ export function MapSetViewport(props: Props) {
           if (!record) {
             const root = new pc.Entity(view.areaId);
             engine.root.addChild(root);
-            record = { root, instances: new Map() };
+            const content = new pc.Entity("member-content");
+            root.addChild(content);
+            record = { root, content, instances: new Map() };
             records.set(view.entryId, record);
           }
           const before = record.view;
           record.view = view;
           record.root.enabled = view.visible;
-          if (dragging?.entity !== record.root) setPose(record.root, view.pose);
+          if (dragging?.entity !== record.root) {
+            // Root berada di poros. Anak tetap memakai koordinat scan asli dalam G.
+            const [tx, ty, tz] = applyPose(view.pose, view.pivotG);
+            setPose(record.root, { ...view.pose, tx, ty, tz });
+            position(record.content, [-view.pivotG[0], -view.pivotG[1], -view.pivotG[2]]);
+          }
           if (before?.mesh !== view.mesh) {
             record.releaseMesh?.();
             record.releaseMesh = undefined;
@@ -409,7 +423,7 @@ export function MapSetViewport(props: Props) {
           if (!before || before.rooms !== view.rooms || before.objects !== view.objects ||
               before.walkable !== view.walkable || before.floorZ !== view.floorZ) {
             record.releaseOverlays?.();
-            record.releaseOverlays = addOverlays(engine, record.root, view, roomMaterial);
+            record.releaseOverlays = addOverlays(engine, record.content, view, roomMaterial);
           }
           if (tint && (!record.colored || before?.color !== view.color)) {
             const prior = record.colored;

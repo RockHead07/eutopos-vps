@@ -14,6 +14,28 @@ export function applyPose(pose: Pose4, [x, y, z]: Vec3): Vec3 {
   return [cos * x - sin * y + pose.tx, sin * x + cos * y + pose.ty, z + pose.tz];
 }
 
+export function rotateAboutPivot(pose: Pose4, pivotG: Vec3, yawDeg: number): Pose4 {
+  const yaw_deg = wrapYaw(yawDeg);
+  const [x, y] = applyPose(pose, pivotG);
+  const [rotatedX, rotatedY] = applyPose({ ...IDENTITY, yaw_deg }, pivotG);
+  return { tx: x - rotatedX, ty: y - rotatedY, tz: pose.tz, yaw_deg };
+}
+
+export function meshPivot(positionsG: Float32Array): Vec3 | null {
+  if (positionsG.length === 0) return null;
+  let minX = Infinity, minY = Infinity, minZ = Infinity;
+  let maxX = -Infinity, maxY = -Infinity;
+  for (let i = 0; i < positionsG.length; i += 3) {
+    const x = positionsG[i], y = positionsG[i + 1], z = positionsG[i + 2];
+    minX = Math.min(minX, x);
+    minY = Math.min(minY, y);
+    minZ = Math.min(minZ, z);
+    maxX = Math.max(maxX, x);
+    maxY = Math.max(maxY, y);
+  }
+  return [(minX + maxX) / 2, (minY + maxY) / 2, minZ];
+}
+
 export function inversePose(pose: Pose4): Pose4 {
   const yaw_deg = wrapYaw(-pose.yaw_deg);
   const [tx, ty, tz] = applyPose({ ...IDENTITY, yaw_deg }, [-pose.tx, -pose.ty, -pose.tz]);
