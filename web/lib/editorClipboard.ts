@@ -76,9 +76,13 @@ export function readClipboard(storage: Pick<Storage, "getItem">): ClipboardItem 
 }
 
 function numberedCopyName(name: string, taken: readonly string[], maxLength: number): string {
-  const chars = [...name.trim()];
+  const trimmed = name.trim();
+  const match = / (\d+)$/.exec(trimmed);
+  const previous = match ? BigInt(match[1]) : 0n;
+  const base = previous > 0n && match ? trimmed.slice(0, match.index).trimEnd() : trimmed;
+  const chars = [...base];
   const existing = new Set(taken.map((value) => value.trim()));
-  for (let n = 2; ; n++) {
+  for (let n = previous > 0n ? previous + 1n : 2n; ; n++) {
     const suffix = ` ${n}`;
     const candidate = chars.slice(0, maxLength - suffix.length).join("") + suffix;
     if (!existing.has(candidate)) return candidate;

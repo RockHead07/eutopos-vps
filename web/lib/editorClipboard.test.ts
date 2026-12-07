@@ -101,3 +101,30 @@ test("a recent paste remains selectable without replacing a newer server link", 
   assert.deepEqual(withRecentLink([updated], link), [updated]);
   assert.deepEqual(withRecentLink([link, updated], null), [link, updated]);
 });
+
+test("copyName advances an existing number", async () => {
+  const { copyName } = await import("./editorClipboard.ts");
+  assert.equal(copyName("Tangga 1", ["Tangga 1"]), "Tangga 2");
+});
+
+test("copyName skips the next number when taken", async () => {
+  const { copyName } = await import("./editorClipboard.ts");
+  assert.equal(copyName("Tangga 1", ["Tangga 1", "Tangga 2"]), "Tangga 3");
+});
+
+test("copyName advances past double digits", async () => {
+  const { copyName } = await import("./editorClipboard.ts");
+  assert.equal(copyName("Penghalang 9", ["Penghalang 9", "Penghalang 10"]), "Penghalang 11");
+});
+
+test("copyName leaves a number inside the label alone", async () => {
+  const { copyName } = await import("./editorClipboard.ts");
+  assert.equal(copyName("Lantai 10 B", ["Lantai 10 B"]), "Lantai 10 B 2");
+  assert.equal(copyName("Lantai 0", ["Lantai 0"]), "Lantai 0 2");
+});
+
+test("pasteLink advances an existing number", async () => {
+  const { pasteLink } = await import("./editorClipboard.ts");
+  const result = pasteLink({ ...items.link, link: { ...items.link.link, name: "Tangga 1" } }, 1, ["a", "b"], ["Tangga 1"]);
+  assert.equal(result.ok && result.body.name, "Tangga 2");
+});
