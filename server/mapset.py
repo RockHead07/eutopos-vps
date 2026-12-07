@@ -60,9 +60,8 @@ def install_pose(
     base_revision: int,
 ) -> MapSetPose:
     group = s.get(MapSet, entry.map_set_id)
-    if entry.area_id == group.origin_area_id and (
-        source != "origin" or pose != IDENTITY or applied_pose(s, entry.id) is not None
-    ):
+    is_origin = entry.area_id == group.origin_area_id
+    if (source == "origin") != is_origin or (is_origin and pose != IDENTITY):
         raise ValueError("origin")
     # Pembaruan bersyarat mengunci revisi juga ketika permintaan datang bersamaan.
     result = s.execute(

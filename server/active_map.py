@@ -49,6 +49,7 @@ def reload_in_background(
     version_id: int,
     by: str | None,
     on_error: Callable[[Exception], None] | None = None,
+    install: Callable[[Session, MapVersion], None] | None = None,
 ) -> threading.Thread:
     """Muat versi peta, terbitkan atas nama `by`, lalu tukar peta yang dilayani.
 
@@ -66,11 +67,21 @@ def reload_in_background(
             localizer = load_localizer(path, align_source=DbAlign(engine, version_id).get)
             with Session(engine) as s:
                 lock_area(s, area_id)
-                if mapset.member_entry(s, area_id) is not None:
-                    return
-                v = publish(s, version_id, by=by)
+                if install is None:
+                    if mapset.member_entry(s, area_id) is not None:
+                        return
+                    v = publish(s, version_id, by=by)
+                else:
+                    v = publish(s, version_id, by=by, commit=False)
+                    install(s, v)
+                    s.commit()
+                published_area, published_version = v.area_id, v.version
             with state.lock:
-                state.localizer, state.area_id, state.map_version = localizer, v.area_id, v.version
+                state.localizer, state.area_id, state.map_version = (
+                    localizer,
+                    published_area,
+                    published_version,
+                )
         except Exception as e:
             log.exception("gagal menerbitkan %s", label)
             state.reload_error = f"{label} failed to publish ({e}); still serving the previous map"

@@ -4,7 +4,7 @@ from datetime import UTC, datetime
 from math import isfinite
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
 from sqlalchemy import delete, or_
 from sqlalchemy.exc import IntegrityError
@@ -56,6 +56,10 @@ class LabelIn(BaseModel):
 
 class RevisionIn(BaseModel):
     revision: int = Field(ge=0)
+
+
+class OriginVersionIn(RevisionIn):
+    map_version_id: int
 
 
 class PoseIn(RevisionIn):
@@ -318,6 +322,91 @@ def _testable(s, entry, version_id, *, require_files=True):
     if digest is None:
         raise HTTPException(409, "version has no alignment")
     return version, digest
+
+
+@router.post("/api/map-set-entries/{entry_id}/origin-version", dependencies=WRITE)
+def switch_origin_version(
+    entry_id: int, body: OriginVersionIn, request: Request, user: uploads.User, s: uploads.DB
+) -> dict:
+    entry = _get(s, MapSetEntry, entry_id, "entry")
+    if not _is_origin(s, entry):
+        raise HTTPException(
+            409, "only the origin switches versions here; register other members instead"
+        )
+    lock_area(s, entry.area_id)
+    s.refresh(entry)
+    version = _get(s, MapVersion, body.map_version_id, "version")
+    switch = version.status != "published"
+    if switch and version.area_id == entry.area_id:
+        s.exec(
+            select(MapJob.id).where(MapJob.map_version_id == version.id).with_for_update()
+        ).first()
+    version, digest = _testable(s, entry, version.id, require_files=switch)
+    if entry.revision != body.revision:
+        raise HTTPException(409, "stale revision")
+    old = mapset.applied_pose(s, entry.id)
+    if not switch and old and old.map_version_id == version.id and old.align_hash == digest:
+        raise HTTPException(409, "origin already uses this version and alignment")
+    stats = {
+        "previous_version_id": old.map_version_id if old else None,
+        "previous_align_hash": old.align_hash if old else None,
+    }
+    if switch and entry.area_id == active_map.serving_area():
+        state = request.app.state
+        if state.reloading:
+            raise HTTPException(409, "a map is still loading; try again shortly")
+
+        def install(session, published):
+            s_entry = _get(session, MapSetEntry, entry_id, "entry")
+            session.exec(
+                select(MapJob.id).where(MapJob.map_version_id == published.id).with_for_update()
+            ).first()
+            candidate_map.testable_version(session, published.id)
+            if mapset.version_hash(session, published) != digest:
+                raise ValueError("alignment")
+            mapset.install_pose(
+                session,
+                s_entry,
+                IDENTITY,
+                source="origin",
+                map_version_id=published.id,
+                align_hash=digest,
+                stats=stats,
+                user=user,
+                base_revision=body.revision,
+            )
+
+        entry_out = _entry_out(s, entry)
+        engine, version_id = s.get_bind(), version.id
+        s.commit()
+        # Cegah dua request origin memulai reload bersamaan sesudah transaksi berakhir.
+        with state.lock:
+            if state.reloading:
+                raise HTTPException(409, "a map is still loading; try again shortly")
+            active_map.reload_in_background(state, engine, version_id, user, install=install)
+        reload = "started"
+    else:
+        entry_out = _install(
+            s,
+            entry,
+            IDENTITY,
+            source="origin",
+            version=version,
+            digest=digest,
+            stats=stats,
+            user=user,
+            revision=body.revision,
+            switch=switch,
+        )
+        reload = "not_needed"
+    return {
+        "entry": entry_out,
+        "reload": reload,
+        "warning": (
+            "other members keep their poses; they stay correct only if the new version is "
+            "aligned to the same building frame"
+        ),
+    }
 
 
 def _registration_out(row):
