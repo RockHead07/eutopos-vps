@@ -708,7 +708,7 @@ export function Editor3D({ areaId, canEdit, servedVersion, calibrationHref, onBa
     : tool?.kind === "room" ? t("editor3d.placeRoom")
     : tool?.kind === "route" ? t("area.clickMapSetStart")
     : tool?.kind === "photo" ? t("area.clickMapSeePhoto") : null;
-  const toolbar = (<>
+  const toolbar = (
     <Toolbar areaId={areaId} servedVersion={servedVersion} calibrationHref={calibrationHref}
       canEdit={canEdit} available={!!data} disabled={locked} canPlace={!!result} hasSelection={!!(active || activeRoom)}
       baking={!!data && updating && !bakeError} bakeState={settings?.source === "mesh" ? bakeState : null}
@@ -718,12 +718,12 @@ export function Editor3D({ areaId, canEdit, servedVersion, calibrationHref, onBa
       onMode={changeMode} onTool={chooseTool} onCamera={camera} onUndo={() => void run(() => stack.current.undo())}
       onRedo={() => void run(() => stack.current.redo())} onDuplicate={duplicate} onDelete={remove}
       onCopy={() => copySelection()} onCut={() => copySelection(true)} onPaste={pasteSelection} />
-    {mapSetBanner}
-  </>);
+  );
   if (!data) {
     return (
       <EditorFrame>
         <header className="editor-top">{toolbar}</header>
+        <div className="editor-view-notices">{mapSetBanner}</div>
         <div className="editor-empty">
           {settings && !settings.mesh.available
             ? <p>{t("editor3d.meshMissing")}</p>
@@ -743,6 +743,7 @@ export function Editor3D({ areaId, canEdit, servedVersion, calibrationHref, onBa
           onToggle={toggleVisibility} />}
         viewport={<>
           <div className="editor-view-notices">
+            {mapSetBanner}
             {settings?.source === "scan" && <p>{t("editor3d.scanSource")}</p>}
             {stale && <div role="alert" className="flex items-center gap-2">
               {t("editor3d.stale")}
