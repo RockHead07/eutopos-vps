@@ -96,7 +96,9 @@ diselaraskan ulang, M ikut berubah untuk semua anggota.
   - menerbitkan versi baru hanya lewat tombol **Ganti versi** di editor MapSet: versi kandidat diregistrasi ke
     anggota lain, admin meninjau, lalu satu transaksi menerbitkan versi dan menerapkan pose barunya
   - menerapkan kalibrasi (`/api/calibration/{id}/apply`, `/api/alignments/{id}/revert`) untuk versi terbitnya
-    ditolak 409 dengan pesan yang menunjuk ke editor MapSet. Berlaku juga untuk induk
+    diizinkan (keputusan K2, 7 Des, menggantikan penolakan 409 semula). Pose anggota itu menjadi
+    `alignment_changed`. Induk dipulihkan dengan `origin-version` pada versi yang sama, anggota dengan registrasi
+    ulang lalu apply. Respons kalibrasi menautkan ke MapSet-nya
 - Induk (disetujui Bagus 7 Des, opsi A): **Ganti versi** juga berlaku untuk induk, tanpa registrasi. Pose induk
   tetap identitas, hanya versi dan `align_hash` yang diperbarui. Pose anggota lain dipertahankan dan hanya tetap benar
   bila versi baru induk diselaraskan ke kerangka gedung yang sama, jadi editor menampilkan peringatan. Karena induk
@@ -105,7 +107,12 @@ diselaraskan ulang, M ikut berubah untuk semua anggota.
 - Registrasi yang tidak punya anggota acuan berpose segar gagal dengan alasan `no_ready_target` (beserta daftar
   anggota yang dilewati dan `freshness`-nya), terpisah dari `no_overlap`.
 - Mengeluarkan area dari MapSet mengembalikan semua perilaku biasa.
-- Akibatnya, kalibrasi tiap lantai diselesaikan sebelum lantai itu dimasukkan ke MapSet.
+- Kalibrasi tiap lantai sebaiknya tetap diselesaikan sebelum lantai itu dimasukkan ke MapSet, supaya registrasi
+  tidak perlu diulang.
+- Setiap pose anggota mencatat pose acuannya (`reference_entry_id`, `reference_pose_id` di `stats`). Pose hasil
+  registrasi mengacu ke anggota target, pose manual mengacu ke induk. Bila pose acuan berganti, `freshness` menjadi
+  `reference_changed` (keputusan K1, 7 Des). Ini peringatan, bukan pemblokir, dan anggota berstatus itu tidak
+  dipakai sebagai acuan registrasi.
 
 Alternatif yang ditimbang: pose disusun ulang otomatis setiap kali alignment berubah. Ditolak untuk putaran ini
 karena alignment baru bisa mengubah skala dan kemiringan, yang tidak bisa diwakili pose 4-DoF.
@@ -303,5 +310,27 @@ Empat rencana berurutan. Masing-masing bisa diuji sendiri.
 - Mutu gravitasi tiap peta bergantung pada alignment masing-masing. Peringatan kemiringan di bagian 8 butir 5
   menangkapnya.
 - Celah yang sudah ada sebelum desain ini: saat alignment area berubah, `content_migration` memindahkan `Room`,
-  `RouteEdit`, dan `WalkableStroke`, tetapi tidak `NavObject` dan `NavBake`. Aturan bagian 6 mencegah celah ini
-  terpicu pada anggota MapSet, tetapi untuk area biasa celahnya tetap ada dan perlu tiket sendiri.
+  `RouteEdit`, dan `WalkableStroke`, tetapi tidak `NavObject` dan `NavBake`. Karena K2 mengizinkan kalibrasi
+  anggota, celah ini diperbaiki lebih dulu di tiket 1C Task A (NavObject dipindah, bake ditandai basi).
+
+## 18. Siklus hidup dan jalan pulih (7 Des, setelah Rencana 1)
+
+Ditulis setelah celah "induk tidak bisa ganti versi" lolos dari Rencana 1. Setiap kejadian yang bisa membuat pose
+basi atau salah harus punya jalan pulih lewat dashboard atau API. Keadaan basi yang hanya terdeteksi, tanpa jalan
+pulih, dihitung sebagai celah. Isi tabel berdasar kode di `main` (`269a56b`).
+
+| # | Kejadian | Induk | Anggota | Jalan pulih | Status |
+| --- | --- | --- | --- | --- | --- |
+| 1 | Pindai ulang, versi baru `ready` | Terbit otomatis dilewati | Terbit otomatis dilewati | Induk: `origin-version`. Anggota: registrasi versi kandidat lalu apply (ganti versi atomik) | Ada. Editor perlu daftar versi `ready` dan `candidate` per anggota (Rencana 2) |
+| 2 | Kalibrasi ulang versi terbit | 409 | 409 | Induk: daftarkan ulang folder yang sama sebagai versi baru lewat CLI, kalibrasi, lalu `origin-version`. Atau hapus MapSet. Anggota: keluarkan, kalibrasi, masukkan lagi, registrasi ulang | Ditutup K2: kalibrasi diizinkan, pose `alignment_changed`, pulih lewat `origin-version` atau registrasi ulang (tiket 1C) |
+| 3 | `manage publish` atau `manage align` lewat CLI | `version_changed` atau `alignment_changed`. Localizer tidak dimuat ulang | `version_changed` atau `alignment_changed` | Induk: `origin-version` (menerima), restart layanan bila area dilayani. Anggota: registrasi ulang lalu apply | Ada. CLI wajib `--force` untuk anggota MapSet (tiket 1C, panggilan Claude) |
+| 4 | Pose acuan berubah: apply, simpan manual, atau revert pada anggota B, atau induk ganti versi | Semua anggota yang diregistrasi terhadap induk tetap `ok` | Anggota C yang posenya disusun lewat B tetap `ok` | Registrasi ulang anggota terdampak. Editor menawarkan tombol untuk semua yang `reference_changed` (Rencana 2) | Ditutup K1: `reference_changed` (tiket 1C) |
+| 5 | Usulan pose untuk versi lama diterapkan setelah versi terbit berganti | Tidak berlaku | Apply menerbitkan ulang versi lama (ganti versi mundur) | Disengaja, tetapi editor wajib menampilkan "versi terbit akan berganti dari vX ke vY" dan meminta konfirmasi | Rencana 2, panggilan Claude |
+| 6 | Folder peta hilang di disk | Registrasi anggota lain `map_unavailable` | Registrasi `map_unavailable`. `freshness` tetap `ok` | Pulihkan folder (operasional). Penandaan di jalur layanan | Rencana 3 |
+| 7 | Anggota dikeluarkan | Tidak bisa (409) | Pose, registrasi, dan penghubungnya dihapus. Versi `ready` tertunda akan diterbitkan otomatis pada putaran berikutnya | Induk: hapus MapSet. Anggota: masukkan lagi (registrasi otomatis) | Ada. Editor memperingatkan versi `ready` yang akan terbit (Rencana 2) |
+| 8 | MapSet dihapus | Kembali perilaku biasa | Kembali perilaku biasa, termasuk terbit otomatis versi `ready` | Buat ulang MapSet | Ada. Peringatan sama dengan nomor 7 |
+| 9 | Layanan restart saat registrasi jalan | Tidak berlaku | `failed` dengan `interrupted` | Registrasi ulang | Ada |
+| 10 | Area yang dilayani adalah anggota bukan induk | Tidak berlaku | Ganti versi 409 | Keluarkan, terbitkan, masukkan lagi. Mode MapSet di Rencana 3 | Diterima sampai Rencana 3 |
+| 11 | Peran induk dipindah ke area lain | Tidak ada API | Tidak ada API | Hapus dan buat ulang MapSet. Pose bisa dihitung ulang dengan komposisi tanpa registrasi bila kelak dibutuhkan | Ditunda (YAGNI), panggilan Claude |
+| 12 | Versi pensiun yang punya riwayat pose dihapus | Riwayat pose versi itu ikut terhapus | Sama | Tidak perlu. Versi terbit tidak bisa dihapus | Diterima (Ruling Rencana 1) |
+| 13 | Versi anggota berganti, konten dan penghubung di G | Tetap di G | Tetap di G | Benar selama versi baru diselaraskan ke kerangka gedung yang sama. Panel Masalah menandai ujung penghubung di luar area jalan | Asumsi, tercantum di peringatan `origin-version` |
