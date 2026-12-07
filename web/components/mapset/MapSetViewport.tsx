@@ -5,6 +5,7 @@ import { EditorCameraControls } from "@/components/editor3d/EditorCameraControls
 import type { NavLinkData, RegistrationFrame, WalkableData } from "@/lib/api";
 import { useT, type TranslationKey } from "@/lib/i18n";
 import { poseFromPlayCanvas, poseToPlayCanvas, type Pose4, type Vec3 } from "@/lib/mapset/pose";
+import { endpointToM } from "@/lib/mapset/links";
 import { residualClass } from "@/lib/mapset/status";
 import type { NavObjectData } from "@/lib/navbake/types";
 import { buildingToPlayCanvas, playCanvasToBuilding } from "@/lib/splatAxes";
@@ -159,12 +160,15 @@ export function MapSetViewport(props: Props) {
     let gizmos: Record<"move" | "rotate", pc.TransformGizmo> | undefined;
     let detach: (() => void) | undefined;
     let pins: pc.StandardMaterial | undefined;
+    let linksMaterial: pc.StandardMaterial | undefined;
     let frameMaterials: Record<ReturnType<typeof residualClass>, pc.StandardMaterial> | undefined;
     let frameLayer: pc.Entity | undefined;
     let renderedFrames: RegistrationFrame[] | null = null;
     let disposed = false;
     const records = new Map<number, Rendered>();
     const hits = new Map<pc.MeshInstance, number>();
+    const linkHits = new Map<pc.MeshInstance, { kind: "link"; linkId: number; end: "a" | "b" }>();
+    const linkNodes = new Map<number, Record<"a" | "b", pc.Entity>>();
     function clear(record: Rendered) {
       record.releaseMesh?.();
       record.releaseOverlays?.();
@@ -193,6 +197,8 @@ export function MapSetViewport(props: Props) {
       engine.root.addChild(light);
       engine.scene.ambientLight = new pc.Color(0.5, 0.5, 0.5);
       const roomMaterial = pins = flatMaterial(new pc.Color(1, 0.64, 0.22));
+      const linkColor = new pc.Color(0.48, 0.83, 1);
+      const connectorMaterial = linksMaterial = flatMaterial(linkColor);
       const colors = frameMaterials = {
         good: flatMaterial(new pc.Color(0.22, 0.9, 0.52)),
         fair: flatMaterial(new pc.Color(1, 0.74, 0.2)),
@@ -206,7 +212,11 @@ export function MapSetViewport(props: Props) {
       move.coordSpace = "world";
       for (const axis of ["x", "z", "xyz", "f"] as const) rotate.enableShape(axis, false);
       gizmos = { move, rotate };
-      type Attachment = { id: number; mode: "move" | "rotate" };
+      type Attachment = {
+        selection: { kind: "entry"; entryId: number } | { kind: "link"; linkId: number; end: "a" | "b" };
+        entity: pc.Entity;
+        mode: "move" | "rotate";
+      };
       let attached: Attachment | null = null;
       let dragging: Attachment | null = null;
       let ignoreClick = false;
@@ -221,16 +231,23 @@ export function MapSetViewport(props: Props) {
         });
         const mark = (done: boolean) => {
           if (!dragging || dragging.mode !== mode) return;
-          const { id } = dragging;
-          const entity = records.get(id)?.root;
+          const { entity, selection } = dragging;
           if (done) {
             dragging = null;
             controls.enabled = true;
           }
-          if (!entity || !current.current.canEdit) return;
-          const { x, y, z } = entity.getPosition();
-          const q = entity.getRotation();
-          current.current.onPoseChange(id, poseFromPlayCanvas([x, y, z], [q.x, q.y, q.z, q.w]), done);
+          if (!current.current.canEdit) return;
+          const point = entity.getPosition();
+          if (selection.kind === "link") {
+            if (done) {
+              const g = playCanvasToBuilding(point);
+              current.current.onLinkEndMove(selection.linkId, selection.end, [g.x, g.y, g.z]);
+            }
+          } else {
+            const q = entity.getRotation();
+            current.current.onPoseChange(selection.entryId,
+              poseFromPlayCanvas([point.x, point.y, point.z], [q.x, q.y, q.z, q.w]), done);
+          }
         };
         gizmo.on(pc.TransformGizmo.EVENT_TRANSFORMMOVE, () => mark(false));
         gizmo.on(pc.TransformGizmo.EVENT_TRANSFORMEND, () => mark(true));
@@ -256,6 +273,48 @@ export function MapSetViewport(props: Props) {
         const size = Math.max(3, halfExtents.length() * 2.8);
         controls.reset(center, center.clone().add(new pc.Vec3(0.6, 1, 0.8).normalize().mulScalar(size)));
       }
+
+      function addLinkEnd(link: NavLinkData, end: "a" | "b") {
+        const marker = new pc.Entity(link.name);
+        marker.addComponent("render", { type: "sphere", material: connectorMaterial });
+        marker.setLocalScale(0.30, 0.30, 0.30);
+        linkHits.set(marker.render!.meshInstances[0], { kind: "link", linkId: link.id, end });
+        engine.root.addChild(marker);
+        return marker;
+      }
+
+      function syncLinks(members: MemberView[], links: NavLinkData[], tool: MapSetTool) {
+        const areaViews = new Map(members.map((m) => [m.areaId, m]));
+        const active = new Set(links.map((link) => link.id));
+        for (const [id, nodes] of linkNodes) {
+          if (active.has(id)) continue;
+          for (const node of Object.values(nodes)) {
+            linkHits.delete(node.render!.meshInstances[0]);
+            node.destroy();
+          }
+          linkNodes.delete(id);
+        }
+        for (const link of links) {
+          let nodes = linkNodes.get(link.id);
+          if (!nodes) {
+            nodes = { a: addLinkEnd(link, "a"), b: addLinkEnd(link, "b") };
+            linkNodes.set(link.id, nodes);
+          }
+          for (const end of ["a", "b"] as const) {
+            const member = areaViews.get(link[end].area_id);
+            const node = nodes[end];
+            node.enabled = !!member?.visible;
+            node.render!.meshInstances[0].pick = tool !== "link";
+            if (member && dragging?.entity !== node) position(node, endpointToM(link[end], member.pose));
+          }
+        }
+      }
+
+      engine.on("update", () => {
+        for (const { a, b } of linkNodes.values()) {
+          if (a.enabled && b.enabled) engine.drawLine(a.getPosition(), b.getPosition(), linkColor);
+        }
+      });
 
       let framed = false;
       function loadMesh(record: Rendered, data: ArrayBuffer, id: number) {
@@ -307,7 +366,7 @@ export function MapSetViewport(props: Props) {
       }
 
       function sync() {
-        const { members, tint, frames } = current.current;
+        const { members, tint, frames, selected, tool, canEdit, links } = current.current;
         if (frames !== renderedFrames) {
           renderedFrames = frames;
           frameLayer?.destroy();
@@ -340,7 +399,7 @@ export function MapSetViewport(props: Props) {
           const before = record.view;
           record.view = view;
           record.root.enabled = view.visible;
-          if (dragging?.id !== view.entryId) setPose(record.root, view.pose);
+          if (dragging?.entity !== record.root) setPose(record.root, view.pose);
           if (before?.mesh !== view.mesh) {
             record.releaseMesh?.();
             record.releaseMesh = undefined;
@@ -361,19 +420,22 @@ export function MapSetViewport(props: Props) {
             inst.material = tint && record.colored ? record.colored : original;
           }
         }
+        syncLinks(members, links, tool);
         if (!dragging && gizmos) {
-          const { selected, tool, canEdit } = current.current;
-          const id = selected?.kind === "entry" ? selected.entryId : undefined;
-          const record = id === undefined ? undefined : records.get(id);
-          const enabled = canEdit && record?.root.enabled && !record.view?.locked &&
-            record.instances.size > 0 && (tool === "move" || tool === "rotate");
-          if (!enabled || attached?.mode !== tool || attached?.id !== id) {
-            if (attached) gizmos[attached.mode].detach();
-            attached = null;
-            if (enabled && record && id !== undefined && (tool === "move" || tool === "rotate")) {
-              gizmos[tool].attach(record.root);
-              attached = { id, mode: tool };
+          let next: Attachment | null = null;
+          if (canEdit && selected?.kind === "entry" && (tool === "move" || tool === "rotate")) {
+            const record = records.get(selected.entryId);
+            if (record?.root.enabled && !record.view?.locked && record.instances.size > 0) {
+              next = { entity: record.root, mode: tool, selection: selected };
             }
+          } else if (canEdit && tool !== "link" && selected?.kind === "link" && selected.end) {
+            const entity = linkNodes.get(selected.linkId)?.[selected.end];
+            if (entity?.enabled) next = { entity, mode: "move", selection: { ...selected, end: selected.end } };
+          }
+          if (attached?.entity !== next?.entity || attached?.mode !== next?.mode) {
+            if (attached) gizmos[attached.mode].detach();
+            if (next) gizmos[next.mode].attach(next.entity);
+            attached = next;
           }
         }
       }
@@ -400,6 +462,7 @@ export function MapSetViewport(props: Props) {
           const [hit] = await reader.getSelectionAsync(x, y);
           if (disposed) return;
           const id = hit instanceof pc.MeshInstance ? hits.get(hit) : undefined;
+          const end = hit instanceof pc.MeshInstance ? linkHits.get(hit) : undefined;
           if (current.current.tool === "link") {
             if (!current.current.canEdit || id === undefined) return;
             const point = await reader.getWorldPointAsync(x, y);
@@ -407,7 +470,7 @@ export function MapSetViewport(props: Props) {
             const g = playCanvasToBuilding(point);
             current.current.onPick(id, [g.x, g.y, g.z]);
           } else {
-            current.current.onSelect(id === undefined ? null : { kind: "entry", entryId: id });
+            current.current.onSelect(end ?? (id === undefined ? null : { kind: "entry", entryId: id }));
           }
         } catch {
           if (!disposed) setError("editor3d.mapset.pickError");
@@ -438,6 +501,8 @@ export function MapSetViewport(props: Props) {
       pins?.destroy();
       frameLayer?.destroy();
       if (frameMaterials) for (const material of Object.values(frameMaterials)) material.destroy();
+      for (const nodes of linkNodes.values()) for (const node of Object.values(nodes)) node.destroy();
+      linksMaterial?.destroy();
       app?.destroy();
     };
   }, []);

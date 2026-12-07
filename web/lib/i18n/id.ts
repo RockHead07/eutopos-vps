@@ -123,6 +123,24 @@ export const id: Record<TranslationKey, string> = {
   "editor3d.mapset.registerAffected": "Registrasi ulang anggota terdampak ({count})",
   "editor3d.mapset.discardDraft": "Buang draf pose yang belum disimpan?",
 
+  // Penghubung MapSet
+  "editor3d.mapset.link": "Penghubung lantai",
+  "editor3d.mapset.linkKind": "Jenis penghubung",
+  "editor3d.mapset.stairs": "Tangga",
+  "editor3d.mapset.elevator": "Lift",
+  "editor3d.mapset.bidirectional": "Dua arah",
+  "editor3d.mapset.cost": "Faktor biaya",
+  "editor3d.mapset.invalidLink": "Isi nama dan faktor biaya yang lebih besar dari nol.",
+  "editor3d.mapset.linkEnd": "Ujung {end}",
+  "editor3d.mapset.addLink": "Tambah penghubung",
+  "editor3d.mapset.linkFirst": "Klik mesh anggota untuk ujung A.",
+  "editor3d.mapset.linkSecond": "Klik mesh anggota lain untuk ujung B.",
+  "editor3d.mapset.linkSame": "Kedua ujung harus di anggota berbeda. Pilih mesh lain.",
+  "editor3d.mapset.defaultLink": "Tangga {number}",
+  "editor3d.mapset.removeLinkConfirm": "Hapus penghubung {name}?",
+  "editor3d.mapset.offWalkable": "{name}, ujung {end} lebih dari {distance} m dari area jalan.",
+  "editor3d.mapset.noWalkable": "{name}, ujung {end} belum punya grid area jalan untuk diperiksa (toleransi {distance} m).",
+
   // Navigation
   "nav.overview": "Ringkasan",
   "nav.jobs": "Pekerjaan",

@@ -119,6 +119,24 @@ export const en = {
   "editor3d.mapset.registerAffected": "Register affected members ({count})",
   "editor3d.mapset.discardDraft": "Discard your unsaved pose?",
 
+  // Penghubung MapSet
+  "editor3d.mapset.link": "Floor link",
+  "editor3d.mapset.linkKind": "Link type",
+  "editor3d.mapset.stairs": "Stairs",
+  "editor3d.mapset.elevator": "Elevator",
+  "editor3d.mapset.bidirectional": "Both directions",
+  "editor3d.mapset.cost": "Cost factor",
+  "editor3d.mapset.invalidLink": "Enter a name and a positive cost factor.",
+  "editor3d.mapset.linkEnd": "Endpoint {end}",
+  "editor3d.mapset.addLink": "Add floor link",
+  "editor3d.mapset.linkFirst": "Click a member mesh for endpoint A.",
+  "editor3d.mapset.linkSecond": "Click another member mesh for endpoint B.",
+  "editor3d.mapset.linkSame": "Endpoints must be on different members. Choose another mesh.",
+  "editor3d.mapset.defaultLink": "Stairs {number}",
+  "editor3d.mapset.removeLinkConfirm": "Delete the link {name}?",
+  "editor3d.mapset.offWalkable": "{name}, endpoint {end} is over {distance} m from the walkable area.",
+  "editor3d.mapset.noWalkable": "{name}, endpoint {end} has no walkable grid to check (tolerance {distance} m).",
+
   // Navigation
   "nav.overview": "Overview",
   "nav.jobs": "Jobs",
