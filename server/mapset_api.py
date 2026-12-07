@@ -129,6 +129,7 @@ def _pose_out(row):
             }
         ),
         "created_at": iso_utc(row.created_at),
+        "applied_at": iso_utc(row.applied_at) if row.applied_at is not None else None,
     }
 
 
@@ -267,6 +268,22 @@ def create_map_set(
 @router.get("/api/map-sets/{group_id}")
 def get_map_set(group_id: int, user: uploads.User, s: uploads.DB) -> dict:
     return _detail(s, _get(s, MapSet, group_id, "map set"))
+
+
+@router.get("/api/areas/{area_id}/map-set")
+def get_area_map_set(area_id: str, user: uploads.User, s: uploads.DB) -> dict | None:
+    _get(s, Area, area_id, "area")
+    entry = mapset.member_entry(s, area_id)
+    if entry is None:
+        return None
+    group = _get(s, MapSet, entry.map_set_id, "map set")
+    return {
+        "id": group.id,
+        "slug": group.slug,
+        "name": group.name,
+        "entry_id": entry.id,
+        "is_origin": area_id == group.origin_area_id,
+    }
 
 
 def _remove_entries(s, ids):

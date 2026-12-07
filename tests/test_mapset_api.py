@@ -244,3 +244,51 @@ def test_write_requires_json_and_admin(client):
     )
     client.app.dependency_overrides[auth.current_user] = lambda: "user@example.test"
     assert client.post(path, json={}).status_code == 403
+
+
+def test_pose_history_includes_applied_at(client):
+    from datetime import datetime, timedelta
+
+    group = create_group(client)
+    entry = add_member(client, group["id"])
+    saved = save_pose(client, entry)
+    assert saved.status_code == 200, saved.text
+    applied = saved.json()["applied"]
+    with Session(client.engine) as s:
+        s.add(
+            MapSetPose(
+                entry_id=entry["id"],
+                map_version_id=applied["map_version_id"],
+                align_hash="synthetic",
+                tx=0,
+                ty=0,
+                tz=0,
+                yaw_deg=0,
+                source="registration",
+                status="proposed",
+                created_by=ADMIN,
+            )
+        )
+        s.commit()
+
+    response = client.get(f"/api/map-set-entries/{entry['id']}/poses")
+    assert response.status_code == 200, response.text
+    history = {row["status"]: row for row in response.json()}
+    assert datetime.fromisoformat(history["applied"]["applied_at"]).utcoffset() == timedelta(0)
+    assert history["proposed"]["applied_at"] is None
+
+
+def test_area_map_set_reports_membership(client):
+    group = create_group(client)
+    member = add_member(client, group["id"])
+    common = {key: group[key] for key in ("id", "slug", "name")}
+    for area, entry, is_origin in (
+        ("origin", group["entries"][0], True),
+        ("member", member, False),
+    ):
+        response = client.get(f"/api/areas/{area}/map-set")
+        assert response.status_code == 200, response.text
+        assert response.json() == {**common, "entry_id": entry["id"], "is_origin": is_origin}
+    outside = client.get("/api/areas/outside/map-set")
+    assert outside.status_code == 200 and outside.json() is None
+    assert client.get("/api/areas/missing/map-set").status_code == 404
