@@ -1,6 +1,6 @@
 import {
-  ArrowLeft, Camera, Copy, Ellipsis, Focus, MapPinPlus, MousePointer2, Move, Redo2, RotateCw, Route,
-  Scaling, Scan, Trash2, Undo2, Upload, View,
+  ArrowLeft, Camera, ClipboardPaste, Copy, CopyPlus, Ellipsis, Focus, MapPinPlus, MousePointer2, Move, Redo2, RotateCw, Route,
+  Scaling, Scan, Scissors, Trash2, Undo2, Upload, View,
 } from "lucide-react";
 import {
   DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuItem,
@@ -56,6 +56,9 @@ type ToolbarProps = {
   onCamera(action: CameraAction): void;
   onUndo(): void;
   onRedo(): void;
+  onCopy(): void;
+  onCut(): void;
+  onPaste(): void;
   onDuplicate(): void;
   onDelete(): void;
   onPublish(): void;
@@ -64,7 +67,7 @@ type ToolbarProps = {
 export function Toolbar({
   areaId, servedVersion, calibrationHref, canEdit, available, disabled, canPlace, hasSelection,
   roomSelected, canPublish, undo, redo, mode, view, tool, baking, bakeState, showUseMesh, onBack,
-  onUseMesh, onMode, onTool, onCamera, onUndo, onRedo, onDuplicate, onDelete, onPublish,
+  onUseMesh, onMode, onTool, onCamera, onUndo, onRedo, onCopy, onCut, onPaste, onDuplicate, onDelete, onPublish,
 }: ToolbarProps) {
   const t = useT();
   const format = useFormatNumber();
@@ -112,7 +115,13 @@ export function Toolbar({
             disabled={disabled || !redo} onClick={onRedo} />
         </ToolGroup>
         <ToolGroup>
-          <IconButton icon={Copy} label={t("editor3d.ui.duplicate")} aria-keyshortcuts="Control+D"
+          <IconButton icon={Copy} label={t("editor3d.clipboard.copy")} aria-keyshortcuts="Control+C Meta+C"
+            disabled={!available || disabled || !hasSelection} onClick={onCopy} />
+          <IconButton icon={Scissors} label={t("editor3d.clipboard.cut")} aria-keyshortcuts="Control+X Meta+X"
+            disabled={!available || disabled || !hasSelection} onClick={onCut} />
+          <IconButton icon={ClipboardPaste} label={t("editor3d.clipboard.paste")} aria-keyshortcuts="Control+V Meta+V"
+            disabled={!available || disabled} onClick={onPaste} />
+          <IconButton icon={CopyPlus} label={t("editor3d.ui.duplicate")} aria-keyshortcuts="Control+D"
             disabled={disabled || !hasSelection || roomSelected} onClick={onDuplicate} />
           <IconButton icon={Trash2} label={t("editor3d.ui.delete")} aria-keyshortcuts="Delete"
             disabled={disabled || !hasSelection} onClick={onDelete} />
