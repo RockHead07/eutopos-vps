@@ -4,7 +4,7 @@ import { Button } from "@/components/ui/button";
 import { EditorCameraControls } from "@/components/editor3d/EditorCameraControls";
 import type { NavLinkData, RegistrationFrame, WalkableData } from "@/lib/api";
 import { useT, type TranslationKey } from "@/lib/i18n";
-import { poseToPlayCanvas, type Pose4, type Vec3 } from "@/lib/mapset/pose";
+import { poseFromPlayCanvas, poseToPlayCanvas, type Pose4, type Vec3 } from "@/lib/mapset/pose";
 import type { NavObjectData } from "@/lib/navbake/types";
 import { buildingToPlayCanvas, playCanvasToBuilding } from "@/lib/splatAxes";
 import { cellOn } from "@/lib/walkable";
@@ -155,6 +155,7 @@ export function MapSetViewport(props: Props) {
     let app: pc.Application | undefined;
     let observer: ResizeObserver | undefined;
     let picker: pc.Picker | undefined;
+    let gizmos: Record<"move" | "rotate", pc.TransformGizmo> | undefined;
     let detach: (() => void) | undefined;
     let pins: pc.StandardMaterial | undefined;
     let disposed = false;
@@ -189,6 +190,42 @@ export function MapSetViewport(props: Props) {
       engine.scene.ambientLight = new pc.Color(0.5, 0.5, 0.5);
       const roomMaterial = pins = flatMaterial(new pc.Color(1, 0.64, 0.22));
       const reader = picker = new pc.Picker(engine, 1, 1, true);
+      const layer = pc.Gizmo.createLayer(engine);
+      cam.layers = [...cam.layers, layer.id];
+      const move = new pc.TranslateGizmo(cam, layer);
+      const rotate = new pc.RotateGizmo(cam, layer);
+      move.coordSpace = "world";
+      for (const axis of ["x", "z", "xyz", "f"] as const) rotate.enableShape(axis, false);
+      gizmos = { move, rotate };
+      type Attachment = { id: number; mode: "move" | "rotate" };
+      let attached: Attachment | null = null;
+      let dragging: Attachment | null = null;
+      let ignoreClick = false;
+      for (const mode of ["move", "rotate"] as const) {
+        const gizmo = gizmos[mode];
+        gizmo.size = 0.8;
+        gizmo.on(pc.TransformGizmo.EVENT_TRANSFORMSTART, () => {
+          if (attached?.mode !== mode || !current.current.canEdit) return;
+          dragging = attached;
+          ignoreClick = true;
+          controls.enabled = false;
+        });
+        const mark = (done: boolean) => {
+          if (!dragging || dragging.mode !== mode) return;
+          const { id } = dragging;
+          const entity = records.get(id)?.root;
+          if (done) {
+            dragging = null;
+            controls.enabled = true;
+          }
+          if (!entity || !current.current.canEdit) return;
+          const { x, y, z } = entity.getPosition();
+          const q = entity.getRotation();
+          current.current.onPoseChange(id, poseFromPlayCanvas([x, y, z], [q.x, q.y, q.z, q.w]), done);
+        };
+        gizmo.on(pc.TransformGizmo.EVENT_TRANSFORMMOVE, () => mark(false));
+        gizmo.on(pc.TransformGizmo.EVENT_TRANSFORMEND, () => mark(true));
+      }
       observer = new ResizeObserver(([entry]) => {
         if (!disposed && entry.contentRect.width > 0 && entry.contentRect.height > 0) {
           engine.resizeCanvas(entry.contentRect.width, entry.contentRect.height);
@@ -279,7 +316,7 @@ export function MapSetViewport(props: Props) {
           const before = record.view;
           record.view = view;
           record.root.enabled = view.visible;
-          setPose(record.root, view.pose);
+          if (dragging?.id !== view.entryId) setPose(record.root, view.pose);
           if (before?.mesh !== view.mesh) {
             record.releaseMesh?.();
             record.releaseMesh = undefined;
@@ -300,17 +337,33 @@ export function MapSetViewport(props: Props) {
             inst.material = tint && record.colored ? record.colored : original;
           }
         }
+        if (!dragging && gizmos) {
+          const { selected, tool, canEdit } = current.current;
+          const id = selected?.kind === "entry" ? selected.entryId : undefined;
+          const record = id === undefined ? undefined : records.get(id);
+          const enabled = canEdit && record?.root.enabled && !record.view?.locked &&
+            record.instances.size > 0 && (tool === "move" || tool === "rotate");
+          if (!enabled || attached?.mode !== tool || attached?.id !== id) {
+            if (attached) gizmos[attached.mode].detach();
+            attached = null;
+            if (enabled && record && id !== undefined && (tool === "move" || tool === "rotate")) {
+              gizmos[tool].attach(record.root);
+              attached = { id, mode: tool };
+            }
+          }
+        }
       }
 
       let down: { x: number; y: number } | null = null;
       let reading = false;
       const onDown = (event: PointerEvent) => {
         down = event.button === 0 && !event.altKey ? { x: event.offsetX, y: event.offsetY } : null;
+        ignoreClick = false;
       };
       const onUp = async (event: PointerEvent) => {
         const start = down;
         down = null;
-        if (!start || reading || event.button !== 0 || event.altKey ||
+        if (!start || reading || ignoreClick || event.button !== 0 || event.altKey ||
             Math.hypot(event.offsetX - start.x, event.offsetY - start.y) > 4) return;
         const x = Math.floor(event.offsetX), y = Math.floor(event.offsetY);
         const width = node.clientWidth, height = node.clientHeight;
@@ -355,6 +408,7 @@ export function MapSetViewport(props: Props) {
       observer?.disconnect();
       detach?.();
       picker?.destroy();
+      if (gizmos) for (const gizmo of Object.values(gizmos)) gizmo.destroy();
       scene.current = null;
       for (const record of records.values()) clear(record);
       pins?.destroy();

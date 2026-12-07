@@ -1,0 +1,134 @@
+import { useState } from "react";
+import { LockKeyhole } from "lucide-react";
+import { AxisField } from "@/components/editor3d/ui/AxisField";
+import { Chip } from "@/components/editor3d/ui/Chip";
+import { Foldout } from "@/components/editor3d/ui/Foldout";
+import { Button } from "@/components/ui/button";
+import { mapsetApi, type MapSetDetail, type MapSetEntry, type MapSetPose } from "@/lib/api";
+import { useFormatDate, useFormatNumber, useT } from "@/lib/i18n";
+import type { Pose4 } from "@/lib/mapset/pose";
+import { entryStatus } from "@/lib/mapset/status";
+import { usePoll } from "@/lib/usePoll";
+
+const axes = [
+  { field: "tx", axis: "X", label: "editor3d.mapset.positionX" },
+  { field: "ty", axis: "Y", label: "editor3d.mapset.positionY" },
+  { field: "tz", axis: "Z", label: "editor3d.mapset.positionZ" },
+] as const;
+
+export function MapSetInspector({
+  detail, entry, pose, dirty, availableAreas, canEdit, busy,
+  onChange, onSave, onReset, onRename, onRemove, onRevert, onAdd,
+}: {
+  detail: MapSetDetail;
+  entry?: MapSetEntry;
+  pose: Pose4;
+  dirty: boolean;
+  availableAreas: string[];
+  canEdit: boolean;
+  busy: boolean;
+  onChange(pose: Pose4): void;
+  onSave(): void;
+  onReset(): void;
+  onRename(name: string): void;
+  onRemove(): void;
+  onRevert(pose: MapSetPose): void;
+  onAdd(area: string, label: string): Promise<boolean>;
+}) {
+  const t = useT();
+  const format = useFormatNumber();
+  const date = useFormatDate();
+  const [adding, setAdding] = useState(false);
+  const history = usePoll(() => mapsetApi.poses(entry!.id), 30000, [entry?.id, entry?.revision],
+    { enabled: !!entry, resetOnDepsChange: true });
+  const eligible = usePoll(async () => {
+    const checked = await Promise.all(availableAreas.map(async (area) => ({ area, membership: await mapsetApi.areaMapSet(area) })));
+    return checked.filter((x) => !x.membership).map((x) => x.area);
+  }, 30000, [availableAreas.join("|")], { enabled: !entry && adding && canEdit, resetOnDepsChange: true });
+
+  if (!entry) return <aside className="editor-panel-content" aria-label={t("editor3d.ui.inspector")}>
+    <h2 className="editor-panel-heading">{t("editor3d.ui.inspector")}</h2>
+    <p className="font-semibold">{detail.name}</p>
+    <p className="text-muted-foreground">{detail.slug}</p>
+    {canEdit && <div className="mt-3">
+      <Button variant="outline" size="sm" aria-expanded={adding} disabled={busy} onClick={() => setAdding(!adding)}>
+        {t("editor3d.mapset.addMember")}
+      </Button>
+      {adding && <form className="editor-form mt-2" onSubmit={(event) => {
+        event.preventDefault();
+        const data = new FormData(event.currentTarget);
+        void onAdd(String(data.get("area")), String(data.get("label")).trim()).then((ok) => {
+          if (ok) setAdding(false);
+        });
+      }}>
+        <label className="editor-form-field">{t("editor3d.mapset.memberArea")}
+          <select className="editor-field" required defaultValue="" name="area" disabled={busy}>
+            <option value="" disabled>{t("mapsets.pickOrigin")}</option>
+            {eligible.data?.map((area) => <option key={area} value={area}>{area}</option>)}
+          </select>
+        </label>
+        <label className="editor-form-field">{t("editor3d.mapset.memberLabel")}
+          <input className="editor-field" name="label" maxLength={100} required />
+        </label>
+        {eligible.loading && <p role="status">{t("generic.loading")}</p>}
+        {eligible.error && <p role="alert" className="editor-panel-error">{eligible.error}</p>}
+        {eligible.data?.length === 0 && <p>{t("editor3d.mapset.noEligible")}</p>}
+        <Button size="sm" disabled={busy || !eligible.data?.length}>{t("editor3d.mapset.addMember")}</Button>
+      </form>}
+    </div>}
+  </aside>;
+
+  const status = entryStatus(entry, dirty);
+  const editable = canEdit && !entry.is_origin && !busy;
+  return <aside className="editor-panel-content" aria-label={t("editor3d.ui.inspector")}>
+    <h2 className="editor-panel-heading">
+      {entry.is_origin && <LockKeyhole aria-hidden="true" />}{t("editor3d.ui.inspector")}
+    </h2>
+    <form className="editor-form" key={entry.label}
+      onSubmit={(event) => {
+        event.preventDefault();
+        const value = String(new FormData(event.currentTarget).get("label")).trim();
+        if (value && value !== entry.label) onRename(value);
+      }}>
+      <label className="editor-form-field">{t("editor3d.mapset.memberLabel")}
+        <input className="editor-field" name="label" defaultValue={entry.label} maxLength={100}
+          readOnly={!canEdit || busy} required />
+      </label>
+      {canEdit && <div><Button size="sm" variant="outline" disabled={busy}>{t("editor3d.mapset.rename")}</Button></div>}
+    </form>
+    <p>{entry.area_id}{entry.published_version ? ` · v${format(entry.published_version.version)}` : ""}</p>
+    <Chip tone={status.kind === "stale" || dirty ? "warn" : "ok"}>{t(`editor3d.mapset.poseStatus.${status.kind}`)}</Chip>
+    {status.reason && <p className="text-destructive">{t(status.reason)}</p>}
+    {status.kind === "stale" && dirty && <p>{t("editor3d.mapset.poseStatus.unsaved")}</p>}
+    <Foldout title={t("editor3d.mapset.pose")}>
+      <div className="editor-form">
+        {axes.map(({ field, axis, label }) => <AxisField key={field} axis={axis} label={t(label)}
+          kind="position" value={pose[field]} readOnly={!editable} onCommit={(value) => onChange({ ...pose, [field]: value })} />)}
+        <AxisField axis="Z" label={t("editor3d.mapset.yaw")} kind="rotation" value={pose.yaw_deg}
+          readOnly={!editable} onCommit={(value) => onChange({ ...pose, yaw_deg: value })} />
+      </div>
+      {editable && <div className="editor-panel-actions flex-wrap">
+        <Button size="sm" disabled={!dirty} onClick={onSave}>{t("area.save")}</Button>
+        <Button size="sm" variant="outline" disabled={!dirty} onClick={onReset}>{t("editor3d.mapset.reset")}</Button>
+        <Button size="sm" variant="outline" onClick={onRemove}>{t("editor3d.mapset.removeMember")}</Button>
+      </div>}
+    </Foldout>
+    <Foldout title={t("editor3d.mapset.history")}>
+      {history.loading && <p role="status">{t("generic.loading")}</p>}
+      {history.error && <p role="alert" className="editor-panel-error">{history.error}</p>}
+      {history.data?.length === 0 && <p>{t("editor3d.mapset.noHistory")}</p>}
+      <ul className="grid gap-2">{history.data?.map((row) => {
+        const revertible = editable && row.status === "superseded" && row.applied_at !== null &&
+          row.map_version_id === entry.published_version?.id;
+        return <li key={row.id} className="grid gap-1 border-b border-border pb-2">
+          <span>{t(`editor3d.mapset.poseSource.${row.source}`)} · {t(`editor3d.mapset.historyStatus.${row.status}`)}</span>
+          <time dateTime={row.applied_at ?? row.created_at}>{date(row.applied_at ?? row.created_at)}</time>
+          <span>{[row.tx, row.ty, row.tz].map((value) => format(value, 4)).join(", ")} · {format(row.yaw_deg, 4)}°</span>
+          {revertible && <div><Button size="sm" variant="outline" onClick={() => onRevert(row)}>
+            {t("editor3d.mapset.revert")}
+          </Button></div>}
+        </li>;
+      })}</ul>
+    </Foldout>
+  </aside>;
+}
