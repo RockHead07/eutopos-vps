@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   IDENTITY, applyPose, composePose, inversePose, poseFromPlayCanvas, poseToPlayCanvas, samePose, wrapYaw,
-  type Vec3,
+  dragReleased, stagePoseDraft, type Vec3,
 } from "./pose.ts";
 
 const assertVec = (actual: Vec3, expected: Vec3) => {
@@ -12,6 +12,21 @@ const quatFromEulerY = (yaw: number): [number, number, number, number] => {
   const halfAngle = yaw * Math.PI / 360;
   return [0, Math.sin(halfAngle), 0, Math.cos(halfAngle)];
 };
+
+test("pose draft keeps the revision from before a poll or subsequent edit", () => {
+  const pose = { ...IDENTITY, tx: 2, yaw_deg: 190 };
+  const draft = stagePoseDraft(pose, undefined, 3);
+  assert.deepEqual(draft, { pose: { ...IDENTITY, tx: 2, yaw_deg: -170 }, revision: 3 });
+  assert.equal(stagePoseDraft({ ...pose, tx: 4 }, draft, 4).revision, 3);
+});
+
+test("gizmo accepts only a matching user release while mounted", () => {
+  assert.equal(dragReleased(1, 1, false), true);
+  assert.equal(dragReleased(1, null, false), false);
+  assert.equal(dragReleased(1, 2, false), false);
+  assert.equal(dragReleased(1, 1, true), false);
+  assert.equal(dragReleased(null, null, false), false);
+});
 
 test("wrapYaw follows the server convention", () => {
   assert.equal(wrapYaw(-180), 180);

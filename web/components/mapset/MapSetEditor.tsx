@@ -6,11 +6,11 @@ import { Button } from "@/components/ui/button";
 import { EditorFrame, EditorWorkspace } from "@/components/editor3d/EditorWorkspace";
 import { Chip } from "@/components/editor3d/ui/Chip";
 import { IconButton } from "@/components/editor3d/ui/IconButton";
-import { api, ApiError, areaApi, mapsetApi, navApi, type LinkEndpoint, type MapSetEntry, type MapSetPose, type NavLinkData, type NavSettings, type Room, type WalkableData } from "@/lib/api";
+import { api, ApiError, mapsetApi, type LinkEndpoint, type MapSetAssets, type MapSetEntry, type MapSetGrid, type MapSetPose, type NavLinkData, type Room } from "@/lib/api";
 import { useFormatNumber, useT } from "@/lib/i18n";
-import { IDENTITY, roundPose, samePose, type Pose4, type Vec3 } from "@/lib/mapset/pose";
+import { IDENTITY, samePose, stagePoseDraft, type Pose4, type PoseDraft, type Vec3 } from "@/lib/mapset/pose";
 import { LINK_SNAP_M, endpointFromM, linkProblems } from "@/lib/mapset/links";
-import { affectedEntries, entryStatus, isStaleRevision, memberColor, memberMeshState, originReloadState, readyAfterRemoval, versionSwitch } from "@/lib/mapset/status";
+import { affectedEntries, entryStatus, isStaleRevision, memberColor, memberMeshState, originReloadState, readyAfterRemoval, registrationMatchesProposal, versionSwitch } from "@/lib/mapset/status";
 import { readWithProgress } from "@/lib/meshDownload";
 import { glbTriangles } from "@/lib/navbake/glb";
 import type { NavObjectData } from "@/lib/navbake/types";
@@ -23,12 +23,12 @@ import { MapSetViewport, type MapSetSelection, type MapSetTool, type MemberView 
 import { RegistrationPanel, VersionActions } from "./RegistrationPanel";
 
 type AreaAssets = {
-  settings: NavSettings | null;
+  metadata: MapSetAssets | null;
   mesh: ArrayBuffer | null;
   floorZ: number | null;
   rooms: Room[];
   objects: NavObjectData[];
-  walkable: { grid: WalkableData; bits: Uint8Array } | null;
+  walkable: { grid: MapSetGrid; bits: Uint8Array } | null;
   download?: { loaded: number; total: number | null };
   meshError?: boolean;
 };
@@ -56,7 +56,7 @@ export function MapSetEditor({ id, onBack }: { id: number; onBack(): void }) {
   const [tool, setTool] = useState<MapSetTool>("select");
   const [firstEnd, setFirstEnd] = useState<LinkEndpoint | null>(null);
   const [sameArea, setSameArea] = useState(false);
-  const [drafts, setDrafts] = useState<Partial<Record<number, { pose: Pose4; revision: number }>>>({});
+  const [drafts, setDrafts] = useState<Partial<Record<number, PoseDraft>>>({});
   const [error, setError] = useState<string | null>(null);
   const [warning, setWarning] = useState<string | null>(null);
   const [originPending, setOriginPending] = useState<{ entryId: number; areaId: string; id: number; version: number } | null>(null);
@@ -67,7 +67,7 @@ export function MapSetEditor({ id, onBack }: { id: number; onBack(): void }) {
   const [tint, setTint] = useState(false);
   const [assets, setAssets] = useState<Record<number, AreaAssets>>({});
   const meshCache = useRef(new Map<string, { mesh: ArrayBuffer; floorZ: number | null }>());
-  const areaKey = JSON.stringify(detail?.entries.map((e) => [e.id, e.area_id, e.published_version?.id ?? null]) ?? []);
+  const areaKey = JSON.stringify(detail?.entries.map((e) => [e.id, e.published_version?.id ?? null]) ?? []);
   const selected = selection?.kind === "entry" ? detail?.entries.find((e) => e.id === selection.entryId) : undefined;
   const watching = detail?.entries.filter((entry) => entry.registration &&
     (entry.id === selected?.id || ["queued", "running"].includes(entry.registration.status))) ?? [];
@@ -102,56 +102,63 @@ export function MapSetEditor({ id, onBack }: { id: number; onBack(): void }) {
   useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
-    const areas = JSON.parse(areaKey) as [number, string, number | null][];
+    const areas = JSON.parse(areaKey) as [number, number | null][];
     const cache = meshCache.current;
+    let timer: ReturnType<typeof setTimeout>;
     setAssets({});
-    for (const [entryId, areaId] of areas) {
-      void Promise.all([
-        navApi.settings(areaId).catch(() => null),
-        areaApi.graph(areaId).catch(() => null),
-        areaApi.walkable(areaId).catch(() => null),
-        navApi.objects(areaId).catch(() => null),
-      ]).then(async ([settings, graph, walkable, objects]) => {
-        if (signal.aborted) return;
-        const base: AreaAssets = {
-          settings, mesh: null, floorZ: settings?.floor_z_override ?? null,
-          rooms: graph?.rooms ?? EMPTY_ROOMS, objects: objects?.objects ?? [],
-          walkable: walkable ? { grid: walkable, bits: decodeBits(walkable.bits) } : null,
+
+    async function load(entryId: number, versionId: number | null) {
+      const update = (data: AreaAssets) => {
+        if (!signal.aborted) setAssets((old) => ({ ...old, [entryId]: data }));
+      };
+      const empty: AreaAssets = {
+        metadata: null, mesh: null, floorZ: null, rooms: EMPTY_ROOMS, objects: [], walkable: null,
+      };
+      let base = empty;
+      try {
+        const meta = await mapsetApi.assets(entryId, signal);
+        // Tunggu detail yang sesuai jika publish terjadi di antara dua permintaan.
+        if (signal.aborted || meta.map_version_id !== versionId) return;
+        base = {
+          metadata: meta, mesh: null, floorZ: meta.floor_z, rooms: meta.rooms, objects: meta.objects,
+          walkable: meta.walkable ? { grid: meta.walkable, bits: decodeBits(meta.walkable.bits) } : null,
         };
-        if (base.floorZ === null && settings?.camera_z_median != null) base.floorZ = settings.camera_z_median - 1.3;
-        const update = (data: AreaAssets) => {
-          if (!signal.aborted) setAssets((old) => ({ ...old, [entryId]: data }));
-        };
-        update(base);
-        if (!settings?.mesh.available) return;
-        const sha = settings.mesh.sha256;
-        try {
-          let ready = sha ? cache.get(sha) : undefined;
-          if (!ready) {
-            const response = await fetch(navApi.meshUrl(areaId, sha), { signal });
-            if (!response.ok) throw new Error(String(response.status));
-            const mesh = await readWithProgress(response, (loaded, total) =>
-              update({ ...base, download: { loaded, total } }), signal);
-            let min = Infinity;
-            try {
-              const { positionsG } = glbTriangles(mesh);
-              for (let i = 2; i < positionsG.length; i += 3) min = Math.min(min, positionsG[i]);
-            } catch { /* PlayCanvas tetap dapat mencoba GLB yang tidak cocok untuk bake. */ }
-            ready = { mesh, floorZ: Number.isFinite(min) ? min : null };
-            if (sha) cache.set(sha, ready);
-          }
-          update({ ...base, mesh: ready.mesh, floorZ: base.floorZ ?? ready.floorZ });
-        } catch {
-          update({ ...base, meshError: true });
+        const sha = meta.mesh.sha256;
+        if (versionId === null || !sha) {
+          update(base);
+          return;
         }
-      }).catch(() => {
-        // Satu grid atau respons yang rusak tidak menghilangkan anggota dari Hierarchy.
-        if (!signal.aborted) setAssets((old) => ({ ...old, [entryId]: {
-          settings: null, mesh: null, floorZ: null, rooms: EMPTY_ROOMS, objects: [], walkable: null, meshError: true,
-        } }));
-      });
+        let ready = cache.get(sha);
+        if (!ready) {
+          update(base);
+          const response = await fetch(mapsetApi.meshUrl(entryId, versionId, sha), { signal });
+          if (!response.ok) throw new Error(String(response.status));
+          const mesh = await readWithProgress(response, (loaded, total) =>
+            update({ ...base, download: { loaded, total } }), signal);
+          let min = Infinity;
+          try {
+            const { positionsG } = glbTriangles(mesh);
+            for (let i = 2; i < positionsG.length; i += 3) min = Math.min(min, positionsG[i]);
+          } catch { /* PlayCanvas tetap dapat mencoba GLB yang tidak cocok untuk bake. */ }
+          ready = { mesh, floorZ: Number.isFinite(min) ? min : null };
+          cache.set(sha, ready);
+        }
+        update({ ...base, mesh: ready.mesh, floorZ: base.floorZ ?? ready.floorZ });
+      } catch {
+        update({ ...base, meshError: true });
+      }
     }
-    return () => controller.abort();
+
+    async function refresh() {
+      await Promise.all(areas.map(([entryId, versionId]) => load(entryId, versionId)));
+      if (!signal.aborted) timer = setTimeout(() => void refresh(), 30000);
+    }
+
+    if (areas.length) void refresh();
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+    };
   }, [areaKey]);
 
   function select(next: MapSetSelection | null) {
@@ -172,18 +179,18 @@ export function MapSetEditor({ id, onBack }: { id: number; onBack(): void }) {
     });
   }
 
-  function changePose(entryId: number, pose: Pose4) {
+  function changePose(entryId: number, pose: Pose4, revisionAtStart: number) {
     const entry = detail?.entries.find((row) => row.id === entryId);
     if (!canEdit || !entry || entry.is_origin || writing.current) return;
     if (![pose.tx, pose.ty, pose.tz, pose.yaw_deg].every(Number.isFinite)) {
       setError(t("editor3d.mapset.invalidPose"));
       return;
     }
-    const value = roundPose(pose);
     setDrafts((prev) => {
       const next = { ...prev };
-      if (entry.applied && samePose(entry.applied, value)) delete next[entryId];
-      else next[entryId] = { pose: value, revision: prev[entryId]?.revision ?? entry.revision };
+      const draft = stagePoseDraft(pose, prev[entryId], revisionAtStart);
+      if (entry.applied && samePose(entry.applied, draft.pose)) delete next[entryId];
+      else next[entryId] = draft;
       return next;
     });
   }
@@ -244,15 +251,16 @@ export function MapSetEditor({ id, onBack }: { id: number; onBack(): void }) {
       if (!target && entry.published_version?.id !== targetId) throw new Error(t("editor3d.mapset.versionUnavailable"));
       const result = await mapsetApi.switchOrigin(entry.id, targetId, entry.revision);
       setWarning(result.warning);
-      if (result.reload === "started" && target) {
-        setOriginPending({ entryId: entry.id, areaId: entry.area_id, id: targetId, version: target.version });
+      const version = target?.version ?? entry.published_version?.version;
+      if (result.reload === "started" && version !== undefined) {
+        setOriginPending({ entryId: entry.id, areaId: entry.area_id, id: targetId, version });
       }
     }, entry.id);
   }
 
   function apply(entry: MapSetEntry) {
     const proposal = entry.proposed;
-    if (!proposal) return;
+    if (!proposal || !registrationMatchesProposal(entry, registration)) return;
     void write(async () => {
       const prompts: string[] = [];
       const publishedId = entry.published_version?.id ?? null;
@@ -308,13 +316,13 @@ export function MapSetEditor({ id, onBack }: { id: number; onBack(): void }) {
     return {
       entryId: entry.id, areaId: entry.area_id, mesh: asset?.mesh ?? null, pose: drafts[entry.id]?.pose ?? entry.applied ?? IDENTITY,
       color: memberColor(index), visible: isolated === null ? !hidden.has(entry.id) : isolated === entry.id,
-      locked: entry.is_origin, rooms: asset?.rooms ?? EMPTY_ROOMS, objects: asset?.objects,
+      locked: entry.is_origin, revision: entry.revision, rooms: asset?.rooms ?? EMPTY_ROOMS, objects: asset?.objects,
       walkable: asset?.walkable, floorZ: asset?.floorZ,
     };
   });
   const missing = new Set(detail.entries.filter((entry) => {
     const asset = assets[entry.id];
-    return !!asset && (asset.meshError || memberMeshState(asset.settings) === "missing");
+    return !!asset && (asset.meshError || memberMeshState(asset.metadata) === "missing");
   }).map((entry) => entry.id));
   const registration = watched.data?.find((record) => record.entryId === selected?.id)?.job ?? null;
   const affected = affectedEntries(detail.entries);
@@ -392,7 +400,7 @@ export function MapSetEditor({ id, onBack }: { id: number; onBack(): void }) {
       isolated={isolated} missingMeshes={missing} onSelect={select} onToggle={toggle}
       onIsolate={(entryId) => setIsolated((old) => old === entryId ? null : entryId)} />}
     viewport={<MapSetViewport members={members} links={links} frames={registration?.summary.frames ?? null} selected={selection} tint={tint}
-      tool={tool} canEdit={canEdit && !busy} onSelect={select} onPoseChange={changePose} onLinkEndMove={moveEnd} onPick={pickLink} />}
+      tool={tool} canEdit={canEdit && !busy} onSelect={select} onPoseChange={(entryId, pose, _done, revision) => changePose(entryId, pose, revision)} onLinkEndMove={moveEnd} onPick={pickLink} />}
     right={activeLink ? <LinkInspector key={activeLink.id} link={activeLink} canEdit={canEdit} busy={busy}
       selectedEnd={selection?.kind === "link" ? selection.end : null}
       onFocus={(end) => select({ kind: "link", linkId: activeLink.id, end })}
@@ -407,7 +415,7 @@ export function MapSetEditor({ id, onBack }: { id: number; onBack(): void }) {
         <Button size="sm" variant="outline" className="mt-2" disabled={busy || affected.length === 0} onClick={() => registerAffected(affected)}>
           {t("editor3d.mapset.registerAffected", { count: number(affected.length) })}
         </Button>)}
-      onChange={(pose) => { if (selected) changePose(selected.id, pose); }}
+      onChange={(pose, revision) => { if (selected) changePose(selected.id, pose, revision); }}
       onReset={() => { if (selected) reset(selected.id); }}
       onSave={() => { if (selected) save(selected); }}
       onRename={(label) => { if (selected) void write(() => mapsetApi.renameEntry(selected.id, label)); }}

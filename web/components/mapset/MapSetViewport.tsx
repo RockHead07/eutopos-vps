@@ -2,9 +2,9 @@ import { useEffect, useRef, useState } from "react";
 import * as pc from "playcanvas";
 import { Button } from "@/components/ui/button";
 import { EditorCameraControls } from "@/components/editor3d/EditorCameraControls";
-import type { NavLinkData, RegistrationFrame, WalkableData } from "@/lib/api";
+import type { MapSetGrid, NavLinkData, RegistrationFrame } from "@/lib/api";
 import { useT, type TranslationKey } from "@/lib/i18n";
-import { poseFromPlayCanvas, poseToPlayCanvas, type Pose4, type Vec3 } from "@/lib/mapset/pose";
+import { dragReleased, poseFromPlayCanvas, poseToPlayCanvas, type Pose4, type Vec3 } from "@/lib/mapset/pose";
 import { endpointToM } from "@/lib/mapset/links";
 import { residualClass } from "@/lib/mapset/status";
 import type { NavObjectData } from "@/lib/navbake/types";
@@ -21,9 +21,10 @@ export type MemberView = {
   color: string;
   visible: boolean;
   locked: boolean;
+  revision: number;
   rooms: { name: string; x: number; y: number }[];
   objects?: NavObjectData[];
-  walkable?: { grid: WalkableData; bits: Uint8Array } | null;
+  walkable?: { grid: MapSetGrid; bits: Uint8Array } | null;
   floorZ?: number | null;
 };
 export type MapSetTool = "select" | "move" | "rotate" | "link";
@@ -36,7 +37,7 @@ type Props = {
   tool: MapSetTool;
   canEdit: boolean;
   onSelect(sel: MapSetSelection | null): void;
-  onPoseChange(entryId: number, pose: Pose4, done: boolean): void;
+  onPoseChange(entryId: number, pose: Pose4, done: boolean, revision: number): void;
   onLinkEndMove(linkId: number, end: "a" | "b", pointM: Vec3): void;
   onPick(entryId: number, pointM: Vec3): void;
 };
@@ -218,39 +219,39 @@ export function MapSetViewport(props: Props) {
         mode: "move" | "rotate";
       };
       let attached: Attachment | null = null;
-      let dragging: Attachment | null = null;
+      let dragging: (Attachment & { pointerId: number; revision: number }) | null = null;
+      let pointerId: number | null = null;
+      let releasedId: number | null = null;
       let ignoreClick = false;
       for (const mode of ["move", "rotate"] as const) {
         const gizmo = gizmos[mode];
         gizmo.size = 0.8;
         gizmo.on(pc.TransformGizmo.EVENT_TRANSFORMSTART, () => {
-          if (attached?.mode !== mode || !current.current.canEdit) return;
-          dragging = attached;
+          if (attached?.mode !== mode || !current.current.canEdit || pointerId === null) return;
+          const selection = attached.selection;
+          const revision = selection.kind === "entry" ? records.get(selection.entryId)?.view?.revision : 0;
+          if (revision === undefined) return;
+          dragging = { ...attached, pointerId, revision };
           ignoreClick = true;
           controls.enabled = false;
         });
-        const mark = (done: boolean) => {
+        gizmo.on(pc.TransformGizmo.EVENT_TRANSFORMEND, () => {
           if (!dragging || dragging.mode !== mode) return;
-          const { entity, selection } = dragging;
-          if (done) {
-            dragging = null;
-            controls.enabled = true;
-          }
-          if (!current.current.canEdit) return;
+          const gesture = dragging;
+          dragging = null;
+          controls.enabled = true;
+          if (!current.current.canEdit || !dragReleased(gesture.pointerId, releasedId, disposed)) return;
+          const { entity, selection, revision } = gesture;
           const point = entity.getPosition();
           if (selection.kind === "link") {
-            if (done) {
-              const g = playCanvasToBuilding(point);
-              current.current.onLinkEndMove(selection.linkId, selection.end, [g.x, g.y, g.z]);
-            }
+            const g = playCanvasToBuilding(point);
+            current.current.onLinkEndMove(selection.linkId, selection.end, [g.x, g.y, g.z]);
           } else {
             const q = entity.getRotation();
             current.current.onPoseChange(selection.entryId,
-              poseFromPlayCanvas([point.x, point.y, point.z], [q.x, q.y, q.z, q.w]), done);
+              poseFromPlayCanvas([point.x, point.y, point.z], [q.x, q.y, q.z, q.w]), true, revision);
           }
-        };
-        gizmo.on(pc.TransformGizmo.EVENT_TRANSFORMMOVE, () => mark(false));
-        gizmo.on(pc.TransformGizmo.EVENT_TRANSFORMEND, () => mark(true));
+        });
       }
       observer = new ResizeObserver(([entry]) => {
         if (!disposed && entry.contentRect.width > 0 && entry.contentRect.height > 0) {
@@ -417,7 +418,8 @@ export function MapSetViewport(props: Props) {
             prior?.destroy();
           }
           for (const [inst, original] of record.instances) {
-            inst.material = tint && record.colored ? record.colored : original;
+            const material = tint && record.colored ? record.colored : original;
+            if (inst.material !== material) inst.material = material;
           }
         }
         syncLinks(members, links, tool);
@@ -443,7 +445,9 @@ export function MapSetViewport(props: Props) {
       let down: { x: number; y: number } | null = null;
       let reading = false;
       const onDown = (event: PointerEvent) => {
-        down = event.button === 0 && !event.altKey ? { x: event.offsetX, y: event.offsetY } : null;
+        down = event.button === 0 && !event.altKey && event.isPrimary ? { x: event.offsetX, y: event.offsetY } : null;
+        if (!down) return;
+        pointerId = event.pointerId;
         ignoreClick = false;
       };
       const onUp = async (event: PointerEvent) => {
@@ -478,11 +482,43 @@ export function MapSetViewport(props: Props) {
           reading = false;
         }
       };
+      function captureRelease(event: PointerEvent) {
+        if (event.button !== 0 || event.pointerId !== pointerId) return;
+        releasedId = event.pointerId;
+        pointerId = null;
+        // Listener PlayCanvas menerima pointerup pada fase bubble.
+        setTimeout(() => { if (releasedId === event.pointerId) releasedId = null; }, 0);
+      }
+
+      function cancelDrag(event: Event) {
+        if (event instanceof PointerEvent && event.pointerId !== pointerId &&
+            event.pointerId !== dragging?.pointerId) return;
+        const mode = dragging?.mode;
+        dragging = null;
+        pointerId = null;
+        releasedId = null;
+        down = null;
+        if (!mode) return;
+        controls.enabled = true;
+        // Detach memicu transform:end sintetis. Hapus seretan dulu, lalu pulihkan pose tersimpan.
+        attached = null;
+        gizmos?.[mode].detach();
+        sync();
+      }
+
       node.addEventListener("pointerdown", onDown, true);
+      node.addEventListener("pointerup", captureRelease, true);
       node.addEventListener("pointerup", onUp);
+      node.addEventListener("pointercancel", cancelDrag);
+      node.addEventListener("lostpointercapture", cancelDrag);
+      window.addEventListener("blur", cancelDrag);
       detach = () => {
         node.removeEventListener("pointerdown", onDown, true);
+        node.removeEventListener("pointerup", captureRelease, true);
         node.removeEventListener("pointerup", onUp);
+        node.removeEventListener("pointercancel", cancelDrag);
+        node.removeEventListener("lostpointercapture", cancelDrag);
+        window.removeEventListener("blur", cancelDrag);
       };
       scene.current = { sync, fit };
       sync();

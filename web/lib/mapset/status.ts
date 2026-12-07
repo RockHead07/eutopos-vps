@@ -1,4 +1,4 @@
-import { ApiError, type MapSetEntry, type RegistrationFrame, type ServiceStatus, type Version } from "../api.ts";
+import { ApiError, type MapSetEntry, type Registration, type RegistrationFrame, type ServiceStatus, type Version } from "../api.ts";
 import type { TranslationKey } from "../i18n/en.ts";
 
 export type EntryStatus = { kind: "locked" | "saved" | "unsaved" | "stale"; reason: TranslationKey | null };
@@ -6,6 +6,14 @@ export type EntryStatus = { kind: "locked" | "saved" | "unsaved" | "stale"; reas
 export function entryStatus(entry: Pick<MapSetEntry, "is_origin" | "freshness">, dirty: boolean): EntryStatus {
   if (entry.freshness !== "ok") return { kind: "stale", reason: `editor3d.mapset.freshness.${entry.freshness}` };
   return { kind: entry.is_origin ? "locked" : dirty ? "unsaved" : "saved", reason: null };
+}
+
+export function registrationMatchesProposal(
+  entry: { registration: Pick<Registration, "id"> | null; proposed: { id: number } | null },
+  job: Pick<Registration, "id" | "status" | "result_pose_id"> | null,
+): boolean {
+  return job?.status === "done" && job.id === entry.registration?.id &&
+    entry.proposed !== null && job.result_pose_id === entry.proposed.id;
 }
 
 export function registrationMessage(error: string | null): TranslationKey | null {

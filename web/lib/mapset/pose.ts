@@ -39,6 +39,16 @@ export function roundPose(pose: Pose4): Pose4 {
   return { tx: round(pose.tx), ty: round(pose.ty), tz: round(pose.tz), yaw_deg: wrapYaw(round(pose.yaw_deg)) };
 }
 
+export type PoseDraft = { pose: Pose4; revision: number };
+
+export function stagePoseDraft(pose: Pose4, previous: PoseDraft | undefined, revisionAtStart: number): PoseDraft {
+  return { pose: roundPose(pose), revision: previous?.revision ?? revisionAtStart };
+}
+
+export function dragReleased(pointerId: number | null, releaseId: number | null, disposed: boolean): boolean {
+  return !disposed && pointerId !== null && pointerId === releaseId;
+}
+
 export function samePose(a: Pose4, b: Pose4, eps = 1e-6): boolean {
   return Math.max(Math.abs(a.tx - b.tx), Math.abs(a.ty - b.ty), Math.abs(a.tz - b.tz),
     Math.abs(wrapYaw(a.yaw_deg - b.yaw_deg))) <= eps;

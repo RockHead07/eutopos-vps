@@ -687,6 +687,7 @@ export type Registration = {
   created_at: string;
   started_at: string | null;
   finished_at: string | null;
+  result_pose_id: number | null;
 };
 export type MapSetEntry = {
   id: number;
@@ -704,6 +705,15 @@ export type MapSetDetail = {
   id: number; slug: string; name: string; building_id: number; origin_area_id: string; entries: MapSetEntry[];
 };
 export type MapSetSummary = { id: number; slug: string; name: string; origin_area_id: string; entry_count: number };
+export type MapSetGrid = Pick<WalkableData, "cell_m" | "origin" | "width" | "height" | "bits">;
+export type MapSetAssets = {
+  map_version_id: number | null;
+  mesh: { available: boolean; sha256: string | null };
+  floor_z: number | null;
+  rooms: Room[];
+  objects: NavObjectData[];
+  walkable: MapSetGrid | null;
+};
 export type AreaMapSet = { id: number; slug: string; name: string; entry_id: number; is_origin: boolean };
 export type LinkEndpoint = { area_id: string; x: number; y: number; z: number };
 export type NavLinkData = {
@@ -732,6 +742,10 @@ export const mapsetApi = {
     method: "PUT", body: JSON.stringify({ ...pose, revision }),
   }),
   poses: (entryId: number) => call<MapSetPose[]>(`${mapsetEntry(entryId)}/poses`),
+  assets: (entryId: number, signal: AbortSignal) =>
+    call<MapSetAssets>(`${mapsetEntry(entryId)}/assets`, { signal }),
+  meshUrl: (entryId: number, versionId: number, sha: string) =>
+    `${mapsetEntry(entryId)}/mesh.glb?version_id=${versionId}&sha=${encodeURIComponent(sha)}`,
   applyPose: (poseId: number, revision: number) => call<MapSetEntry>(`${mapsetPose(poseId)}/apply`, post({ revision })),
   revertPose: (poseId: number, revision: number) => call<MapSetEntry>(`${mapsetPose(poseId)}/revert`, post({ revision })),
   register: (entryId: number, mapVersionId?: number) =>

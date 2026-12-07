@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useRef, useState, type ComponentProps, type ReactNode } from "react";
 import { LockKeyhole } from "lucide-react";
 import { AxisField } from "@/components/editor3d/ui/AxisField";
 import { Chip } from "@/components/editor3d/ui/Chip";
@@ -16,6 +16,25 @@ const axes = [
   { field: "tz", axis: "Z", label: "editor3d.mapset.positionZ" },
 ] as const;
 
+function MemberAxisField({ revision, onCommit, ...props }: Omit<ComponentProps<typeof AxisField>, "onCommit"> & {
+  revision: number;
+  onCommit(value: number, revision: number): void;
+}) {
+  // AxisField menyimpan ketikan sampai blur. Poll tidak boleh mengganti revisi edit tersebut.
+  const typed = useRef<number | null>(null);
+  const dragged = useRef<number | null>(null);
+  const clearDrag = () => { dragged.current = null; };
+  return <div className="contents" onFocusCapture={() => { typed.current = revision; }}
+    onBlur={() => { typed.current = null; }}
+    onPointerDownCapture={(event) => {
+      if (!props.readOnly && event.button === 0 && event.isPrimary &&
+          event.target instanceof Element && event.target.closest(".editor-axis-label")) dragged.current = revision;
+    }}
+    onPointerUp={clearDrag} onPointerCancel={clearDrag} onLostPointerCapture={clearDrag}>
+    <AxisField {...props} onCommit={(value) => onCommit(value, dragged.current ?? typed.current ?? revision)} />
+  </div>;
+}
+
 export function MapSetInspector({
   detail, entry, pose, dirty, availableAreas, canEdit, busy, actions, originLoading,
   onChange, onSave, onReset, onRename, onRemove, onRevert, onAdd,
@@ -29,7 +48,7 @@ export function MapSetInspector({
   busy: boolean;
   actions?: ReactNode;
   originLoading?: boolean;
-  onChange(pose: Pose4): void;
+  onChange(pose: Pose4, revision: number): void;
   onSave(): void;
   onReset(): void;
   onRename(name: string): void;
@@ -107,10 +126,12 @@ export function MapSetInspector({
     {status.kind === "stale" && dirty && <p>{t("editor3d.mapset.poseStatus.unsaved")}</p>}
     <Foldout title={t("editor3d.mapset.pose")}>
       <div className="editor-form">
-        {axes.map(({ field, axis, label }) => <AxisField key={field} axis={axis} label={t(label)}
-          kind="position" value={pose[field]} readOnly={!editable} onCommit={(value) => onChange({ ...pose, [field]: value })} />)}
-        <AxisField axis="Z" label={t("editor3d.mapset.yaw")} kind="rotation" value={pose.yaw_deg}
-          readOnly={!editable} onCommit={(value) => onChange({ ...pose, yaw_deg: value })} />
+        {axes.map(({ field, axis, label }) => <MemberAxisField key={field} axis={axis} label={t(label)} revision={entry.revision}
+          kind="position" value={pose[field]} readOnly={!editable}
+          onCommit={(value, revision) => onChange({ ...pose, [field]: value }, revision)} />)}
+        <MemberAxisField axis="Z" label={t("editor3d.mapset.yaw")} kind="rotation" value={pose.yaw_deg}
+          revision={entry.revision} readOnly={!editable}
+          onCommit={(value, revision) => onChange({ ...pose, yaw_deg: value }, revision)} />
       </div>
       {editable && <div className="editor-panel-actions flex-wrap">
         <Button size="sm" disabled={!dirty} onClick={onSave}>{t("area.save")}</Button>

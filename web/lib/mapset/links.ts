@@ -1,11 +1,11 @@
-import type { LinkEndpoint, NavLinkData, WalkableData } from "../api.ts";
+import type { LinkEndpoint, MapSetGrid, NavLinkData } from "../api.ts";
 import { cellOn } from "../walkable.ts";
 import { applyPose, inversePose, type Pose4, type Vec3 } from "./pose.ts";
 
 export const LINK_SNAP_M = 0.5;
 
 export function onWalkable(
-  grid: Pick<WalkableData, "cell_m" | "origin" | "width" | "height">,
+  grid: Pick<MapSetGrid, "cell_m" | "origin" | "width" | "height">,
   bits: Uint8Array, x: number, y: number, tolerance = LINK_SNAP_M,
 ): boolean {
   const { origin: [ox, oy], cell_m: cell, width, height } = grid;
@@ -27,7 +27,7 @@ export function onWalkable(
 }
 
 export function linkProblems(
-  links: NavLinkData[], grids: ReadonlyMap<string, { grid: WalkableData; bits: Uint8Array } | null>,
+  links: NavLinkData[], grids: ReadonlyMap<string, { grid: MapSetGrid; bits: Uint8Array } | null>,
 ): { link_id: number; end: "a" | "b"; reason: "off_walkable" | "no_walkable" }[] {
   return links.flatMap((link) => (["a", "b"] as const).flatMap((end) => {
     const { area_id, x, y } = link[end];

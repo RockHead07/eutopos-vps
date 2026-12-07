@@ -421,6 +421,11 @@ def get_mesh_glb(
     mesh_file = area_api.active_mesh(request, s, area_id)
     if mesh_file is None:
         raise HTTPException(404, "mesh not available")
+    return mesh_response(mesh_file, request, sha)
+
+
+def mesh_response(mesh_file: Path, request: Request, sha: str | None) -> Response:
+    """Sajikan GLB yang sudah diotorisasi pemanggil."""
     current_sha = area_api.mesh_sha(mesh_file)
     size = mesh_file.stat().st_size
     etag = f'"{current_sha}"'

@@ -3,8 +3,18 @@ import { test } from "node:test";
 import { ApiError, type MapSetEntry, type Version } from "../api.ts";
 import {
   affectedEntries, entryStatus, isStaleRevision, memberMeshState, originNeedsAcknowledge,
-  originReloadState, readyAfterRemoval, registrationMessage, residualClass, versionChoices, versionSwitch,
+  originReloadState, readyAfterRemoval, registrationMatchesProposal, registrationMessage, residualClass, versionChoices, versionSwitch,
 } from "./status.ts";
+
+test("only the current successful registration report can apply its own proposal", () => {
+  const entry = { registration: { id: 11 }, proposed: { id: 21 } };
+  const job = { id: 11, status: "done" as const, result_pose_id: 21 };
+  assert.equal(registrationMatchesProposal(entry, job), true);
+  assert.equal(registrationMatchesProposal(entry, { ...job, id: 10 }), false);
+  assert.equal(registrationMatchesProposal(entry, { ...job, status: "failed" }), false);
+  assert.equal(registrationMatchesProposal(entry, { ...job, result_pose_id: 20 }), false);
+  assert.equal(registrationMatchesProposal(entry, null), false);
+});
 
 test("entryStatus", () => {
   assert.deepEqual(entryStatus({ is_origin: true, freshness: "ok" }, false), { kind: "locked", reason: null });

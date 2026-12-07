@@ -2,6 +2,7 @@
 
 from datetime import UTC, datetime
 from math import isfinite
+from pathlib import Path
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -10,10 +11,21 @@ from sqlalchemy import delete, or_
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import select
 
-from server import active_map, candidate_map, mapset, mapset_registration, uploads
+from server import (
+    active_map,
+    area_api,
+    candidate_map,
+    mapset,
+    mapset_registration,
+    nav_api,
+    navgraph,
+    navmesh,
+    uploads,
+)
 from server.buildings_api import _admin_json
 from server.db import (
     Area,
+    AreaNav,
     Building,
     MapJob,
     MapSet,
@@ -21,7 +33,10 @@ from server.db import (
     MapSetPose,
     MapSetRegistration,
     MapVersion,
+    NavBake,
     NavLink,
+    NavObject,
+    PublishedGraph,
     active_version,
     iso_utc,
     lock_area,
@@ -447,6 +462,57 @@ def register_entry(entry_id: int, body: RegisterIn, user: uploads.User, s: uploa
     _commit(s)
     s.refresh(job)
     return _registration_out(job)
+
+
+def _published_mesh(version: MapVersion | None) -> Path | None:
+    if version is None:
+        return None
+    mesh = navmesh.mesh_path(version.path).resolve()
+    return mesh if mesh.is_relative_to(navgraph.maps_root().resolve()) and mesh.is_file() else None
+
+
+@router.get("/api/map-set-entries/{entry_id}/assets")
+def get_entry_assets(entry_id: int, user: uploads.User, s: uploads.DB) -> dict:
+    """Aset editor di G dari versi terbit anggota dan navigasi area."""
+    entry = _get(s, MapSetEntry, entry_id, "entry")
+    area_id = entry.area_id
+    version = active_version(s, area_id)
+    mesh = _published_mesh(version)
+    sha = area_api.mesh_sha(mesh) if mesh is not None else None
+    nav = s.get(AreaNav, area_id)
+    bake = s.get(NavBake, area_id)
+    published = s.get(PublishedGraph, area_id)
+    floor_z = nav.floor_z_override if nav else None
+    if floor_z is None and sha is not None and bake and bake.mesh_sha256 == sha:
+        floor_z = bake.floor_z
+    objects = s.exec(select(NavObject).where(NavObject.area_id == area_id).order_by(NavObject.id))
+    return {
+        "map_version_id": version.id if version else None,
+        "mesh": {"available": mesh is not None, "sha256": sha},
+        "floor_z": floor_z,
+        "rooms": area_api._rooms(s, area_id),
+        "objects": [nav_api._obj_dict(obj) for obj in objects],
+        "walkable": published.walkable if published else None,
+    }
+
+
+@router.get("/api/map-set-entries/{entry_id}/mesh.glb")
+def get_entry_mesh(
+    entry_id: int,
+    version_id: int,
+    request: Request,
+    user: uploads.User,
+    s: uploads.DB,
+    sha: str | None = None,
+):
+    entry = _get(s, MapSetEntry, entry_id, "entry")
+    version = active_version(s, entry.area_id)
+    mesh = _published_mesh(version) if version and version.id == version_id else None
+    if mesh is None:
+        raise HTTPException(404, "mesh not available")
+    if sha is not None and area_api.mesh_sha(mesh) != sha:
+        raise HTTPException(409, "mesh changed")
+    return nav_api.mesh_response(mesh, request, sha)
 
 
 @router.get("/api/map-set-entries/{entry_id}/registration")
