@@ -137,6 +137,10 @@ export const en = {
   "editor3d.mapset.offWalkable": "{name}, endpoint {end} is over {distance} m from the walkable area.",
   "editor3d.mapset.noWalkable": "{name}, endpoint {end} has no walkable grid to check (tolerance {distance} m).",
 
+  // Pita anggota MapSet
+  "editor3d.mapset.areaBanner": "This area belongs to {name}. Change map versions in the MapSet editor. Calibration requires a pose review.",
+  "editor3d.mapset.openEditor": "Open MapSet editor",
+
   // Navigation
   "nav.overview": "Overview",
   "nav.jobs": "Jobs",

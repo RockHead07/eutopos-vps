@@ -141,6 +141,10 @@ export const id: Record<TranslationKey, string> = {
   "editor3d.mapset.offWalkable": "{name}, ujung {end} lebih dari {distance} m dari area jalan.",
   "editor3d.mapset.noWalkable": "{name}, ujung {end} belum punya grid area jalan untuk diperiksa (toleransi {distance} m).",
 
+  // Pita anggota MapSet
+  "editor3d.mapset.areaBanner": "Area ini anggota MapSet {name}. Versi peta diganti dari editor MapSet. Kalibrasi membuat posenya perlu ditinjau.",
+  "editor3d.mapset.openEditor": "Buka editor MapSet",
+
   // Navigation
   "nav.overview": "Ringkasan",
   "nav.jobs": "Pekerjaan",

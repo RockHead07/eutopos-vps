@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState, type ComponentProps } from "react";
+import { useEffect, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import {
   ApiError, areaApi, navApi, photoUrl, type NavCheck, type NavSettings, type Room, type RouteResult, type WalkableData, type XY,
@@ -59,12 +59,13 @@ function boundsOf(positions: Float32Array): MeshBounds {
   return { min, max };
 }
 
-export function Editor3D({ areaId, canEdit, servedVersion, calibrationHref, onBack }: {
+export function Editor3D({ areaId, canEdit, servedVersion, calibrationHref, onBack, mapSetBanner }: {
   areaId: string;
   canEdit: boolean;
   servedVersion: number | null;
   calibrationHref: string | null;
   onBack(): void;
+  mapSetBanner?: ReactNode;
 }) {
   const t = useT();
   const formatDate = useFormatDate();
@@ -648,7 +649,7 @@ export function Editor3D({ areaId, canEdit, servedVersion, calibrationHref, onBa
     : tool?.kind === "room" ? t("editor3d.placeRoom")
     : tool?.kind === "route" ? t("area.clickMapSetStart")
     : tool?.kind === "photo" ? t("area.clickMapSeePhoto") : null;
-  const toolbar = (
+  const toolbar = (<>
     <Toolbar areaId={areaId} servedVersion={servedVersion} calibrationHref={calibrationHref}
       canEdit={canEdit} available={!!data} disabled={locked} canPlace={!!result} hasSelection={!!(active || activeRoom)}
       baking={!!data && updating && !bakeError} bakeState={settings?.source === "mesh" ? bakeState : null}
@@ -657,7 +658,8 @@ export function Editor3D({ areaId, canEdit, servedVersion, calibrationHref, onBa
       undo={stack.current.canUndo} redo={stack.current.canRedo} mode={mode} view={view} tool={tool}
       onMode={changeMode} onTool={chooseTool} onCamera={camera} onUndo={() => void run(() => stack.current.undo())}
       onRedo={() => void run(() => stack.current.redo())} onDuplicate={duplicate} onDelete={remove} />
-  );
+    {mapSetBanner}
+  </>);
   if (!data) {
     return (
       <EditorFrame>
