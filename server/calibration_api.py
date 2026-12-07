@@ -34,7 +34,7 @@ router = APIRouter()
 MAX_POINTS = 500
 MAX_ID_LEN = 40
 MAX_CSV_BYTES = 2 * 1024 * 1024
-NO_MOVE = {"rooms": 0, "strokes": 0, "edits": 0}
+NO_MOVE = {"rooms": 0, "strokes": 0, "edits": 0, "objects": 0}
 
 
 class PointIn(BaseModel):
@@ -191,7 +191,7 @@ def _check_base(current: Alignment | None, base_id: int | None) -> None:
 def _migrate(s, v: MapVersion, old: dict | None, new: dict) -> dict:
     """Konten area berpindah hanya bila versi ini yang terbit; kandidat tidak menyentuhnya."""
     if v.status != "published":
-        return {**NO_MOVE, "republish_required": False}
+        return {**NO_MOVE, "republish_required": False, "rebake_required": False}
     return content_migration.migrate(s, v.area_id, old, new)
 
 
@@ -223,7 +223,13 @@ def _install(s, v, current, params, stats, set_id, source, user) -> dict:
     alignment_id = row.id
     mesh_jobs.queue_mesh(s, v.id)
     republish = moved.pop("republish_required")
-    return {"alignment_id": alignment_id, "republish_required": republish, "moved": moved}
+    rebake = moved.pop("rebake_required")
+    return {
+        "alignment_id": alignment_id,
+        "republish_required": republish,
+        "rebake_required": rebake,
+        "moved": moved,
+    }
 
 
 def _check_map_set(s: uploads.DB, version: MapVersion) -> None:
