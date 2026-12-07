@@ -14,7 +14,7 @@ from pathlib import Path
 
 from sqlmodel import Session, select
 
-from server import alignment, jobs, navgraph
+from server import alignment, jobs, mapset, navgraph
 from server.alignment import DbAlign
 from server.db import MapJob, MapVersion, publish, set_status
 from server.localizer import MIN_INLIERS, Localizer
@@ -112,6 +112,8 @@ def publish_ready(state, engine) -> list[threading.Thread]:
             .order_by(MapVersion.area_id, MapVersion.version.desc())
         ).all()
         for area, rows in groupby(ready, key=lambda row: row[0]):
+            if mapset.member_entry(session, area) is not None:
+                continue
             serving = area == serving_area()
             if serving and state.reloading:
                 continue

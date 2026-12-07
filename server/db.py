@@ -563,7 +563,9 @@ def set_status(
     return version
 
 
-def publish(session: Session, version_id: int, by: str | None = None) -> MapVersion:
+def publish(
+    session: Session, version_id: int, by: str | None = None, *, commit: bool = True
+) -> MapVersion:
     """Jadikan versi ini aktif. Versi aktif sebelumnya menjadi "retired", dalam satu transaksi."""
     v = session.get(MapVersion, version_id)
     if v is None:
@@ -576,6 +578,9 @@ def publish(session: Session, version_id: int, by: str | None = None) -> MapVers
     v.status = "published"
     v.published_by = by
     session.add(v)
-    session.commit()
-    session.refresh(v)
+    if commit:
+        session.commit()
+        session.refresh(v)
+    else:
+        session.flush()
     return v
