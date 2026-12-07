@@ -3,6 +3,23 @@
  * All keys defined here are the single source of truth for TranslationKey.
  */
 export const en = {
+  // Status MapSet
+  "editor3d.mapset.freshness.no_published_version": "No published version",
+  "editor3d.mapset.freshness.no_alignment": "Missing alignment",
+  "editor3d.mapset.freshness.version_changed": "Published version changed",
+  "editor3d.mapset.freshness.alignment_changed": "Alignment changed",
+  "editor3d.mapset.freshness.no_pose": "No applied pose",
+  "editor3d.mapset.freshness.reference_changed": "Reference pose changed",
+  "editor3d.mapset.registration.no_overlap": "No matching overlap was found",
+  "editor3d.mapset.registration.no_ready_target": "There is no ready reference member",
+  "editor3d.mapset.registration.too_few_inliers": "Too few inliers",
+  "editor3d.mapset.registration.spread_too_small": "Inlier spread is too small",
+  "editor3d.mapset.registration.residual_too_large": "Residual is too high",
+  "editor3d.mapset.registration.map_unavailable": "Map files are unavailable",
+  "editor3d.mapset.registration.no_alignment": "A required alignment is missing",
+  "editor3d.mapset.registration.interrupted": "Registration was interrupted",
+  "editor3d.mapset.registration.unknown": "Registration failed",
+
   // Navigation
   "nav.overview": "Overview",
   "nav.jobs": "Jobs",

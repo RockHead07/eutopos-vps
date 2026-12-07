@@ -7,6 +7,23 @@ import type { TranslationKey } from "./en";
  * Em dashes are strictly prohibited per project rules.
  */
 export const id: Record<TranslationKey, string> = {
+  // Status MapSet
+  "editor3d.mapset.freshness.no_published_version": "Belum ada versi terbit",
+  "editor3d.mapset.freshness.no_alignment": "Belum ada alignment",
+  "editor3d.mapset.freshness.version_changed": "Versi terbit berubah",
+  "editor3d.mapset.freshness.alignment_changed": "Alignment berubah",
+  "editor3d.mapset.freshness.no_pose": "Belum ada pose berlaku",
+  "editor3d.mapset.freshness.reference_changed": "Pose acuan berubah",
+  "editor3d.mapset.registration.no_overlap": "Tumpang tindih yang cocok tidak ditemukan",
+  "editor3d.mapset.registration.no_ready_target": "Tidak ada anggota acuan yang siap",
+  "editor3d.mapset.registration.too_few_inliers": "Jumlah inlier terlalu sedikit",
+  "editor3d.mapset.registration.spread_too_small": "Sebaran inlier terlalu kecil",
+  "editor3d.mapset.registration.residual_too_large": "Residu terlalu besar",
+  "editor3d.mapset.registration.map_unavailable": "Berkas peta tidak tersedia",
+  "editor3d.mapset.registration.no_alignment": "Alignment yang diperlukan belum ada",
+  "editor3d.mapset.registration.interrupted": "Registrasi terhenti",
+  "editor3d.mapset.registration.unknown": "Registrasi gagal",
+
   // Navigation
   "nav.overview": "Ringkasan",
   "nav.jobs": "Pekerjaan",

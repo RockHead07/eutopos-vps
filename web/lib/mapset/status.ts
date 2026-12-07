@@ -1,0 +1,72 @@
+import { ApiError, type MapSetEntry, type RegistrationFrame, type ServiceStatus, type Version } from "../api.ts";
+import type { TranslationKey } from "../i18n/en.ts";
+
+export type EntryStatus = { kind: "locked" | "saved" | "unsaved" | "stale"; reason: TranslationKey | null };
+
+export function entryStatus(entry: Pick<MapSetEntry, "is_origin" | "freshness">, dirty: boolean): EntryStatus {
+  if (entry.freshness !== "ok") return { kind: "stale", reason: `editor3d.mapset.freshness.${entry.freshness}` };
+  return { kind: entry.is_origin ? "locked" : dirty ? "unsaved" : "saved", reason: null };
+}
+
+export function registrationMessage(error: string | null): TranslationKey | null {
+  switch (error) {
+    case null: return null;
+    case "no_overlap":
+    case "no_ready_target":
+    case "too_few_inliers":
+    case "spread_too_small":
+    case "residual_too_large":
+    case "map_unavailable":
+    case "no_alignment":
+    case "interrupted":
+      return `editor3d.mapset.registration.${error}`;
+    default: return "editor3d.mapset.registration.unknown";
+  }
+}
+
+export function residualClass(frame: RegistrationFrame): "good" | "fair" | "outlier" {
+  if (!frame.inlier) return "outlier";
+  return frame.residual_m !== null && frame.residual_m <= 0.1 ? "good" : "fair";
+}
+
+export function versionChoices(versions: Version[], areaId: string): Version[] {
+  return versions.filter((v) => v.area_id === areaId && ["candidate", "ready", "retired"].includes(v.status))
+    .sort((a, b) => b.version - a.version);
+}
+
+export function versionSwitch(publishedId: number | null, targetId: number, versions: Version[]): { from: number | null; to: number } | null {
+  if (publishedId === targetId) return null;
+  const target = versions.find((v) => v.id === targetId);
+  return target ? { from: versions.find((v) => v.id === publishedId)?.version ?? null, to: target.version } : null;
+}
+
+export function readyAfterRemoval(versions: Version[], areaId: string): number[] {
+  return versionChoices(versions, areaId).filter((v) => v.status === "ready").map((v) => v.version);
+}
+
+export function affectedEntries(entries: MapSetEntry[]): number[] {
+  return entries.filter((entry) => !entry.is_origin &&
+    ["reference_changed", "alignment_changed", "version_changed"].includes(entry.freshness)).map((entry) => entry.id);
+}
+
+export function originNeedsAcknowledge(entry: MapSetEntry): boolean {
+  return entry.is_origin && (entry.freshness === "version_changed" || entry.freshness === "alignment_changed");
+}
+
+export function isStaleRevision(error: unknown): boolean {
+  return error instanceof ApiError && error.status === 409 && error.message === "stale revision";
+}
+
+export function memberMeshState(settings: { mesh: { available: boolean } } | null): "ready" | "missing" {
+  return settings?.mesh.available ? "ready" : "missing";
+}
+
+export function originReloadState(service: Pick<ServiceStatus, "reloading" | "reload_error">): "loading" | "failed" | "done" {
+  return service.reloading ? "loading" : service.reload_error ? "failed" : "done";
+}
+
+export const MEMBER_COLORS: readonly string[] = ["#6cb8ff", "#f39e64", "#6bcba3", "#d19ced", "#d3ca73", "#f683a1"];
+
+export function memberColor(index: number): string {
+  return MEMBER_COLORS[index % MEMBER_COLORS.length];
+}
