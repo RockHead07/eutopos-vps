@@ -3,14 +3,20 @@ import type { Pose4 } from "./mapset/pose.ts";
 import { validObject, validRoomName } from "./navbake/editorLogic.ts";
 import type { Vec3 } from "./navbake/types.ts";
 
-export type ClipboardItem =
-  | { v: 1; kind: "nav-object"; area_id: string; floor_z: number | null; object: NavObjectInput }
-  | { v: 1; kind: "room"; area_id: string; room: { name: string; x: number; y: number } }
-  | { v: 1; kind: "link"; map_set_id: number; link: Omit<NavLinkData, "id"> }
-  | { v: 1; kind: "pose"; map_set_id: number; entry_id: number; pose: Pose4 };
+export type ClipboardItem = { v: 1; cut?: boolean } & (
+  | { kind: "nav-object"; area_id: string; floor_z: number | null; object: NavObjectInput }
+  | { kind: "room"; area_id: string; room: { name: string; x: number; y: number } }
+  | { kind: "link"; map_set_id: number; link: Omit<NavLinkData, "id"> }
+  | { kind: "pose"; map_set_id: number; entry_id: number; pose: Pose4 }
+);
 
 export const CLIPBOARD_KEY = "eutopos.editor.clipboard";
 export const PASTE_OFFSET_M = 0.5;
+
+export const clipboardStorage = {
+  getItem: (key: string) => window.localStorage.getItem(key),
+  setItem: (key: string, value: string) => window.localStorage.setItem(key, value),
+};
 
 const fields = (value: unknown): Record<string, unknown> | null =>
   value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
@@ -25,7 +31,7 @@ function endpoint(value: unknown): value is LinkEndpoint {
 
 function validItem(value: unknown): value is ClipboardItem {
   const item = fields(value);
-  if (!item || item.v !== 1) return false;
+  if (!item || item.v !== 1 || (item.cut !== undefined && typeof item.cut !== "boolean")) return false;
   switch (item.kind) {
     case "nav-object": {
       const object = fields(item.object);
@@ -75,6 +81,16 @@ export function readClipboard(storage: Pick<Storage, "getItem">): ClipboardItem 
   }
 }
 
+export function afterPaste(item: ClipboardItem): ClipboardItem {
+  return { ...item, cut: false };
+}
+
+export function replaceClipboard(storage: Pick<Storage, "getItem" | "setItem">,
+  previous: ClipboardItem, item: ClipboardItem): boolean {
+  // Operasi server bisa selesai setelah papan salin diganti di tab lain.
+  return JSON.stringify(readClipboard(storage)) === JSON.stringify(previous) && writeClipboard(storage, item);
+}
+
 function numberedCopyName(name: string, taken: readonly string[], maxLength: number): string {
   const trimmed = name.trim();
   const match = / (\d+)$/.exec(trimmed);
@@ -97,13 +113,14 @@ export function pasteObject(item: Extract<ClipboardItem, { kind: "nav-object" }>
   targetFloorZ: number | null, takenNames: readonly string[]): NavObjectInput {
   const { name, shape, role, occluder, center: [x, y, z], size, yaw_deg } = item.object;
   const sameArea = targetAreaId === item.area_id;
-  const center: Vec3 = [x + (sameArea ? PASTE_OFFSET_M : 0), y, z];
+  const copyInArea = sameArea && !item.cut;
+  const center: Vec3 = [x + (copyInArea ? PASTE_OFFSET_M : 0), y, z];
   if (!sameArea && targetFloorZ !== null) {
     if (shape === "plane") center[2] = targetFloorZ;
     else if (item.floor_z !== null) center[2] = z - item.floor_z + targetFloorZ;
   }
   return {
-    name: sameArea || takenNames.includes(name) ? copyName(name, takenNames) : name,
+    name: copyInArea || takenNames.includes(name) ? copyName(name, takenNames) : name,
     shape, role, occluder, center, size: [...size], yaw_deg,
   };
 }
@@ -111,10 +128,10 @@ export function pasteObject(item: Extract<ClipboardItem, { kind: "nav-object" }>
 export function pasteRoom(item: Extract<ClipboardItem, { kind: "room" }>, targetAreaId: string,
   takenNames: readonly string[]): { name: string; x: number; y: number } {
   const { name, x, y } = item.room;
-  const sameArea = targetAreaId === item.area_id;
+  const copyInArea = targetAreaId === item.area_id && !item.cut;
   return {
-    name: sameArea || takenNames.includes(name) ? copyName(name, takenNames) : name,
-    x: x + (sameArea ? PASTE_OFFSET_M : 0), y,
+    name: copyInArea || takenNames.includes(name) ? copyName(name, takenNames) : name,
+    x: x + (copyInArea ? PASTE_OFFSET_M : 0), y,
   };
 }
 
@@ -130,7 +147,9 @@ export function pasteLink(item: Extract<ClipboardItem, { kind: "link" }>, mapSet
   if (!memberAreaIds.includes(a.area_id) || !memberAreaIds.includes(b.area_id)) {
     return { ok: false, reason: "not_members" };
   }
-  const offset = ({ area_id, x, y, z }: LinkEndpoint): LinkEndpoint => ({ area_id, x: x + PASTE_OFFSET_M, y, z });
-  return { ok: true, body: { name: numberedCopyName(name, takenNames, 100), kind,
+  const offset = ({ area_id, x, y, z }: LinkEndpoint): LinkEndpoint =>
+    ({ area_id, x: x + (item.cut ? 0 : PASTE_OFFSET_M), y, z });
+  const nextName = item.cut && !takenNames.includes(name) ? name : numberedCopyName(name, takenNames, 100);
+  return { ok: true, body: { name: nextName, kind,
     a: offset(a), b: offset(b), bidirectional, cost_factor } };
 }

@@ -7,7 +7,7 @@ import { EditorFrame, EditorWorkspace } from "@/components/editor3d/EditorWorksp
 import { Chip } from "@/components/editor3d/ui/Chip";
 import { IconButton } from "@/components/editor3d/ui/IconButton";
 import { api, ApiError, mapsetApi, type LinkEndpoint, type MapSetAssets, type MapSetEntry, type MapSetGrid, type MapSetPose, type NavLinkData, type Room } from "@/lib/api";
-import { pasteLink, readClipboard, withRecentLink, writeClipboard, type ClipboardItem } from "@/lib/editorClipboard";
+import { afterPaste, clipboardStorage, pasteLink, readClipboard, replaceClipboard, withRecentLink, writeClipboard, type ClipboardItem } from "@/lib/editorClipboard";
 import { useFormatNumber, useT, type TranslationKey } from "@/lib/i18n";
 import { IDENTITY, meshPivot, samePose, stagePoseDraft, type Pose4, type PoseDraft, type Vec3 } from "@/lib/mapset/pose";
 import { LINK_SNAP_M, endpointFromM, linkProblems } from "@/lib/mapset/links";
@@ -417,12 +417,12 @@ export function MapSetEditor({ id, onBack }: { id: number; onBack(): void }) {
     });
   }
 
-  function copySelection(cut = false) {
+  async function copySelection(cut = false) {
     if (!canEdit || busy || writing.current) return;
     let item: ClipboardItem;
     if (activeLink) {
       const { id: _id, ...link } = activeLink;
-      item = { v: 1, kind: "link", map_set_id: id, link };
+      item = { v: 1, kind: "link", map_set_id: id, cut: false, link };
     } else if (selected) {
       if (cut) {
         setClipboardStatus("editor3d.clipboard.cannotCutMember");
@@ -430,22 +430,23 @@ export function MapSetEditor({ id, onBack }: { id: number; onBack(): void }) {
       }
       const pose = drafts[selected.id]?.pose ?? selected.applied ?? IDENTITY;
       const { tx, ty, tz, yaw_deg } = pose;
-      item = { v: 1, kind: "pose", map_set_id: id, entry_id: selected.id, pose: { tx, ty, tz, yaw_deg } };
+      item = { v: 1, kind: "pose", map_set_id: id, entry_id: selected.id, cut: false, pose: { tx, ty, tz, yaw_deg } };
     } else return;
 
-    if (!writeClipboard({ setItem: (key, value) => window.localStorage.setItem(key, value) }, item)) {
+    if (!writeClipboard(clipboardStorage, item)) {
       setClipboardStatus("editor3d.clipboard.unavailable");
       return;
     }
     setClipboardStatus("editor3d.clipboard.copied");
-    if (cut && activeLink) void removeLink(activeLink).then((removed) => {
-      if (removed) setClipboardStatus("editor3d.clipboard.cutLink");
-    });
+    if (cut && activeLink && await removeLink(activeLink)) {
+      const restorable = replaceClipboard(clipboardStorage, item, { ...item, cut: true });
+      setClipboardStatus(restorable ? "editor3d.clipboard.cutLink" : undefined);
+    }
   }
 
   function pasteSelection() {
     if (!canEdit || busy || writing.current || !detail) return;
-    const item = readClipboard({ getItem: (key) => window.localStorage.getItem(key) });
+    const item = readClipboard(clipboardStorage);
     if (!item) {
       setClipboardStatus("editor3d.clipboard.empty");
     } else if (item.kind === "link") {
@@ -459,6 +460,7 @@ export function MapSetEditor({ id, onBack }: { id: number; onBack(): void }) {
           return false;
         }
         const link = await mapsetApi.addLink(id, next.body);
+        replaceClipboard(clipboardStorage, item, afterPaste(item));
         setRecentLink(link);
         chooseTool("select");
         select({ kind: "link", linkId: link.id, end: null });
@@ -469,6 +471,7 @@ export function MapSetEditor({ id, onBack }: { id: number; onBack(): void }) {
       else {
         setClipboardStatus(undefined);
         changePose(selected.id, item.pose, selected.revision, true);
+        replaceClipboard(clipboardStorage, item, afterPaste(item));
       }
     } else setClipboardStatus("editor3d.clipboard.wrongEditor");
   }

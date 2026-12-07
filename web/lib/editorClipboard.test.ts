@@ -128,3 +128,57 @@ test("pasteLink advances an existing number", async () => {
   const result = pasteLink({ ...items.link, link: { ...items.link.link, name: "Tangga 1" } }, 1, ["a", "b"], ["Tangga 1"]);
   assert.equal(result.ok && result.body.name, "Tangga 2");
 });
+
+test("cut item pastes back in place with its name", async () => {
+  const { pasteObject, pasteRoom, pasteLink } = await import("./editorClipboard.ts");
+  assert.deepEqual(pasteObject({ ...items.object, cut: true }, "a", 3.4, []), items.object.object);
+  assert.deepEqual(pasteRoom({ ...items.room, cut: true }, "a", []), items.room.room);
+  assert.deepEqual(pasteLink({ ...items.link, cut: true }, 1, ["a", "b"], []), { ok: true, body: items.link.link });
+});
+
+test("cut item renames when the name is taken", async () => {
+  const { pasteObject, pasteRoom, pasteLink } = await import("./editorClipboard.ts");
+  assert.deepEqual(pasteObject({ ...items.object, cut: true }, "a", null, ["Box"]),
+    { ...items.object.object, name: "Box 2" });
+  assert.deepEqual(pasteRoom({ ...items.room, cut: true }, "a", ["Ruang"]), { ...items.room.room, name: "Ruang 2" });
+  assert.deepEqual(pasteLink({ ...items.link, cut: true }, 1, ["a", "b"], ["Tangga"]),
+    { ok: true, body: { ...items.link.link, name: "Tangga 2" } });
+});
+
+test("cut item pasted in another area behaves like a copy", async () => {
+  const { pasteObject, pasteRoom } = await import("./editorClipboard.ts");
+  assert.deepEqual(pasteObject({ ...items.object, cut: true }, "b", 3.4, ["Box"]),
+    pasteObject(items.object, "b", 3.4, ["Box"]));
+  assert.deepEqual(pasteRoom({ ...items.room, cut: true }, "b", ["Ruang"]), pasteRoom(items.room, "b", ["Ruang"]));
+});
+
+test("afterPaste clears the cut flag", async () => {
+  const { afterPaste, pasteRoom } = await import("./editorClipboard.ts");
+  const item = { ...items.room, cut: true };
+  const next = afterPaste(item);
+  assert.deepEqual(next, { ...items.room, cut: false });
+  assert.equal(item.cut, true);
+  if (next.kind !== "room") assert.fail("afterPaste changed the item kind");
+  assert.deepEqual(pasteRoom(next, "a", []), { ...items.room.room, name: "Ruang 2", x: 1.5 });
+});
+
+test("read accepts items with and without cut", async () => {
+  const { readClipboard } = await import("./editorClipboard.ts");
+  for (const item of [items.pose, { ...items.pose, cut: true }, { ...items.pose, cut: false }]) {
+    assert.deepEqual(readClipboard({ getItem: () => JSON.stringify(item) }), item);
+  }
+  assert.equal(readClipboard({ getItem: () => JSON.stringify({ ...items.pose, cut: "true" }) }), null);
+});
+
+test("replacing the cut flag preserves a newer clipboard item", async () => {
+  const { afterPaste, readClipboard, replaceClipboard, writeClipboard } = await import("./editorClipboard.ts");
+  let value = "";
+  const storage = { getItem: () => value, setItem: (_: string, next: string) => { value = next; } };
+  const cut = { ...items.room, cut: true };
+  writeClipboard(storage, cut);
+  assert.equal(replaceClipboard(storage, cut, afterPaste(cut)), true);
+  assert.deepEqual(readClipboard(storage), afterPaste(cut));
+  writeClipboard(storage, items.object);
+  assert.equal(replaceClipboard(storage, cut, afterPaste(cut)), false);
+  assert.deepEqual(readClipboard(storage), items.object);
+});

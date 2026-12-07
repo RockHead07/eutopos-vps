@@ -6,7 +6,7 @@ import {
   ApiError, areaApi, navApi, photoUrl, type NavCheck, type NavSettings, type Room, type RouteResult, type WalkableData, type XY,
 } from "@/lib/api";
 import { useFormatDate, useFormatNumber, useT, type TranslationKey } from "@/lib/i18n";
-import { pasteObject, pasteRoom, readClipboard, writeClipboard, type ClipboardItem } from "@/lib/editorClipboard";
+import { afterPaste, clipboardStorage, pasteObject, pasteRoom, readClipboard, replaceClipboard, writeClipboard, type ClipboardItem } from "@/lib/editorClipboard";
 import { photoOutcome, reportEditorError, type ClickTool, type PhotoFetch } from "@/lib/editorUi";
 import type { BakeInput, BakeOutput } from "@/lib/navbake/bake";
 import {
@@ -324,7 +324,7 @@ export function Editor3D({ areaId, canEdit, servedVersion, calibrationHref, onBa
   }
 
   async function run(action: () => Promise<boolean | void>, nextSelection?: string | (() => string)) {
-    if (!canEdit || locked || sending.current) return;
+    if (!canEdit || locked || sending.current) return false;
     sending.current = true;
     setBusy(true);
     setSaveState("saving");
@@ -333,13 +333,14 @@ export function Editor3D({ areaId, canEdit, servedVersion, calibrationHref, onBa
     try {
       const applied = await action();
       setSaveState("saved");
-      if (applied === false) return;
+      if (applied === false) return false;
       if (store.current.revision !== previousRevision) publishDraft();
       setSelected((key) => {
         const next = (typeof nextSelection === "function" ? nextSelection() : nextSelection) ?? key;
         return next && (store.current.objects.has(next) ||
           roomsRef.current.some((room) => roomKey(room.id) === next)) ? next : null;
       });
+      return true;
     } catch (err) {
       setSaveState("saveError");
       const key = reportEditorError("save", err);
@@ -347,19 +348,20 @@ export function Editor3D({ areaId, canEdit, servedVersion, calibrationHref, onBa
         setStale(true);
         chooseTool(null);
       } else setError(key);
+      return false;
     } finally {
       sending.current = false;
       setBusy(false);
     }
   }
 
-  function add(input: NavObjectInput) {
+  async function add(input: NavObjectInput) {
     if (!validObject(input)) {
       setError("editor3d.invalidObject");
-      return;
+      return false;
     }
     const key = crypto.randomUUID();
-    void run(() => stack.current.do(addObjectCmd(navApi, areaId, store.current, key, input)), key);
+    return run(() => stack.current.do(addObjectCmd(navApi, areaId, store.current, key, input)), key);
   }
 
   function edit(key: string, patch: Partial<NavObjectInput>, original?: NavObjectData) {
@@ -382,12 +384,13 @@ export function Editor3D({ areaId, canEdit, servedVersion, calibrationHref, onBa
     void run(() => stack.current.do(editObjectCmd(navApi, areaId, store.current, key, before, changes)));
   }
 
-  function remove() {
-    if (selected && active) void run(() => stack.current.do(deleteObjectCmd(navApi, areaId, store.current, selected)));
-    else if (activeRoom) {
+  async function remove() {
+    if (selected && active) return run(() => stack.current.do(deleteObjectCmd(navApi, areaId, store.current, selected)));
+    if (activeRoom) {
       const room = activeRoom;
-      void run(() => stack.current.do(deleteRoomCmd(areaApi, areaId, roomRef(room.id), room, roomSink)));
+      return run(() => stack.current.do(deleteRoomCmd(areaApi, areaId, roomRef(room.id), room, roomSink)));
     }
+    return false;
   }
 
   function roomNameError(name: string, exceptId?: number): RoomNameError | null {
@@ -408,7 +411,7 @@ export function Editor3D({ areaId, canEdit, servedVersion, calibrationHref, onBa
 
   function addRoom(input: Omit<Room, "id">) {
     const ref: RoomRef = { id: -1 };
-    void run(() => stack.current.do(addRoomCmd(areaApi, areaId, ref, input, roomSink)), () => roomKey(ref.id));
+    return run(() => stack.current.do(addRoomCmd(areaApi, areaId, ref, input, roomSink)), () => roomKey(ref.id));
   }
 
   function renameRoom(room: Room, name: string): RoomNameError | null {
@@ -419,29 +422,29 @@ export function Editor3D({ areaId, canEdit, servedVersion, calibrationHref, onBa
     return null;
   }
 
-  function copySelection(cut = false) {
+  async function copySelection(cut = false) {
     if (!data || !canEdit || locked || sending.current) return;
     let item: ClipboardItem;
     if (active) {
       const { id: _id, ...object } = active;
-      item = { v: 1, kind: "nav-object", area_id: areaId,
+      item = { v: 1, kind: "nav-object", area_id: areaId, cut: false,
         floor_z: result?.floorZ ?? settings?.floor_z_override ?? null, object };
     } else if (activeRoom) {
       const { name, x, y } = activeRoom;
-      item = { v: 1, kind: "room", area_id: areaId, room: { name, x, y } };
+      item = { v: 1, kind: "room", area_id: areaId, cut: false, room: { name, x, y } };
     } else return;
 
-    if (!writeClipboard({ setItem: (key, value) => window.localStorage.setItem(key, value) }, item)) {
+    if (!writeClipboard(clipboardStorage, item)) {
       setClipboardStatus(t("editor3d.clipboard.unavailable"));
       return;
     }
     setClipboardStatus(cut ? undefined : t("editor3d.clipboard.copied"));
-    if (cut) remove();
+    if (cut && await remove()) replaceClipboard(clipboardStorage, item, { ...item, cut: true });
   }
 
-  function pasteSelection() {
+  async function pasteSelection() {
     if (!data || !canEdit || locked || sending.current) return;
-    const item = readClipboard({ getItem: (key) => window.localStorage.getItem(key) });
+    const item = readClipboard(clipboardStorage);
     if (!item) {
       setClipboardStatus(t("editor3d.clipboard.empty"));
       return;
@@ -453,7 +456,9 @@ export function Editor3D({ areaId, canEdit, servedVersion, calibrationHref, onBa
       }
       setClipboardStatus(undefined);
       const names = [...store.current.objects.values()].map((object) => object.name);
-      add(pasteObject(item, areaId, result.floorZ, names));
+      if (await add(pasteObject(item, areaId, result.floorZ, names))) {
+        replaceClipboard(clipboardStorage, item, afterPaste(item));
+      }
     } else if (item.kind === "room") {
       const input = pasteRoom(item, areaId, roomsRef.current.map((room) => room.name));
       const error = roomNameError(input.name);
@@ -462,7 +467,7 @@ export function Editor3D({ areaId, canEdit, servedVersion, calibrationHref, onBa
         return;
       }
       setClipboardStatus(undefined);
-      addRoom(input);
+      if (await addRoom(input)) replaceClipboard(clipboardStorage, item, afterPaste(item));
     } else setClipboardStatus(t("editor3d.clipboard.wrongEditor"));
   }
 
