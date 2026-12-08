@@ -245,6 +245,8 @@ def test_posed_reconstruction_triangulates_and_refines(tmp_path):
 
     assert stats["points3D"] > 200
     assert recon.num_points3D() == stats["points3D"]
+    assert (sfm_dir / "models").is_dir()
+    assert list((sfm_dir / "models").iterdir()) == []
     assert stats["mean_reprojection_error_px"] < 1.0
     assert recon.num_reg_images() == 12
     assert stats["verified_pairs"] > 0

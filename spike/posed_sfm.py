@@ -218,6 +218,8 @@ def reconstruct_posed(
     from hloc import triangulation
 
     sfm_dir.mkdir(parents=True, exist_ok=True)
+    # spike/inspect_map.py memindai sfm/models untuk potongan tambahan (seperti hloc).
+    (sfm_dir / "models").mkdir(parents=True, exist_ok=True)
     db_path = sfm_dir / "database.db"
     if db_path.exists():
         db_path.unlink()
