@@ -70,3 +70,215 @@ def test_pose_filter_pairs_caps_spatial_neighbours():
     assert all(count <= posed_sfm.SPATIAL_MAX_K for count in degree.values())
     assert stats["added_spatial"] == len(filtered)
     assert stats["total"] == len(filtered)
+
+
+def _rodrigues(axis: np.ndarray, angle_rad: float) -> np.ndarray:
+    k = axis / np.linalg.norm(axis)
+    kx = np.array([[0.0, -k[2], k[1]], [k[2], 0.0, -k[0]], [-k[1], k[0], 0.0]])
+    return np.eye(3) + math.sin(angle_rad) * kx + (1.0 - math.cos(angle_rad)) * (kx @ kx)
+
+
+def _build_synthetic_corridor(tmp_path: Path, extra_inconsistent: int = 0):
+    import h5py
+    import pycolmap
+    from hloc.utils.io import names_to_pair
+
+    rng = np.random.default_rng(0)
+    # Dua dinding sejajar (x=0, x=4) dan dinding ujung (y=10) agar titik tersebar penuh di citra.
+    n_per_wall = 250
+    wall_l = np.column_stack(
+        [
+            np.zeros(n_per_wall),
+            rng.uniform(0.0, 10.0, n_per_wall),
+            rng.uniform(0.0, 3.0, n_per_wall),
+        ]
+    )
+    wall_r = np.column_stack(
+        [
+            np.full(n_per_wall, 4.0),
+            rng.uniform(0.0, 10.0, n_per_wall),
+            rng.uniform(0.0, 3.0, n_per_wall),
+        ]
+    )
+    wall_end = np.column_stack(
+        [
+            rng.uniform(0.0, 4.0, 200),
+            np.full(200, 10.0),
+            rng.uniform(0.0, 3.0, 200),
+        ]
+    )
+    points3d = np.vstack([wall_l, wall_r, wall_end])
+
+    width, height = 640, 480
+    f_true, cx, cy = 500.0, 320.0, 240.0
+    r_base = np.array([[1.0, 0.0, 0.0], [0.0, 0.0, -1.0], [0.0, 1.0, 0.0]], dtype=np.float64)
+
+    refs = [f"mapping/{i:06d}.jpg" for i in range(12)]
+    true_centers: dict[str, np.ndarray] = {}
+    perturbed_poses: dict[str, tuple[np.ndarray, np.ndarray]] = {}
+    kps_by_ref: dict[str, np.ndarray] = {}
+    pt_idx_by_ref: dict[str, dict[int, int]] = {}
+    base_kp_count: dict[str, int] = {}
+
+    for i, name in enumerate(refs):
+        c_true = np.array(
+            [2.0 + 0.4 * math.sin(i * 0.9), 0.55 * i, 1.5 + 0.2 * math.cos(i * 0.7)],
+            dtype=np.float64,
+        )
+        # Variasi yaw (+-20 derajat) memecah ambiguitas skala-fokus pada gerak lurus murni.
+        yaw = math.radians(20.0 * math.sin(i * 0.8))
+        r_true = r_base @ _rodrigues(np.array([0.0, 0.0, 1.0]), yaw)
+        true_centers[name] = c_true
+        t_true = -r_true @ c_true
+
+        cam_pts = (r_true @ points3d.T).T + t_true
+        valid = cam_pts[:, 2] > 0.5
+        uv = np.empty((len(points3d), 2), dtype=np.float64)
+        uv[valid, 0] = f_true * (cam_pts[valid, 0] / cam_pts[valid, 2]) + cx
+        uv[valid, 1] = f_true * (cam_pts[valid, 1] / cam_pts[valid, 2]) + cy
+        in_bounds = (
+            valid
+            & (uv[:, 0] >= 2.0)
+            & (uv[:, 0] <= width - 2.0)
+            & (uv[:, 1] >= 2.0)
+            & (uv[:, 1] <= height - 2.0)
+        )
+        vis_ids = np.where(in_bounds)[0]
+        noisy_uv = uv[vis_ids] + rng.normal(0.0, 0.3, size=(len(vis_ids), 2))
+        # Konvensi hloc: piksel berpusat di 0, sedangkan COLMAP menambahkan +0,5 saat impor.
+        kps_by_ref[name] = (noisy_uv - 0.5).astype(np.float32)
+        pt_idx_by_ref[name] = {int(pid): k for k, pid in enumerate(vis_ids)}
+        base_kp_count[name] = len(vis_ids)
+
+        # Gangguan pose awal: RMS 5 cm translasi dan 1 derajat rotasi.
+        c_pert = c_true + rng.normal(0.0, 0.05 / math.sqrt(3.0), size=3)
+        rot_axis = rng.normal(size=3)
+        r_pert = _rodrigues(rot_axis, math.radians(float(rng.normal(0.0, 1.0)))) @ r_true
+        t_pert = -r_pert @ c_pert
+        perturbed_poses[name] = (r_pert, t_pert)
+
+    if extra_inconsistent > 0:
+        for idx in (0, 11):
+            extra_uv = np.column_stack(
+                [
+                    rng.uniform(5.0, width - 5.0, extra_inconsistent),
+                    rng.uniform(5.0, height - 5.0, extra_inconsistent),
+                ]
+            ).astype(np.float32)
+            kps_by_ref[refs[idx]] = np.vstack([kps_by_ref[refs[idx]], extra_uv])
+
+    image_dir = tmp_path / "images"
+    (image_dir / "mapping").mkdir(parents=True)
+    features_path = tmp_path / "features.h5"
+    with h5py.File(features_path, "w") as f_h5:
+        for name in refs:
+            grp = f_h5.create_group(name)
+            grp.create_dataset("keypoints", data=kps_by_ref[name])
+            grp.create_dataset("image_size", data=np.array([width, height], dtype=np.int32))
+
+    pairs = [(refs[i], refs[j]) for i in range(len(refs)) for j in (i + 1, i + 2) if j < len(refs)]
+    if extra_inconsistent > 0:
+        pairs.append((refs[0], refs[11]))
+
+    pairs_path = tmp_path / "pairs-sfm.txt"
+    pairs_path.write_text("\n".join(f"{a} {b}" for a, b in pairs), encoding="utf-8")
+
+    matches_path = tmp_path / "matches.h5"
+    with h5py.File(matches_path, "w") as m_h5:
+        for a, b in pairs:
+            n_a = len(kps_by_ref[a])
+            m0 = np.full(n_a, -1, dtype=np.int32)
+            scores = np.zeros(n_a, dtype=np.float32)
+            if extra_inconsistent > 0 and (a, b) == (refs[0], refs[11]):
+                perm = rng.permutation(extra_inconsistent)
+                start_a = base_kp_count[a]
+                start_b = base_kp_count[b]
+                for k in range(extra_inconsistent):
+                    m0[start_a + k] = start_b + int(perm[k])
+                    scores[start_a + k] = 0.9
+            else:
+                map_b = pt_idx_by_ref[b]
+                for pid, idx_a in pt_idx_by_ref[a].items():
+                    if pid in map_b:
+                        m0[idx_a] = map_b[pid]
+                        scores[idx_a] = 1.0
+            grp = m_h5.create_group(names_to_pair(a, b))
+            grp.create_dataset("matches0", data=m0)
+            grp.create_dataset("matching_scores0", data=scores)
+
+    init_cam = pycolmap.Camera(
+        model="SIMPLE_RADIAL",
+        width=width,
+        height=height,
+        params=[510.0, cx, cy, 0.0],
+        camera_id=1,
+    )
+    return {
+        "image_dir": image_dir,
+        "pairs_path": pairs_path,
+        "features_path": features_path,
+        "matches_path": matches_path,
+        "refs": refs,
+        "true_centers": true_centers,
+        "perturbed_poses": perturbed_poses,
+        "init_cam": init_cam,
+        "base_kp_count": base_kp_count,
+    }
+
+
+def test_posed_reconstruction_triangulates_and_refines(tmp_path):
+    scene = _build_synthetic_corridor(tmp_path)
+    sfm_dir = tmp_path / "sfm"
+
+    recon, stats = posed_sfm.reconstruct_posed(
+        sfm_dir,
+        scene["image_dir"],
+        scene["pairs_path"],
+        scene["features_path"],
+        scene["matches_path"],
+        scene["refs"],
+        scene["perturbed_poses"],
+        scene["init_cam"],
+    )
+
+    assert stats["points3D"] > 200
+    assert recon.num_points3D() == stats["points3D"]
+    assert stats["mean_reprojection_error_px"] < 1.0
+    assert recon.num_reg_images() == 12
+    assert stats["verified_pairs"] > 0
+    assert stats["ba_termination"]
+    assert stats["focal_init"] == pytest.approx(510.0)
+    assert abs(stats["focal_final"] - 500.0) < abs(510.0 - 500.0)
+    assert stats["pose_shift_m"]["median"] >= 0.0
+    assert stats["pose_shift_m"]["max"] >= stats["pose_shift_m"]["median"]
+
+    for name, c_true in scene["true_centers"].items():
+        img = recon.find_image_with_name(name)
+        assert img is not None
+        err_m = float(np.linalg.norm(np.asarray(img.projection_center()) - c_true))
+        assert err_m < 0.1
+
+
+def test_inconsistent_matches_do_not_triangulate(tmp_path):
+    extra = 100
+    scene = _build_synthetic_corridor(tmp_path, extra_inconsistent=extra)
+    sfm_dir = tmp_path / "sfm"
+
+    recon, _ = posed_sfm.reconstruct_posed(
+        sfm_dir,
+        scene["image_dir"],
+        scene["pairs_path"],
+        scene["features_path"],
+        scene["matches_path"],
+        scene["refs"],
+        scene["perturbed_poses"],
+        scene["init_cam"],
+    )
+
+    for idx in (0, 11):
+        name = scene["refs"][idx]
+        img = recon.find_image_with_name(name)
+        assert img is not None
+        start = scene["base_kp_count"][name]
+        for k in range(start, start + extra):
+            assert not img.points2D[k].has_point3D()

@@ -1,7 +1,11 @@
 """Konversi pose ARCore, penyaringan pasangan, dan rekonstruksi pose tetap (V4)."""
 
 import math
+import os
+import sqlite3
 from collections.abc import Sequence
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import numpy as np
 
@@ -114,3 +118,218 @@ def pose_filter_pairs(
         "added_spatial": added_spatial,
         "total": len(kept),
     }
+
+
+def _patch_two_view_geometry_configs(db_path: Path) -> int:
+    """Tambalan pycolmap 4.2.1: setel config CALIBRATED/DEGENERATE untuk CorrespondenceGraph.
+
+    hloc.triangulation.geometric_verification menulis TwoViewGeometry dengan config=0 (UNDEFINED),
+    yang diabaikan oleh CorrespondenceGraph COLMAP 4.2 sehingga triangulasi menghasilkan 0 titik.
+    Mengembalikan jumlah pasangan terverifikasi dengan rows > 0.
+    """
+    import pycolmap
+
+    calibrated = int(pycolmap.TwoViewGeometryConfiguration.CALIBRATED)
+    degenerate = int(pycolmap.TwoViewGeometryConfiguration.DEGENERATE)
+    con = sqlite3.connect(str(db_path))
+    try:
+        con.execute("UPDATE two_view_geometries SET config = ? WHERE rows > 0", (calibrated,))
+        con.execute("UPDATE two_view_geometries SET config = ? WHERE rows = 0", (degenerate,))
+        con.commit()
+        verified = con.execute(
+            "SELECT COUNT(*) FROM two_view_geometries WHERE rows > 0"
+        ).fetchone()[0]
+    finally:
+        con.close()
+    return int(verified)
+
+
+def _build_reference_model(
+    refs: list[str],
+    poses: dict[str, tuple[np.ndarray, np.ndarray]],
+    camera,
+):
+    import pycolmap
+
+    ref = pycolmap.Reconstruction()
+    cam = pycolmap.Camera(
+        model=camera.model,
+        width=camera.width,
+        height=camera.height,
+        params=list(camera.params),
+        camera_id=camera.camera_id if camera.camera_id > 0 else 1,
+    )
+    ref.add_camera(cam)
+
+    rig = pycolmap.Rig()
+    rig.rig_id = 1
+    sensor = pycolmap.sensor_t(pycolmap.SensorType.CAMERA, cam.camera_id)
+    rig.add_ref_sensor(sensor)
+    ref.add_rig(rig)
+
+    for idx, name in enumerate(refs, 1):
+        r_cw, t_cw = poses[name]
+        frame = pycolmap.Frame()
+        frame.frame_id = idx
+        frame.rig_id = 1
+        frame.rig_from_world = pycolmap.Rigid3d(pycolmap.Rotation3d(r_cw), t_cw)
+        frame.add_data_id(pycolmap.data_t(sensor, idx))
+        ref.add_frame(frame)
+
+        image = pycolmap.Image(name=name, camera_id=cam.camera_id, image_id=idx)
+        image.frame_id = idx
+        ref.add_image(image)
+        ref.register_frame(idx)
+
+    return ref
+
+
+def _write_pose_priors(db_path: Path, poses: dict[str, tuple[np.ndarray, np.ndarray]]) -> None:
+    import pycolmap
+
+    cov = np.diag([PRIOR_SIGMA_M**2, PRIOR_SIGMA_M**2, PRIOR_SIGMA_M**2]).astype(np.float64)
+    with pycolmap.Database.open(db_path) as db:
+        db.clear_pose_priors()
+        for image in db.read_all_images():
+            r_cw, t_cw = poses[image.name]
+            center = -r_cw.T @ t_cw
+            prior = pycolmap.PosePrior(
+                position=center,
+                position_covariance=cov,
+                coordinate_system=pycolmap.PosePriorCoordinateSystem.CARTESIAN,
+                corr_data_id=image.data_id,
+            )
+            db.write_pose_prior(prior)
+
+
+def reconstruct_posed(
+    sfm_dir: Path,
+    image_dir: Path,
+    pairs_path: Path,
+    features: Path,
+    matches: Path,
+    refs: list[str],
+    poses: dict[str, tuple[np.ndarray, np.ndarray]],
+    camera,
+) -> tuple[object, dict]:
+    """Bangun peta dari pose ARCore tetap: triangulasi -> BA berprior -> triangulasi ulang."""
+    import pycolmap
+    from hloc import triangulation
+
+    sfm_dir.mkdir(parents=True, exist_ok=True)
+    db_path = sfm_dir / "database.db"
+    if db_path.exists():
+        db_path.unlink()
+
+    ref_model = _build_reference_model(refs, poses, camera)
+    image_ids = triangulation.create_db_from_model(ref_model, db_path)
+    with pycolmap.Database.open(db_path) as db:
+        triangulation.import_features(image_ids, db, features)
+        triangulation.import_matches(image_ids, db, pairs_path, matches, None, False)
+        triangulation.geometric_verification(
+            image_ids,
+            ref_model,
+            db,
+            features,
+            pairs_path,
+            matches,
+            max_error=VERIFY_MAX_ERROR_PX,
+        )
+    _patch_two_view_geometry_configs(db_path)
+    _write_pose_priors(db_path, poses)
+
+    num_threads = min(os.cpu_count() or 8, 16)
+    tri_opts = pycolmap.IncrementalPipelineOptions()
+    tri_opts.num_threads = num_threads
+
+    with TemporaryDirectory() as tmp_dir:
+        tri_model = pycolmap.triangulate_points(
+            ref_model,
+            db_path,
+            image_dir,
+            Path(tmp_dir),
+            clear_points=True,
+            options=tri_opts,
+            refine_intrinsics=False,
+        )
+
+    with pycolmap.Database.open(db_path) as db:
+        pose_priors = db.read_all_pose_priors()
+
+    ba_opts = pycolmap.BundleAdjustmentOptions()
+    ba_opts.refine_focal_length = True
+    ba_opts.refine_principal_point = False
+    ba_opts.refine_extra_params = True
+    ba_opts.refine_rig_from_world = True
+    ba_opts.refine_points3D = True
+    ba_opts.backend = pycolmap.BundleAdjustmentBackend.CERES
+    ba_opts.ceres.solver_options.num_threads = num_threads
+    ba_opts.ceres.solver_options.max_num_iterations = BA_MAX_ITERATIONS
+
+    prior_opts = pycolmap.PosePriorBundleAdjustmentOptions()
+    prior_opts.ceres.prior_position_loss_function_type = pycolmap.LossFunctionType.TRIVIAL
+
+    ba_config = pycolmap.BundleAdjustmentConfig()
+    for img_id in tri_model.reg_image_ids():
+        ba_config.add_image(img_id)
+
+    adjuster = pycolmap.create_pose_prior_bundle_adjuster(
+        ba_opts, prior_opts, ba_config, pose_priors, tri_model
+    )
+    ba_summary = adjuster.solve()
+    tri_model.update_point_3d_errors()
+
+    refined_cam = next(iter(tri_model.cameras.values()))
+    with pycolmap.Database.open(db_path) as db:
+        db.update_camera(refined_cam)
+        db.clear_two_view_geometries()
+        triangulation.geometric_verification(
+            image_ids,
+            tri_model,
+            db,
+            features,
+            pairs_path,
+            matches,
+            max_error=VERIFY_MAX_ERROR_PX,
+        )
+    verified_pairs = _patch_two_view_geometry_configs(db_path)
+
+    final_model = pycolmap.triangulate_points(
+        tri_model,
+        db_path,
+        image_dir,
+        sfm_dir,
+        clear_points=True,
+        options=tri_opts,
+        refine_intrinsics=False,
+    )
+    final_model.update_point_3d_errors()
+    final_model.write(sfm_dir)
+
+    shifts = []
+    for image in final_model.images.values():
+        if not image.has_pose:
+            continue
+        r_cw, t_cw = poses[image.name]
+        init_center = -r_cw.T @ t_cw
+        shifts.append(float(np.linalg.norm(np.asarray(image.projection_center()) - init_center)))
+
+    final_cam = next(iter(final_model.cameras.values()))
+    mean_reproj = (
+        round(float(final_model.compute_mean_reprojection_error()), 4)
+        if final_model.num_points3D() > 0
+        else 0.0
+    )
+    stats = {
+        "points3D": final_model.num_points3D(),
+        "mean_reprojection_error_px": mean_reproj,
+        "verified_pairs": verified_pairs,
+        "ba_termination": str(ba_summary.termination_type),
+        "focal_init": round(float(camera.params[0]), 4),
+        "focal_final": round(float(final_cam.params[0]), 4),
+        "pose_shift_m": {
+            "median": round(float(np.median(shifts)), 4) if shifts else 0.0,
+            "max": round(float(np.max(shifts)), 4) if shifts else 0.0,
+        },
+    }
+    return final_model, stats
