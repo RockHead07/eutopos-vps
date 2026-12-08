@@ -15,6 +15,7 @@ MIN_RECOMMENDED_DISTANCE_M = 10
 MAX_GRAVITY_SPREAD_DEG = 10
 MAX_SCALE_SPREAD_PERCENT = 5
 MAX_ARCORE_MEDIAN_RESIDUAL_M = 0.25
+MISALIGNED_RESIDUAL_M = 1.0
 MIN_MODEL_DISTANCE = 1e-8
 
 
@@ -86,6 +87,7 @@ def from_arcore(centers, frames, height_m=1.3, ransac_m=0.5) -> dict:
     if not _number(scale) or scale <= 0:
         raise ValueError(f"skala hasil taksiran tidak sah: {scale}")
     errors = np.linalg.norm(sim * src - target, axis=1)
+    over_1m = int((errors > MISALIGNED_RESIDUAL_M).sum())
     return validate_align(
         {
             "method": "arcore_pose",
@@ -98,6 +100,8 @@ def from_arcore(centers, frames, height_m=1.3, ransac_m=0.5) -> dict:
             "matched_frames": len(matched),
             "residual_median_m": round(float(np.median(errors)), 3),
             "residual_max_m": round(float(errors.max()), 3),
+            "residual_over_1m_count": over_1m,
+            "residual_over_1m_percent": round(100 * over_1m / len(errors), 1),
         }
     )
 

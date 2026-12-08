@@ -77,6 +77,37 @@ def test_arcore_needs_at_least_ten_matches():
         quick_align.from_arcore(centers, frames)
 
 
+def _arcore_shifted_inputs(total: int, shifted: int, shift_m: float = 4.0):
+    building = np.random.default_rng(7).normal(scale=5.0, size=(total, 3))
+    src = building.copy()
+    src[:shifted, 2] += shift_m
+    unity = building[:, [0, 2, 1]]
+    keys = [f"{i:06}.jpg" for i in range(total)]
+    centers = dict(zip(keys, src, strict=True))
+    frames = [{"file": name, "position": p.tolist()} for name, p in zip(keys, unity, strict=True)]
+    return centers, frames
+
+
+def test_reports_percent_of_frames_over_one_metre():
+    centers, frames = _arcore_shifted_inputs(100, shifted=10)
+    result = quick_align.from_arcore(centers, frames)
+    assert result["residual_over_1m_count"] == 10
+    assert result["residual_over_1m_percent"] == 10.0
+
+
+def test_clean_alignment_reports_zero_percent():
+    centers, frames = _arcore_shifted_inputs(100, shifted=0)
+    result = quick_align.from_arcore(centers, frames)
+    assert result["residual_over_1m_count"] == 0
+    assert result["residual_over_1m_percent"] == 0.0
+
+
+def test_majority_shift_still_reports_over_threshold():
+    centers, frames = _arcore_shifted_inputs(100, shifted=60)
+    result = quick_align.from_arcore(centers, frames)
+    assert result["residual_over_1m_percent"] > 5
+
+
 @pytest.mark.parametrize("bad", ["not JSON", "{}", '{"file":"b.jpg","position":[1,2,NaN]}'])
 def test_read_frames_reports_line_number(tmp_path, bad):
     path = tmp_path / "frames.jsonl"

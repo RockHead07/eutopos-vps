@@ -960,6 +960,8 @@ def test_frame_packages_align_or_continue_with_recorded_result(
             "matched_frames": 10,
             "residual_median_m": residual,
             "residual_max_m": 0.4,
+            "residual_over_1m_count": 0,
+            "residual_over_1m_percent": 0.0,
             "phone_height_m": 1.3,
         }
 
@@ -999,6 +1001,49 @@ def test_frame_packages_align_or_continue_with_recorded_result(
     assert installed.exists() == (residual is not None and residual <= 0.25)
     if installed.exists():
         assert json.loads(installed.read_text())["method"] == "arcore_pose"
+
+
+@pytest.mark.parametrize(
+    ("median", "expected_status"),
+    [(0.166, "applied"), (0.42, "skipped")],
+)
+def test_align_capture_carries_misaligned_percent(tmp_path, monkeypatch, median, expected_status):
+    from server import quick_align
+
+    map_dir = tmp_path / "floor10" / "job-1"
+    (map_dir / "capture").mkdir(parents=True)
+    (map_dir / "capture" / "frames.jsonl").write_text(
+        '{"file":"000001.jpg","position":[0,1,2]}\n', encoding="utf-8"
+    )
+    pipeline.run_dir(map_dir).mkdir(parents=True)
+
+    monkeypatch.setattr(quick_align, "load_model", lambda _path: ({"000001.jpg": np.zeros(3)}, {}))
+    monkeypatch.setattr(
+        quick_align,
+        "from_arcore",
+        lambda _centers, _frames: {
+            "method": "arcore_pose",
+            "meter_from_model": {
+                "scale": 1.0,
+                "rotation_xyzw": [0, 0, 0, 1],
+                "translation": [0, 0, 0],
+            },
+            "matched_frames": 706,
+            "residual_median_m": median,
+            "residual_max_m": 4.2,
+            "residual_over_1m_count": 275,
+            "residual_over_1m_percent": 39.0,
+            "phone_height_m": 1.3,
+        },
+    )
+
+    result = worker.align_capture(map_dir)
+
+    assert result["status"] == expected_status
+    assert result["residual_over_1m_count"] == 275
+    assert result["residual_over_1m_percent"] == 39.0
+    if expected_status == "skipped":
+        assert result["reason"] == "residual_too_high"
 
 
 def test_bad_frame_package_fails_at_extract_and_deletes_upload(session, tmp_path):
