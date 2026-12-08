@@ -117,6 +117,7 @@ def test_process_success_registers_candidate_and_spares_cli_files(session, tmp_p
         "gate": {
             "decision": "hold",
             "reasons": [{"code": "no_test_photos", "message": "No test photos were provided"}],
+            "warnings": [],
             "queries": 0,
             "accepted": 20,
         },
