@@ -20,6 +20,7 @@ import time
 from pathlib import Path
 
 import h5py
+import posed_sfm
 import pycolmap
 from env_info import env
 from fix_orientation import orientation
@@ -209,6 +210,12 @@ def main():
         default=0,
         help="frame video: tambah pasangan dengan N frame berikutnya (0 = mati). Pakai --out lain",
     )
+    ap.add_argument(
+        "--arcore-poses",
+        type=Path,
+        default=None,
+        help="berkas frames.jsonl dengan pose ARCore untuk rekonstruksi pose tetap",
+    )
     a = ap.parse_args()
     if not 0 < a.detection_threshold < math.inf:
         ap.error("--detection-threshold must be a positive finite number")
@@ -289,6 +296,27 @@ def main():
     )
     if a.seq:
         add_sequential_pairs(out / "pairs-sfm.txt", refs, a.seq)
+    posed_data, posed_fallback = None, None
+    pair_stats: dict | None = None
+    if a.arcore_poses is not None:
+        posed_data, posed_fallback = posed_sfm.posed_inputs(a.arcore_poses, root, refs)
+        if posed_data is None:
+            print(f"Peta berpose ARCore batal, kembali ke SfM inkremental: {posed_fallback}")
+        else:
+            pairs_path = out / "pairs-sfm.txt"
+            raw_pairs = [
+                (parts[0], parts[1])
+                for line in pairs_path.read_text(encoding="utf-8").splitlines()
+                if len(parts := line.split()) >= 2
+            ]
+            filtered_pairs, pair_stats = posed_sfm.pose_filter_pairs(
+                raw_pairs, posed_data["centers"]
+            )
+            # Tanpa baris kosong: import_matches hloc memecah setiap baris jadi dua nama.
+            pairs_path.write_text(
+                "\n".join(f"{a_name} {b_name}" for a_name, b_name in filtered_pairs),
+                encoding="utf-8",
+            )
     timed(
         t_map,
         "match",
@@ -298,23 +326,42 @@ def main():
         features=feats,
         matches=matches,
     )
-    # Satu ponsel = satu kamera (intrinsik dibagi, sesuai panduan COLMAP). Foto campuran: otomatis.
-    sizes = {
-        (c.width, c.height) for c in (pycolmap.infer_camera_from_image(root / r) for r in refs)
-    }
-    mode = pycolmap.CameraMode.SINGLE if len(sizes) == 1 else pycolmap.CameraMode.AUTO
-    model = timed(
-        t_map,
-        "reconstruction",
-        reconstruction.main,
-        run_dir / "sfm",
-        root,
-        out / "pairs-sfm.txt",
-        feats,
-        matches,
-        camera_mode=mode,
-        image_list=refs,
-    )
+    posed_summary: dict | None = None
+    if posed_data is not None:
+        model, recon_stats = timed(
+            t_map,
+            "reconstruction",
+            posed_sfm.reconstruct_posed,
+            run_dir / "sfm",
+            root,
+            out / "pairs-sfm.txt",
+            feats,
+            matches,
+            refs,
+            posed_data["poses"],
+            posed_data["camera"],
+        )
+        mapper_name = "arcore_posed"
+        posed_summary = {**(pair_stats or {}), **recon_stats}
+    else:
+        # Satu ponsel = satu kamera (intrinsik dibagi, sesuai panduan COLMAP). Campuran: otomatis.
+        sizes = {
+            (c.width, c.height) for c in (pycolmap.infer_camera_from_image(root / r) for r in refs)
+        }
+        mode = pycolmap.CameraMode.SINGLE if len(sizes) == 1 else pycolmap.CameraMode.AUTO
+        model = timed(
+            t_map,
+            "reconstruction",
+            reconstruction.main,
+            run_dir / "sfm",
+            root,
+            out / "pairs-sfm.txt",
+            feats,
+            matches,
+            camera_mode=mode,
+            image_list=refs,
+        )
+        mapper_name = "incremental"
 
     base = {
         "features": a.features,
@@ -323,11 +370,15 @@ def main():
         "resize_max": a.resize,
         "covisibility_clustering": a.covis,
         "sequential_pairs": a.seq,
+        "mapper": mapper_name,
+        "posed_fallback": posed_fallback,
         "map_images": len(refs),
         "map_registered": model.num_reg_images(),
         "map_points3D": model.num_points3D(),
         "t_map_s": t_map,
     }
+    if posed_summary is not None:
+        base["posed"] = posed_summary
     if a.features == "aliked":
         base["detection_threshold"] = a.detection_threshold
     if not queries:  # peta produksi: semua video berperan peta, tidak ada foto uji

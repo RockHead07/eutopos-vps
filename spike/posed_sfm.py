@@ -1,10 +1,11 @@
 """Konversi pose ARCore, penyaringan pasangan, dan rekonstruksi pose tetap (V4)."""
 
+import json
 import math
 import os
 import sqlite3
 from collections.abc import Sequence
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
 
 import numpy as np
@@ -333,3 +334,106 @@ def reconstruct_posed(
         },
     }
     return final_model, stats
+
+
+def _basename(name: str) -> str:
+    return PurePosixPath(name.replace("\\", "/")).name
+
+
+def _finite_number(value) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def _positive_int(value) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value > 0
+
+
+def posed_inputs(frames_path: Path, root: Path, refs: list[str]) -> tuple[dict | None, str | None]:
+    """Muat pose dan intrinsik ARCore untuk semua foto peta; beri alasan fallback bila kurang."""
+    import pycolmap
+
+    by_base: dict[str, dict] = {}
+    try:
+        with frames_path.open("rb") as source:
+            for number, raw in enumerate(source, 1):
+                if not raw.strip():
+                    continue
+                entry = json.loads(raw.decode("utf-8-sig" if number == 1 else "utf-8"))
+                if not isinstance(entry, dict):
+                    return None, "frames_unreadable"
+                file_name = entry.get("file")
+                if not isinstance(file_name, str) or not _basename(file_name.strip()):
+                    return None, "frames_unreadable"
+                base = _basename(file_name)
+                if base in by_base:
+                    return None, "frames_unreadable"
+                by_base[base] = entry
+    except (OSError, UnicodeDecodeError, ValueError):
+        return None, "frames_unreadable"
+
+    if not refs:
+        return None, "missing_pose"
+
+    poses: dict[str, tuple[np.ndarray, np.ndarray]] = {}
+    centers: dict[str, np.ndarray] = {}
+    matched_frames: list[tuple[str, dict]] = []
+    for ref in refs:
+        frame = by_base.get(_basename(ref))
+        if frame is None:
+            return None, "missing_pose"
+        pos = frame.get("position")
+        rot = frame.get("rotation_xyzw")
+        if (
+            not isinstance(pos, list)
+            or len(pos) != 3
+            or not all(_finite_number(v) for v in pos)
+            or not isinstance(rot, list)
+            or len(rot) != 4
+            or not all(_finite_number(v) for v in rot)
+        ):
+            return None, "missing_pose"
+        try:
+            poses[ref] = arcore_cam_from_world(pos, rot)
+            centers[ref] = building_center(pos)
+        except ValueError:
+            return None, "missing_pose"
+        matched_frames.append((ref, frame))
+
+    first_k: dict | None = None
+    first_size: tuple[int, int] | None = None
+    for ref, frame in matched_frames:
+        k = frame.get("K")
+        if not isinstance(k, dict):
+            return None, "missing_intrinsics"
+        fx, fy, cx, cy = k.get("fx"), k.get("fy"), k.get("cx"), k.get("cy")
+        width, height = k.get("width"), k.get("height")
+        if (
+            not _finite_number(fx)
+            or fx <= 0
+            or not _finite_number(fy)
+            or fy <= 0
+            or not _finite_number(cx)
+            or not _finite_number(cy)
+            or not _positive_int(width)
+            or not _positive_int(height)
+        ):
+            return None, "missing_intrinsics"
+        inferred = pycolmap.infer_camera_from_image(root / ref)
+        if (inferred.width, inferred.height) != (width, height):
+            return None, "intrinsics_size_mismatch"
+        if first_size is None:
+            first_size = (width, height)
+            first_k = k
+        elif (width, height) != first_size:
+            return None, "intrinsics_size_mismatch"
+
+    assert first_k is not None and first_size is not None
+    focal = 0.5 * (float(first_k["fx"]) + float(first_k["fy"]))
+    camera = pycolmap.Camera(
+        model="SIMPLE_RADIAL",
+        width=first_size[0],
+        height=first_size[1],
+        params=[focal, float(first_k["cx"]), float(first_k["cy"]), 0.0],
+        camera_id=1,
+    )
+    return {"poses": poses, "centers": centers, "camera": camera}, None
