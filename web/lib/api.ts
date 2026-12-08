@@ -108,6 +108,7 @@ export type ScanReportQuality = {
   gate?: {
     decision: string;
     reasons: { code: string; message: string }[];
+    warnings?: GateReason[];
     queries: number;
     accepted: number;
   } | null;
@@ -148,6 +149,7 @@ export type GateReason = {
 export type GateSummary = {
   decision: "publish" | "hold" | "reject";
   reasons: GateReason[];
+  warnings?: GateReason[];
   queries: number;
   accepted: number;
 };

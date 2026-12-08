@@ -814,3 +814,87 @@ test("splat status never changes the Build 3D node", () => {
     }
   }
 });
+
+test("gate publish with warnings shows warning text", () => {
+  const warning = {
+    code: "small_fragments",
+    message: "2 tiny disconnected parts (5 frames) were ignored",
+  };
+  const job = baseJob({
+    status: "done",
+    stage: "gate",
+    map_version_id: 10,
+    summary: {
+      align: { status: "applied" },
+      gate: {
+        decision: "publish",
+        reasons: [],
+        warnings: [warning],
+        queries: 12,
+        accepted: 12,
+      },
+    },
+  });
+  const model = derivePipelineGraph({ job, version: baseVersion() });
+  assert.equal(model.nodes.gate.state, "done");
+  assert.ok(model.nodes.gate.reasonText?.includes("tiny disconnected parts"));
+});
+
+test("gate hold and reject append warnings after reasons", () => {
+  const warning = {
+    code: "small_fragments",
+    message: "1 tiny disconnected parts (2 frames) were ignored",
+  };
+  const holdModel = derivePipelineGraph({
+    job: baseJob({
+      status: "done",
+      stage: "gate",
+      map_version_id: 10,
+      summary: {
+        gate: {
+          decision: "hold",
+          reasons: [{ code: "no_test_photos", message: "No test photos were provided" }],
+          warnings: [warning],
+          queries: 0,
+          accepted: 0,
+        },
+      },
+    }),
+    version: baseVersion({ status: "candidate" }),
+  });
+  assert.equal(holdModel.nodes.gate.state, "warn");
+  assert.equal(
+    holdModel.nodes.gate.reasonText,
+    "No test photos were provided; 1 tiny disconnected parts (2 frames) were ignored",
+  );
+
+  const rejectModel = derivePipelineGraph({
+    job: baseJob({
+      status: "failed",
+      stage: "gate",
+      map_version_id: 10,
+      error: "Rejected by the test-photo gate: 39.0% of photos are more than 1 m from their ARCore position; at most 5% is allowed",
+      summary: {
+        gate: {
+          decision: "reject",
+          reasons: [
+            {
+              code: "arcore_misaligned",
+              message:
+                "39.0% of photos are more than 1 m from their ARCore position; at most 5% is allowed",
+            },
+          ],
+          warnings: [warning],
+          queries: 12,
+          accepted: 12,
+        },
+      },
+    }),
+    version: baseVersion({ status: "rejected" }),
+  });
+  assert.equal(rejectModel.nodes.gate.state, "failed");
+  assert.equal(
+    rejectModel.nodes.gate.reasonText,
+    "39.0% of photos are more than 1 m from their ARCore position; at most 5% is allowed; 1 tiny disconnected parts (2 frames) were ignored",
+  );
+});
