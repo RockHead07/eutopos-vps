@@ -99,6 +99,22 @@ def test_build_command_matches_service_settings(tmp_path):
     assert cmd[cmd.index("--exhaustive-max") + 1] == "0"
 
 
+def test_build_command_without_poses_is_unchanged(tmp_path):
+    cmd = pipeline.build_command(tmp_path / "ds", tmp_path / "map")
+    for flag, value in [("--max-kp", "1024"), ("--resize", "1024"), ("--global-resize", "512")]:
+        assert cmd[cmd.index(flag) + 1] == value
+    assert cmd[cmd.index("--seq") + 1] == "10"
+    assert cmd[cmd.index("--detection-threshold") + 1] == "0.01"
+    assert cmd[cmd.index("--exhaustive-max") + 1] == "0"
+    assert "--arcore-poses" not in cmd
+
+
+def test_build_command_with_poses(tmp_path):
+    poses = tmp_path / "map" / "capture" / "frames.jsonl"
+    cmd = pipeline.build_command(tmp_path / "ds", tmp_path / "map", arcore_poses=poses)
+    assert cmd[-2:] == ["--arcore-poses", str(poses)]
+
+
 def test_process_success_registers_candidate_and_spares_cli_files(session, tmp_path):
     data, maps, uploaded, own, videos = make_inputs(tmp_path)
     job = queued(session, videos)
@@ -1045,6 +1061,90 @@ def test_align_capture_carries_misaligned_percent(tmp_path, monkeypatch, median,
     assert result["residual_over_1m_percent"] == 39.0
     if expected_status == "skipped":
         assert result["reason"] == "residual_too_high"
+
+
+def _make_frame_package_job(session, tmp_path):
+    from zipfile import ZipFile
+
+    data, maps = tmp_path / "data", tmp_path / "maps"
+    (data / "uploads").mkdir(parents=True)
+    _, jpeg = cv2.imencode(".jpg", np.zeros((8, 8, 3), dtype=np.uint8))
+    pkg = data / "uploads" / "job1-peta"
+    with ZipFile(pkg, "w") as archive:
+        archive.writestr("images/000001.jpg", jpeg.tobytes())
+        archive.writestr("frames.jsonl", '{"file":"000001.jpg","position":[0,1,2]}\n')
+    job = queued(session, [{"path": str(pkg), "role": "peta", "kind": "frames"}])
+    return data, maps, job
+
+
+def _recording_runner(recorded_argvs: list[list[str]]):
+    inner = fake_runner([])
+
+    def run(argv, log):
+        recorded_argvs.append(list(argv))
+        inner(argv, log)
+
+    return run
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("1", True),
+        ("true", True),
+        ("YES", True),
+        (" on ", True),
+        ("0", False),
+        ("", False),
+        ("false", False),
+        ("no", False),
+        ("2", False),
+    ],
+)
+def test_posed_sfm_flag_parsing(monkeypatch, value, expected):
+    monkeypatch.setenv("EUTOPOS_POSED_SFM", value)
+    assert worker.posed_sfm_enabled() is expected
+
+
+def test_posed_flag_passes_frames_when_present(session, tmp_path, monkeypatch):
+    monkeypatch.setenv("EUTOPOS_POSED_SFM", "1")
+    data, maps, job = _make_frame_package_job(session, tmp_path)
+    argvs: list[list[str]] = []
+
+    worker.process(
+        session, job, data, maps, runner=_recording_runner(argvs), free_bytes=lambda _: 10**12
+    )
+
+    run_argv = next(argv for argv in argvs if Path(argv[1]).name == "run.py")
+    expected_frames = maps / "floor10" / f"job-{job.id}" / "capture" / "frames.jsonl"
+    assert run_argv[-2:] == ["--arcore-poses", str(expected_frames)]
+
+
+def test_posed_flag_off_ignores_frames(session, tmp_path, monkeypatch):
+    monkeypatch.delenv("EUTOPOS_POSED_SFM", raising=False)
+    data, maps, job = _make_frame_package_job(session, tmp_path)
+    argvs: list[list[str]] = []
+
+    worker.process(
+        session, job, data, maps, runner=_recording_runner(argvs), free_bytes=lambda _: 10**12
+    )
+
+    run_argv = next(argv for argv in argvs if Path(argv[1]).name == "run.py")
+    assert "--arcore-poses" not in run_argv
+
+
+def test_posed_flag_on_without_frames(session, tmp_path, monkeypatch):
+    monkeypatch.setenv("EUTOPOS_POSED_SFM", "1")
+    data, maps, _, _, videos = make_inputs(tmp_path)
+    job = queued(session, videos)
+    argvs: list[list[str]] = []
+
+    worker.process(
+        session, job, data, maps, runner=_recording_runner(argvs), free_bytes=lambda _: 10**12
+    )
+
+    run_argv = next(argv for argv in argvs if Path(argv[1]).name == "run.py")
+    assert "--arcore-poses" not in run_argv
 
 
 def test_bad_frame_package_fails_at_extract_and_deletes_upload(session, tmp_path):

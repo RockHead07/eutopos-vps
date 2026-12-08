@@ -425,3 +425,10 @@ Layanan `mesh-worker` membangun `mesh.glb` bertekstur (resep 12b: pycolmap-cuda1
 * **Mengaktifkan**: sertakan `mesh` di `COMPOSE_PROFILES` dan setel `EUTOPOS_MESH_AUTO=1` di `deploy/.env` (selalu bersamaan; menyalakan `EUTOPOS_MESH_AUTO=1` tanpa pekerja membuat antrean menumpuk).
 * **Kebutuhan sumber daya**: ukuran image sekitar 2 GB; batas memori kontainer 11 GB (`mem_limit` dan `memswap_limit`).
 * **Impor manual (`manage mesh import`)**: mesh yang diimpor lewat CLI dicatat sebagai pekerjaan `done` (`stage = "import"`) dengan hash penyelarasan saat itu, sehingga tidak ditimpa otomatis dan hanya dibangun ulang bila penyelarasan berubah atau admin meminta bangun ulang.
+
+### Peta dari Pose ARCore (`EUTOPOS_POSED_SFM`)
+
+Layanan `worker` mendukung variabel lingkungan `EUTOPOS_POSED_SFM` di `deploy/.env` (bawaan `0`, mati).
+
+* **Fungsi**: bila disetel ke `1` (atau `true`/`yes`/`on`), `worker` meneruskan `capture/frames.jsonl` ke `spike/run.py --arcore-poses` untuk unggahan aplikasi Capture, sehingga peta dibangun lewat triangulasi pose tetap dan BA berprior (bukan SfM inkremental). Unggahan video biasa tanpa `frames.jsonl` tetap berjalan lewat jalur lama tanpa opsi ini.
+* **Fallback otomatis**: bila berkas pose tidak terbaca, ada foto peta tanpa pose, intrinsik `K` hilang, atau ukuran `K` tidak cocok dengan ukuran foto, `spike/run.py` otomatis kembali ke SfM inkremental dan mencatat `mapper: "incremental"` beserta alasan di `posed_fallback` pada `summary.json` (sekaligus mencetaknya ke log pekerjaan).
