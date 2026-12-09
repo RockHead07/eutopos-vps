@@ -88,6 +88,8 @@ services:
       # Antre pekerjaan mesh otomatis setelah peta jadi. Hidupkan (1) HANYA bersama profil mesh,
       # kalau tidak antrean mesh menumpuk tanpa pekerja. Lihat README bagian 10.
       EUTOPOS_MESH_AUTO: ${EUTOPOS_MESH_AUTO:-0}
+      # Bangun peta dari pose ARCore untuk unggahan Capture (bawaan mati = 0, memakai SfM inkremental).
+      EUTOPOS_POSED_SFM: ${EUTOPOS_POSED_SFM:-0}
     volumes:
       # Pekerja menulis peta baru, jadi /maps baca tulis (api tetap baca saja).
       - type: bind

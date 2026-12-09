@@ -43,8 +43,8 @@ def extract_commands(videos: list[dict], dataset: Path) -> list[list[str]]:
     return cmds
 
 
-def build_command(dataset: Path, map_dir: Path) -> list[str]:
-    return [
+def build_command(dataset: Path, map_dir: Path, arcore_poses: Path | None = None) -> list[str]:
+    cmd = [
         sys.executable,
         str(SPIKE / "run.py"),
         str(dataset),
@@ -65,6 +65,9 @@ def build_command(dataset: Path, map_dir: Path) -> list[str]:
         "--exhaustive-max",
         "0",
     ]
+    if arcore_poses is not None:
+        cmd.extend(["--arcore-poses", str(arcore_poses)])
+    return cmd
 
 
 PLOTLY_URL = "/assets/plotly.min.js"  # disajikan server/maps_api.py

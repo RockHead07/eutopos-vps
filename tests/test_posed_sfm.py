@@ -1,0 +1,503 @@
+import json
+import math
+import sys
+from collections import Counter
+from pathlib import Path
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "spike"))
+import posed_sfm
+
+
+def test_identity_pose_looks_north_and_down_is_down():
+    pos = (1.0, 2.0, 3.0)
+    center = posed_sfm.building_center(pos)
+    np.testing.assert_allclose(center, [1.0, 3.0, 2.0])
+
+    r_cw, t_cw = posed_sfm.arcore_cam_from_world(pos, (0.0, 0.0, 0.0, 1.0))
+    np.testing.assert_allclose(-r_cw.T @ t_cw, center, atol=1e-12)
+    np.testing.assert_allclose(r_cw.T @ np.array([0.0, 0.0, 1.0]), [0.0, 1.0, 0.0], atol=1e-12)
+    np.testing.assert_allclose(r_cw.T @ np.array([0.0, 1.0, 0.0]), [0.0, 0.0, -1.0], atol=1e-12)
+    assert np.linalg.det(r_cw) == pytest.approx(1.0)
+
+
+def test_yaw_90_about_unity_up():
+    s = math.sin(math.pi / 4.0)
+    c = math.cos(math.pi / 4.0)
+    r_cw, _ = posed_sfm.arcore_cam_from_world((0.0, 0.0, 0.0), (0.0, s, 0.0, c))
+    np.testing.assert_allclose(r_cw.T @ np.array([0.0, 0.0, 1.0]), [1.0, 0.0, 0.0], atol=1e-12)
+
+
+def test_pose_filter_pairs_drops_height_then_adds_spatial():
+    centers = {
+        "a": np.array([0.0, 0.0, 0.0]),
+        "b": np.array([1.0, 0.0, 0.0]),
+        "c": np.array([0.0, 0.0, 4.0]),
+        "d": np.array([10.0, 0.0, 0.0]),
+        "e": np.array([20.0, 0.0, 0.0]),
+    }
+    filtered, stats = posed_sfm.pose_filter_pairs([("a", "c"), ("a", "d")], centers)
+    normalized = {tuple(sorted(pair)) for pair in filtered}
+
+    assert ("a", "b") in normalized
+    assert ("a", "c") not in normalized
+    assert ("a", "d") in normalized
+    assert stats["dropped_height"] == 1
+    assert stats["added_spatial"] >= 1
+    assert stats["total"] == len(filtered)
+
+
+def test_pose_filter_pairs_caps_spatial_neighbours():
+    # 15 foto tersusun simetris pada lingkaran berdiameter 1 m (semua jarak berpasangan <= 1 m).
+    n = 15
+    centers = {
+        f"f{i:02d}": np.array(
+            [0.5 * math.cos(2 * math.pi * i / n), 0.5 * math.sin(2 * math.pi * i / n), 0.0]
+        )
+        for i in range(n)
+    }
+    filtered, stats = posed_sfm.pose_filter_pairs([], centers)
+
+    canonical = {tuple(sorted(pair)) for pair in filtered}
+    assert len(canonical) == len(filtered)
+    assert all(a != b for a, b in filtered)
+
+    degree = Counter()
+    for a, b in filtered:
+        degree[a] += 1
+        degree[b] += 1
+    assert all(count <= posed_sfm.SPATIAL_MAX_K for count in degree.values())
+    assert stats["added_spatial"] == len(filtered)
+    assert stats["total"] == len(filtered)
+
+
+def _rodrigues(axis: np.ndarray, angle_rad: float) -> np.ndarray:
+    k = axis / np.linalg.norm(axis)
+    kx = np.array([[0.0, -k[2], k[1]], [k[2], 0.0, -k[0]], [-k[1], k[0], 0.0]])
+    return np.eye(3) + math.sin(angle_rad) * kx + (1.0 - math.cos(angle_rad)) * (kx @ kx)
+
+
+def _build_synthetic_corridor(tmp_path: Path, extra_inconsistent: int = 0):
+    import h5py
+    import pycolmap
+    from hloc.utils.io import names_to_pair
+
+    rng = np.random.default_rng(0)
+    # Dua dinding sejajar (x=0, x=4) dan dinding ujung (y=10) agar titik tersebar penuh di citra.
+    n_per_wall = 250
+    wall_l = np.column_stack(
+        [
+            np.zeros(n_per_wall),
+            rng.uniform(0.0, 10.0, n_per_wall),
+            rng.uniform(0.0, 3.0, n_per_wall),
+        ]
+    )
+    wall_r = np.column_stack(
+        [
+            np.full(n_per_wall, 4.0),
+            rng.uniform(0.0, 10.0, n_per_wall),
+            rng.uniform(0.0, 3.0, n_per_wall),
+        ]
+    )
+    wall_end = np.column_stack(
+        [
+            rng.uniform(0.0, 4.0, 200),
+            np.full(200, 10.0),
+            rng.uniform(0.0, 3.0, 200),
+        ]
+    )
+    points3d = np.vstack([wall_l, wall_r, wall_end])
+
+    width, height = 640, 480
+    f_true, cx, cy = 500.0, 320.0, 240.0
+    r_base = np.array([[1.0, 0.0, 0.0], [0.0, 0.0, -1.0], [0.0, 1.0, 0.0]], dtype=np.float64)
+
+    refs = [f"mapping/{i:06d}.jpg" for i in range(12)]
+    true_centers: dict[str, np.ndarray] = {}
+    perturbed_poses: dict[str, tuple[np.ndarray, np.ndarray]] = {}
+    kps_by_ref: dict[str, np.ndarray] = {}
+    pt_idx_by_ref: dict[str, dict[int, int]] = {}
+    base_kp_count: dict[str, int] = {}
+
+    for i, name in enumerate(refs):
+        c_true = np.array(
+            [2.0 + 0.4 * math.sin(i * 0.9), 0.55 * i, 1.5 + 0.2 * math.cos(i * 0.7)],
+            dtype=np.float64,
+        )
+        # Variasi yaw (+-20 derajat) memecah ambiguitas skala-fokus pada gerak lurus murni.
+        yaw = math.radians(20.0 * math.sin(i * 0.8))
+        r_true = r_base @ _rodrigues(np.array([0.0, 0.0, 1.0]), yaw)
+        true_centers[name] = c_true
+        t_true = -r_true @ c_true
+
+        cam_pts = (r_true @ points3d.T).T + t_true
+        valid = cam_pts[:, 2] > 0.5
+        uv = np.empty((len(points3d), 2), dtype=np.float64)
+        uv[valid, 0] = f_true * (cam_pts[valid, 0] / cam_pts[valid, 2]) + cx
+        uv[valid, 1] = f_true * (cam_pts[valid, 1] / cam_pts[valid, 2]) + cy
+        in_bounds = (
+            valid
+            & (uv[:, 0] >= 2.0)
+            & (uv[:, 0] <= width - 2.0)
+            & (uv[:, 1] >= 2.0)
+            & (uv[:, 1] <= height - 2.0)
+        )
+        vis_ids = np.where(in_bounds)[0]
+        noisy_uv = uv[vis_ids] + rng.normal(0.0, 0.3, size=(len(vis_ids), 2))
+        # Konvensi hloc: piksel berpusat di 0, sedangkan COLMAP menambahkan +0,5 saat impor.
+        kps_by_ref[name] = (noisy_uv - 0.5).astype(np.float32)
+        pt_idx_by_ref[name] = {int(pid): k for k, pid in enumerate(vis_ids)}
+        base_kp_count[name] = len(vis_ids)
+
+        # Gangguan pose awal: RMS 5 cm translasi dan 1 derajat rotasi.
+        c_pert = c_true + rng.normal(0.0, 0.05 / math.sqrt(3.0), size=3)
+        rot_axis = rng.normal(size=3)
+        r_pert = _rodrigues(rot_axis, math.radians(float(rng.normal(0.0, 1.0)))) @ r_true
+        t_pert = -r_pert @ c_pert
+        perturbed_poses[name] = (r_pert, t_pert)
+
+    if extra_inconsistent > 0:
+        for idx in (0, 11):
+            extra_uv = np.column_stack(
+                [
+                    rng.uniform(5.0, width - 5.0, extra_inconsistent),
+                    rng.uniform(5.0, height - 5.0, extra_inconsistent),
+                ]
+            ).astype(np.float32)
+            kps_by_ref[refs[idx]] = np.vstack([kps_by_ref[refs[idx]], extra_uv])
+
+    image_dir = tmp_path / "images"
+    (image_dir / "mapping").mkdir(parents=True)
+    features_path = tmp_path / "features.h5"
+    with h5py.File(features_path, "w") as f_h5:
+        for name in refs:
+            grp = f_h5.create_group(name)
+            grp.create_dataset("keypoints", data=kps_by_ref[name])
+            grp.create_dataset("image_size", data=np.array([width, height], dtype=np.int32))
+
+    pairs = [(refs[i], refs[j]) for i in range(len(refs)) for j in (i + 1, i + 2) if j < len(refs)]
+    if extra_inconsistent > 0:
+        pairs.append((refs[0], refs[11]))
+
+    pairs_path = tmp_path / "pairs-sfm.txt"
+    pairs_path.write_text("\n".join(f"{a} {b}" for a, b in pairs), encoding="utf-8")
+
+    matches_path = tmp_path / "matches.h5"
+    with h5py.File(matches_path, "w") as m_h5:
+        for a, b in pairs:
+            n_a = len(kps_by_ref[a])
+            m0 = np.full(n_a, -1, dtype=np.int32)
+            scores = np.zeros(n_a, dtype=np.float32)
+            if extra_inconsistent > 0 and (a, b) == (refs[0], refs[11]):
+                perm = rng.permutation(extra_inconsistent)
+                start_a = base_kp_count[a]
+                start_b = base_kp_count[b]
+                for k in range(extra_inconsistent):
+                    m0[start_a + k] = start_b + int(perm[k])
+                    scores[start_a + k] = 0.9
+            else:
+                map_b = pt_idx_by_ref[b]
+                for pid, idx_a in pt_idx_by_ref[a].items():
+                    if pid in map_b:
+                        m0[idx_a] = map_b[pid]
+                        scores[idx_a] = 1.0
+            grp = m_h5.create_group(names_to_pair(a, b))
+            grp.create_dataset("matches0", data=m0)
+            grp.create_dataset("matching_scores0", data=scores)
+
+    init_cam = pycolmap.Camera(
+        model="SIMPLE_RADIAL",
+        width=width,
+        height=height,
+        params=[510.0, cx, cy, 0.0],
+        camera_id=1,
+    )
+    return {
+        "image_dir": image_dir,
+        "pairs_path": pairs_path,
+        "features_path": features_path,
+        "matches_path": matches_path,
+        "refs": refs,
+        "true_centers": true_centers,
+        "perturbed_poses": perturbed_poses,
+        "init_cam": init_cam,
+        "base_kp_count": base_kp_count,
+    }
+
+
+def test_posed_reconstruction_triangulates_and_refines(tmp_path):
+    scene = _build_synthetic_corridor(tmp_path)
+    sfm_dir = tmp_path / "sfm"
+
+    recon, stats = posed_sfm.reconstruct_posed(
+        sfm_dir,
+        scene["image_dir"],
+        scene["pairs_path"],
+        scene["features_path"],
+        scene["matches_path"],
+        scene["refs"],
+        scene["perturbed_poses"],
+        scene["init_cam"],
+    )
+
+    assert stats["points3D"] > 200
+    assert recon.num_points3D() == stats["points3D"]
+    assert (sfm_dir / "models").is_dir()
+    assert list((sfm_dir / "models").iterdir()) == []
+    assert stats["mean_reprojection_error_px"] < 1.0
+    assert recon.num_reg_images() == 12
+    assert stats["verified_pairs"] > 0
+    assert stats["ba_termination"]
+    assert stats["focal_init"] == pytest.approx(510.0)
+    assert abs(stats["focal_final"] - 500.0) < abs(510.0 - 500.0)
+    assert stats["pose_shift_m"]["median"] >= 0.0
+    assert stats["pose_shift_m"]["max"] >= stats["pose_shift_m"]["median"]
+
+    for name, c_true in scene["true_centers"].items():
+        img = recon.find_image_with_name(name)
+        assert img is not None
+        err_m = float(np.linalg.norm(np.asarray(img.projection_center()) - c_true))
+        assert err_m < 0.1
+
+
+def test_inconsistent_matches_do_not_triangulate(tmp_path):
+    extra = 100
+    scene = _build_synthetic_corridor(tmp_path, extra_inconsistent=extra)
+    sfm_dir = tmp_path / "sfm"
+
+    recon, _ = posed_sfm.reconstruct_posed(
+        sfm_dir,
+        scene["image_dir"],
+        scene["pairs_path"],
+        scene["features_path"],
+        scene["matches_path"],
+        scene["refs"],
+        scene["perturbed_poses"],
+        scene["init_cam"],
+    )
+
+    for idx in (0, 11):
+        name = scene["refs"][idx]
+        img = recon.find_image_with_name(name)
+        assert img is not None
+        start = scene["base_kp_count"][name]
+        for k in range(start, start + extra):
+            assert not img.points2D[k].has_point3D()
+
+
+def test_reconstruct_posed_clears_stale_submodels(tmp_path):
+    scene = _build_synthetic_corridor(tmp_path)
+    sfm_dir = tmp_path / "sfm"
+    stale = sfm_dir / "models" / "0"
+    stale.mkdir(parents=True)
+    (stale / "images.bin").write_bytes(b"stale")
+
+    posed_sfm.reconstruct_posed(
+        sfm_dir,
+        scene["image_dir"],
+        scene["pairs_path"],
+        scene["features_path"],
+        scene["matches_path"],
+        scene["refs"],
+        scene["perturbed_poses"],
+        scene["init_cam"],
+    )
+
+    assert (sfm_dir / "models").is_dir()
+    assert list((sfm_dir / "models").iterdir()) == []
+
+
+def _write_jpeg(path: Path, width: int, height: int) -> None:
+    import cv2
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    ok = cv2.imwrite(str(path), np.zeros((height, width, 3), dtype=np.uint8))
+    assert ok
+
+
+def _frame_entry(
+    file: str,
+    pos=(0.0, 1.3, 0.0),
+    rot=(0.0, 0.0, 0.0, 1.0),
+    k: dict | None = None,
+) -> dict:
+    entry = {"file": file, "position": list(pos), "rotation_xyzw": list(rot)}
+    if k is not None:
+        entry["K"] = k
+    return entry
+
+
+def _write_jsonl(path: Path, rows: list[dict]) -> None:
+    path.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+
+
+def test_posed_inputs_ok(tmp_path):
+    refs = ["mapping/000001.jpg", "mapping/000002.jpg"]
+    for ref in refs:
+        _write_jpeg(tmp_path / ref, 640, 480)
+    k = {"fx": 500.0, "fy": 520.0, "cx": 320.0, "cy": 240.0, "width": 640, "height": 480}
+    frames = tmp_path / "frames.jsonl"
+    _write_jsonl(
+        frames,
+        [
+            _frame_entry(r"images\000001.jpg", (1.0, 2.0, 3.0), k=k),
+            _frame_entry("images/000002.jpg", (2.0, 2.0, 3.0), k=k),
+        ],
+    )
+
+    data, reason = posed_sfm.posed_inputs(frames, tmp_path, refs)
+
+    assert reason is None
+    assert data is not None
+    assert set(data["poses"]) == set(refs)
+    assert set(data["centers"]) == set(refs)
+    cam = data["camera"]
+    assert cam.model.name == "SIMPLE_RADIAL"
+    assert (cam.width, cam.height) == (640, 480)
+    np.testing.assert_allclose(cam.params, [510.0, 320.0, 240.0, 0.0])
+
+
+def test_posed_inputs_missing_pose_falls_back(tmp_path):
+    refs = ["mapping/000001.jpg", "mapping/000002.jpg"]
+    for ref in refs:
+        _write_jpeg(tmp_path / ref, 640, 480)
+    k = {"fx": 500.0, "fy": 500.0, "cx": 320.0, "cy": 240.0, "width": 640, "height": 480}
+    frames = tmp_path / "frames.jsonl"
+    _write_jsonl(frames, [_frame_entry("000001.jpg", k=k)])
+
+    assert posed_sfm.posed_inputs(frames, tmp_path, refs) == (None, "missing_pose")
+
+
+def test_posed_inputs_missing_intrinsics_falls_back(tmp_path):
+    refs = ["mapping/000001.jpg", "mapping/000002.jpg"]
+    for ref in refs:
+        _write_jpeg(tmp_path / ref, 640, 480)
+    k = {"fx": 500.0, "fy": 500.0, "cx": 320.0, "cy": 240.0, "width": 640, "height": 480}
+    frames = tmp_path / "frames.jsonl"
+    _write_jsonl(
+        frames,
+        [_frame_entry("000001.jpg", k=k), _frame_entry("000002.jpg", k=None)],
+    )
+
+    assert posed_sfm.posed_inputs(frames, tmp_path, refs) == (None, "missing_intrinsics")
+
+
+def test_posed_inputs_size_mismatch_falls_back(tmp_path):
+    refs = ["mapping/000001.jpg"]
+    _write_jpeg(tmp_path / refs[0], 640, 480)
+    # K potret (480x640) melawan foto lanskap (640x480).
+    k_portrait = {"fx": 500.0, "fy": 500.0, "cx": 240.0, "cy": 320.0, "width": 480, "height": 640}
+    frames = tmp_path / "frames.jsonl"
+    _write_jsonl(frames, [_frame_entry("000001.jpg", k=k_portrait)])
+
+    assert posed_sfm.posed_inputs(frames, tmp_path, refs) == (None, "intrinsics_size_mismatch")
+
+
+def test_posed_inputs_unreadable_frames_falls_back(tmp_path):
+    refs = ["mapping/000001.jpg"]
+    _write_jpeg(tmp_path / refs[0], 640, 480)
+    missing = tmp_path / "missing.jsonl"
+    assert posed_sfm.posed_inputs(missing, tmp_path, refs) == (None, "frames_unreadable")
+
+    broken = tmp_path / "broken.jsonl"
+    broken.write_text("{not json\n", encoding="utf-8")
+    assert posed_sfm.posed_inputs(broken, tmp_path, refs) == (None, "frames_unreadable")
+
+
+def test_run_arcore_poses_uses_posed_and_falls_back_cleanly(tmp_path, monkeypatch, capsys):
+    import importlib
+
+    run = importlib.import_module("run")
+    refs = ["mapping/000001.jpg", "mapping/000002.jpg", "mapping/000003.jpg"]
+    dataset = tmp_path / "dataset"
+    for ref in refs:
+        _write_jpeg(dataset / ref, 640, 480)
+    (dataset / "query").mkdir(parents=True)
+
+    k = {"fx": 500.0, "fy": 500.0, "cx": 320.0, "cy": 240.0, "width": 640, "height": 480}
+    frames_ok = tmp_path / "frames_ok.jsonl"
+    _write_jsonl(
+        frames_ok,
+        [
+            _frame_entry("000001.jpg", (0.0, 0.0, 0.0), k=k),
+            _frame_entry("000002.jpg", (1.0, 0.0, 0.0), k=k),
+            _frame_entry("000003.jpg", (0.0, 4.0, 0.0), k=k),
+        ],
+    )
+    frames_missing = tmp_path / "frames_missing.jsonl"
+    _write_jsonl(frames_missing, [_frame_entry("000001.jpg", (0.0, 0.0, 0.0), k=k)])
+
+    fake_model = SimpleNamespace(
+        cameras={1: SimpleNamespace(width=640, height=480)},
+        num_reg_images=lambda: 3,
+        num_points3D=lambda: 250,
+    )
+    calls: list[str] = []
+    pairs_seen_at_match: list[list[str]] = []
+
+    def fake_make_pairs(_times, _key, out_pairs, *_args):
+        out_pairs.write_text(f"{refs[0]} {refs[2]}\n", encoding="utf-8")
+
+    def fake_match(_conf, pairs_file, **_kwargs):
+        pairs_seen_at_match.append(pairs_file.read_text(encoding="utf-8").split("\n"))
+
+    def fake_posed_recon(*_args, **_kwargs):
+        calls.append("posed")
+        return fake_model, {
+            "points3D": 250,
+            "mean_reprojection_error_px": 0.4,
+            "verified_pairs": 1,
+            "ba_termination": "CONVERGENCE",
+            "focal_init": 500.0,
+            "focal_final": 499.5,
+            "pose_shift_m": {"median": 0.01, "max": 0.02},
+        }
+
+    def fake_inc_recon(*_args, **_kwargs):
+        calls.append("incremental")
+        return fake_model
+
+    monkeypatch.setattr(run, "GLOBAL", run.GLOBAL)
+    monkeypatch.setattr(run.extract_features, "main", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(run, "make_pairs", fake_make_pairs)
+    monkeypatch.setattr(run.match_features, "main", fake_match)
+    monkeypatch.setattr(run.reconstruction, "main", fake_inc_recon)
+    monkeypatch.setattr(run.posed_sfm, "reconstruct_posed", fake_posed_recon)
+    monkeypatch.setattr(run, "env", dict)
+
+    # 1. Jalur berpose: pasangan beda tinggi dibuang dan spasial ditambah sebelum match_features.
+    out_posed = tmp_path / "out_posed"
+    monkeypatch.setattr(
+        "sys.argv",
+        ["run.py", str(dataset), "--out", str(out_posed), "--arcore-poses", str(frames_ok)],
+    )
+    run.main()
+    summary_posed = json.loads(
+        (out_posed / "kp1024-r1024" / "summary.json").read_text(encoding="utf-8")
+    )
+    assert calls == ["posed"]
+    assert pairs_seen_at_match[-1] == [f"{refs[0]} {refs[1]}"]
+    assert summary_posed["mapper"] == "arcore_posed"
+    assert summary_posed["posed_fallback"] is None
+    assert summary_posed["posed"]["dropped_height"] == 1
+    assert summary_posed["posed"]["added_spatial"] == 1
+    assert summary_posed["posed"]["points3D"] == 250
+
+    # 2. Jalur fallback: satu pose hilang -> kembali ke SfM inkremental, cetak alasan ke stdout.
+    out_fb = tmp_path / "out_fb"
+    capsys.readouterr()
+    monkeypatch.setattr(
+        "sys.argv",
+        ["run.py", str(dataset), "--out", str(out_fb), "--arcore-poses", str(frames_missing)],
+    )
+    run.main()
+    stdout_fb = capsys.readouterr().out
+    summary_fb = json.loads((out_fb / "kp1024-r1024" / "summary.json").read_text(encoding="utf-8"))
+    assert calls == ["posed", "incremental"]
+    assert "missing_pose" in stdout_fb
+    assert summary_fb["mapper"] == "incremental"
+    assert summary_fb["posed_fallback"] == "missing_pose"
+    assert "posed" not in summary_fb

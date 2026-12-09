@@ -226,6 +226,11 @@ def splat_auto_enabled() -> bool:
     return os.environ.get("EUTOPOS_SPLAT_AUTO", "").strip().lower() in {"1", "true", "yes", "on"}
 
 
+def posed_sfm_enabled() -> bool:
+    """Bangun peta dari pose ARCore bila flag dinyalakan dan capture/frames.jsonl tersedia."""
+    return os.environ.get("EUTOPOS_POSED_SFM", "").strip().lower() in {"1", "true", "yes", "on"}
+
+
 def queue_splat(session: Session, version_id: int) -> None:
     """3D adalah tambahan: gagal mengantre tidak boleh menggagalkan peta yang sudah jadi."""
     if not splat_auto_enabled():
@@ -360,7 +365,9 @@ def process(
             delete_uploaded_videos(job.videos, data / "uploads")
 
             stage("build")
-            runner(build_command(dataset, map_dir), log)
+            frames_file = map_dir / "capture" / "frames.jsonl"
+            arcore_poses = frames_file if posed_sfm_enabled() and frames_file.is_file() else None
+            runner(build_command(dataset, map_dir, arcore_poses=arcore_poses), log)
 
             stage("inspect")
             runner(inspect_command(map_dir), log)

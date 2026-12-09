@@ -49,6 +49,11 @@ def test_worker_has_the_splat_auto_switch_off_by_default():
     assert env["EUTOPOS_SPLAT_AUTO"] == "${EUTOPOS_SPLAT_AUTO:-0}"
 
 
+def test_worker_has_the_posed_sfm_switch_off_by_default():
+    env = services()["worker"]["environment"]
+    assert env["EUTOPOS_POSED_SFM"] == "${EUTOPOS_POSED_SFM:-0}"
+
+
 def test_the_auto_switch_is_only_on_the_worker():
     with_switch = {
         name
