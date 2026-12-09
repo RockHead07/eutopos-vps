@@ -5,7 +5,7 @@ import pytest
 from server import gate
 
 
-def summary(queries, accepted, parts=1, align=None):
+def summary(queries, accepted, parts=1, align=None, run=None):
     if isinstance(parts, int):
         raw_parts = [{}] * parts
     else:
@@ -13,6 +13,8 @@ def summary(queries, accepted, parts=1, align=None):
     data = {"inspect": {"queries": queries, "accepted": accepted, "parts": raw_parts}}
     if align is not None:
         data["align"] = align
+    if run is not None:
+        data["run"] = run
     return data
 
 
@@ -74,6 +76,157 @@ def test_publish_when_ratio_met():
             "reject",
             ["map_fragmented", "arcore_misaligned", "low_acceptance"],
         ),
+        (
+            summary(8, 8, [480], run={"mapper": "incremental"}),
+            "publish",
+            [],
+        ),
+        (
+            summary(
+                8,
+                8,
+                [480],
+                run={
+                    "mapper": "arcore_posed",
+                    "posed": {
+                        "arcore_jumps": {"jump_count": 0, "max_speed_mps": 0.29, "jumps": []},
+                        "covisibility": {
+                            "components": [
+                                {"frames": 480, "first": "000001.jpg", "last": "000480.jpg"}
+                            ],
+                            "boundaries": [],
+                        },
+                        "weak_frames_percent": 4.8,
+                        "mean_reprojection_error_px": 1.65,
+                        "pose_shift_over_1m_percent": 50.0,
+                    },
+                },
+            ),
+            "publish",
+            [],
+        ),
+        (
+            summary(
+                8,
+                8,
+                [480],
+                run={
+                    "mapper": "arcore_posed",
+                    "posed": {
+                        "arcore_jumps": {
+                            "jump_count": 2,
+                            "max_speed_mps": 3.36,
+                            "jumps": [
+                                {
+                                    "frame_a": "000191.jpg",
+                                    "frame_b": "000192.jpg",
+                                    "speed_mps": 3.19,
+                                },
+                                {
+                                    "frame_a": "000218.jpg",
+                                    "frame_b": "000219.jpg",
+                                    "speed_mps": 3.36,
+                                },
+                            ],
+                        },
+                    },
+                },
+            ),
+            "reject",
+            ["arcore_jump"],
+        ),
+        (
+            summary(
+                8,
+                8,
+                [480],
+                run={
+                    "mapper": "arcore_posed",
+                    "posed": {
+                        "covisibility": {
+                            "components": [
+                                {"frames": 453, "first": "000001.jpg", "last": "000480.jpg"},
+                                {"frames": 27, "first": "000192.jpg", "last": "000218.jpg"},
+                            ],
+                            "boundaries": [
+                                {
+                                    "frame_a": "000191.jpg",
+                                    "frame_b": "000192.jpg",
+                                    "raw_matches": 448,
+                                    "kind": "inconsistent",
+                                }
+                            ],
+                        },
+                    },
+                },
+            ),
+            "reject",
+            ["posed_inconsistent_block"],
+        ),
+        (
+            summary(
+                8,
+                8,
+                [480],
+                run={
+                    "mapper": "arcore_posed",
+                    "posed": {
+                        "covisibility": {
+                            "components": [
+                                {"frames": 240, "first": "000001.jpg", "last": "000240.jpg"},
+                                {"frames": 240, "first": "000241.jpg", "last": "000480.jpg"},
+                            ],
+                            "boundaries": [
+                                {
+                                    "frame_a": "000240.jpg",
+                                    "frame_b": "000241.jpg",
+                                    "raw_matches": 2,
+                                    "kind": "visual_gap",
+                                }
+                            ],
+                        },
+                    },
+                },
+            ),
+            "publish",
+            [],
+        ),
+        (
+            summary(
+                8,
+                8,
+                [480],
+                run={"mapper": "arcore_posed", "posed": {"points3D": 40000}},
+            ),
+            "publish",
+            [],
+        ),
+        (
+            summary(
+                8,
+                8,
+                [480],
+                align={"status": "applied", "residual_over_1m_percent": 9.0},
+                run={
+                    "mapper": "arcore_posed",
+                    "posed": {
+                        "arcore_jumps": {
+                            "jump_count": 1,
+                            "max_speed_mps": 3.1,
+                            "jumps": [
+                                {
+                                    "frame_a": "000191.jpg",
+                                    "frame_b": "000192.jpg",
+                                    "speed_mps": 3.1,
+                                }
+                            ],
+                        }
+                    },
+                },
+            ),
+            "reject",
+            ["arcore_misaligned", "arcore_jump"],
+        ),
     ],
     ids=[
         "low-ratio",
@@ -92,6 +245,13 @@ def test_publish_when_ratio_met():
         "align-failed",
         "legacy-parts-without-frames",
         "reason-order",
+        "incremental-unchanged",
+        "posed-clean",
+        "posed-jump",
+        "posed-inconsistent",
+        "posed-stairs-gap",
+        "posed-legacy-stats",
+        "posed-and-arcore",
     ],
 )
 def test_gate_decisions(data, decision, codes):
@@ -130,3 +290,86 @@ def test_reject_text_lists_messages():
     result = gate.reject_text(v)
     assert result.startswith("Rejected by the test-photo gate: ")
     assert all(reason.message in result for reason in v.reasons)
+
+
+def test_posed_stairs_gap_warning_names_frames():
+    clean = gate.evaluate(
+        summary(
+            8,
+            8,
+            [480],
+            run={
+                "mapper": "arcore_posed",
+                "posed": {
+                    "arcore_jumps": {"jump_count": 0, "max_speed_mps": 0.29, "jumps": []},
+                    "covisibility": {
+                        "components": [
+                            {"frames": 480, "first": "000001.jpg", "last": "000480.jpg"}
+                        ],
+                        "boundaries": [],
+                    },
+                    "weak_frames_percent": 4.8,
+                    "mean_reprojection_error_px": 1.65,
+                },
+            },
+        )
+    )
+    assert clean.decision == "publish"
+    assert clean.reasons == ()
+    assert clean.warnings == ()
+
+    v = gate.evaluate(
+        summary(
+            8,
+            8,
+            [480],
+            run={
+                "mapper": "arcore_posed",
+                "posed": {
+                    "arcore_jumps": {"jump_count": 0, "max_speed_mps": 0.3, "jumps": []},
+                    "covisibility": {
+                        "components": [
+                            {"frames": 430, "first": "000001.jpg", "last": "000430.jpg"},
+                            {"frames": 276, "first": "000431.jpg", "last": "000706.jpg"},
+                        ],
+                        "boundaries": [
+                            {
+                                "frame_a": "000430.jpg",
+                                "frame_b": "000431.jpg",
+                                "raw_matches": 2,
+                                "kind": "visual_gap",
+                            }
+                        ],
+                    },
+                },
+            },
+        )
+    )
+    assert v.decision == "publish"
+    assert v.reasons == ()
+    assert [w.code for w in v.warnings] == ["visual_gap_bridged_by_arcore"]
+    assert "000430.jpg" in v.warnings[0].message
+    assert "000431.jpg" in v.warnings[0].message
+    assert "ARCore" in v.warnings[0].message
+
+
+def test_posed_quality_warnings():
+    v = gate.evaluate(
+        summary(
+            8,
+            8,
+            [480],
+            run={
+                "mapper": "arcore_posed",
+                "posed": {
+                    "weak_frames_percent": 14.0,
+                    "mean_reprojection_error_px": 2.4,
+                },
+            },
+        )
+    )
+    assert v.decision == "publish"
+    assert v.reasons == ()
+    assert [w.code for w in v.warnings] == ["posed_weak_frames", "posed_high_reprojection"]
+    assert "14.0" in v.warnings[0].message
+    assert "2.4" in v.warnings[1].message

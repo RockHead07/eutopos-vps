@@ -80,7 +80,9 @@ def _rodrigues(axis: np.ndarray, angle_rad: float) -> np.ndarray:
     return np.eye(3) + math.sin(angle_rad) * kx + (1.0 - math.cos(angle_rad)) * (kx @ kx)
 
 
-def _build_synthetic_corridor(tmp_path: Path, extra_inconsistent: int = 0):
+def _build_synthetic_corridor(
+    tmp_path: Path, extra_inconsistent: int = 0, rot_noise_deg: float = 1.0
+):
     import h5py
     import pycolmap
     from hloc.utils.io import names_to_pair
@@ -152,10 +154,10 @@ def _build_synthetic_corridor(tmp_path: Path, extra_inconsistent: int = 0):
         pt_idx_by_ref[name] = {int(pid): k for k, pid in enumerate(vis_ids)}
         base_kp_count[name] = len(vis_ids)
 
-        # Gangguan pose awal: RMS 5 cm translasi dan 1 derajat rotasi.
+        # Gangguan pose awal: RMS 5 cm translasi dan rot_noise_deg derajat rotasi.
         c_pert = c_true + rng.normal(0.0, 0.05 / math.sqrt(3.0), size=3)
         rot_axis = rng.normal(size=3)
-        r_pert = _rodrigues(rot_axis, math.radians(float(rng.normal(0.0, 1.0)))) @ r_true
+        r_pert = _rodrigues(rot_axis, math.radians(float(rng.normal(0.0, rot_noise_deg)))) @ r_true
         t_pert = -r_pert @ c_pert
         perturbed_poses[name] = (r_pert, t_pert)
 
@@ -308,6 +310,246 @@ def test_reconstruct_posed_clears_stale_submodels(tmp_path):
 
     assert (sfm_dir / "models").is_dir()
     assert list((sfm_dir / "models").iterdir()) == []
+
+
+def test_arcore_jumps_detects_teleport():
+    frames = []
+    for i in range(10):
+        x = 0.1 * i + (3.0 if i in (5, 6) else 0.0)
+        frames.append(
+            {
+                "file": f"images/{i:06d}.jpg",
+                "position": [x, 1.3, 0.0],
+                "t_ns": (i + 1) * 1_000_000_000,
+                "segment": 0,
+            }
+        )
+
+    res = posed_sfm.arcore_jumps(frames)
+
+    assert res["jump_count"] == 2
+    assert res["max_speed_mps"] > posed_sfm.MAX_ARCORE_SPEED_MPS
+    assert [(j["frame_a"], j["frame_b"]) for j in res["jumps"]] == [
+        ("000004.jpg", "000005.jpg"),
+        ("000006.jpg", "000007.jpg"),
+    ]
+
+
+def test_arcore_jumps_ignores_segment_boundary():
+    frames = [
+        {"file": "000001.jpg", "position": [0.0, 1.3, 0.0], "t_ns": 1_000_000_000, "segment": 0},
+        {"file": "000002.jpg", "position": [0.1, 1.3, 0.0], "t_ns": 2_000_000_000, "segment": 0},
+        {"file": "000003.jpg", "position": [5.1, 1.3, 0.0], "t_ns": 3_000_000_000, "segment": 1},
+        {"file": "000004.jpg", "position": [5.2, 1.3, 0.0], "t_ns": 4_000_000_000, "segment": 1},
+    ]
+
+    res = posed_sfm.arcore_jumps(frames)
+
+    assert res["jump_count"] == 0
+    assert res["jumps"] == []
+    assert res["max_speed_mps"] == pytest.approx(0.1)
+
+
+def test_arcore_jumps_skips_zero_dt():
+    # Dua frame dengan t_ns sama (walau jarak 5 m) dan satu frame dengan t_ns mundur.
+    frames = [
+        {"file": "000001.jpg", "position": [0.0, 1.3, 0.0], "t_ns": 2_000_000_000, "segment": 0},
+        {"file": "000002.jpg", "position": [5.0, 1.3, 0.0], "t_ns": 2_000_000_000, "segment": 0},
+        {"file": "000003.jpg", "position": [0.1, 1.3, 0.0], "t_ns": 1_000_000_000, "segment": 0},
+    ]
+
+    res = posed_sfm.arcore_jumps(frames)
+
+    assert res["jump_count"] == 0
+    assert res["jumps"] == []
+
+    # Tanpa t_ns atau segment -> skipped: no_timing.
+    no_timing = [{"file": "000001.jpg", "position": [0.0, 1.3, 0.0]}]
+    assert posed_sfm.arcore_jumps(no_timing) == {
+        "max_speed_mps": 0.0,
+        "jump_count": 0,
+        "jumps": [],
+        "skipped": "no_timing",
+    }
+
+
+def test_stats_report_shift_and_weak_frames_clean(tmp_path):
+    scene = _build_synthetic_corridor(tmp_path, rot_noise_deg=0.2)
+    sfm_dir = tmp_path / "sfm"
+
+    _, stats = posed_sfm.reconstruct_posed(
+        sfm_dir,
+        scene["image_dir"],
+        scene["pairs_path"],
+        scene["features_path"],
+        scene["matches_path"],
+        scene["refs"],
+        scene["perturbed_poses"],
+        scene["init_cam"],
+    )
+
+    assert stats["pose_shift_over_1m_count"] == 0
+    assert stats["pose_shift_over_1m_percent"] == 0.0
+    assert stats["weak_frames_count"] == 0
+    assert stats["weak_frames_percent"] == 0.0
+    assert len(stats["covisibility"]["components"]) == 1
+    assert stats["covisibility"]["boundaries"] == []
+
+
+def _build_covis_case(
+    tmp_path: Path,
+    n_frames: int,
+    shared_pairs: list[tuple[int, int, int]],
+    raw_matches: dict[tuple[int, int], int],
+    reverse_pairs: set[tuple[int, int]] | None = None,
+):
+    import h5py
+    import pycolmap
+    from hloc.utils.io import names_to_pair
+
+    refs = [f"mapping/{i:06d}.jpg" for i in range(n_frames)]
+    cam = pycolmap.Camera(
+        model="SIMPLE_RADIAL",
+        width=640,
+        height=480,
+        params=[500.0, 320.0, 240.0, 0.0],
+        camera_id=1,
+    )
+    poses = {
+        name: (np.eye(3, dtype=np.float64), np.array([float(-i), 0.0, 0.0], dtype=np.float64))
+        for i, name in enumerate(refs)
+    }
+    model = posed_sfm._build_reference_model(refs, poses, cam)
+
+    per_img_needed = Counter()
+    for a, b, count in shared_pairs:
+        per_img_needed[a + 1] += count
+        per_img_needed[b + 1] += count
+    for img_id, needed in per_img_needed.items():
+        model.images[img_id].points2D = pycolmap.Point2DList(
+            [pycolmap.Point2D([float(k), 0.0]) for k in range(needed)]
+        )
+
+    next_p2d = Counter()
+    pt_counter = 0
+    for a, b, count in shared_pairs:
+        id_a, id_b = a + 1, b + 1
+        for _ in range(count):
+            idx_a = next_p2d[id_a]
+            idx_b = next_p2d[id_b]
+            next_p2d[id_a] += 1
+            next_p2d[id_b] += 1
+            track = pycolmap.Track(
+                [pycolmap.TrackElement(id_a, idx_a), pycolmap.TrackElement(id_b, idx_b)]
+            )
+            model.add_point3D(np.array([float(pt_counter), 0.0, 5.0], dtype=np.float64), track)
+            pt_counter += 1
+
+    matches_path = tmp_path / "matches.h5"
+    rev = reverse_pairs or set()
+    with h5py.File(matches_path, "w") as m_h5:
+        for (a, b), n_raw in raw_matches.items():
+            name_a, name_b = refs[a], refs[b]
+            key = names_to_pair(name_b, name_a) if (a, b) in rev else names_to_pair(name_a, name_b)
+            # Sertakan juga -1 (tidak cocok) untuk memastikan yang dihitung hanya matches0 >= 0.
+            m0 = np.concatenate([np.arange(n_raw, dtype=np.int32), np.full(10, -1, dtype=np.int32)])
+            grp = m_h5.create_group(key)
+            grp.create_dataset("matches0", data=m0)
+
+    return model, matches_path, refs
+
+
+def test_single_component(tmp_path):
+    shared = [(i, i + 1, 30) for i in range(19)]
+    model, matches_path, refs = _build_covis_case(tmp_path, 20, shared, {})
+
+    res = posed_sfm.covisibility_split(model, matches_path, refs)
+
+    assert res["components"] == [{"frames": 20, "first": "000000.jpg", "last": "000019.jpg"}]
+    assert res["boundaries"] == []
+
+
+def test_inconsistent_block(tmp_path):
+    # Foto 8..18 (11 foto) hanya terhubung di antara mereka sendiri; 0..7 + 19..29 (19 foto)
+    # membentuk komponen koridor utama yang terhubung (seperti loop pada data nyata).
+    shared = (
+        [(i, i + 1, 30) for i in range(7)]
+        + [(7, 19, 30)]
+        + [(i, i + 1, 30) for i in range(19, 29)]
+        + [(i, i + 1, 30) for i in range(8, 18)]
+    )
+    model, matches_path, refs = _build_covis_case(
+        tmp_path,
+        30,
+        shared,
+        {(7, 8): 400, (18, 19): 400},
+        reverse_pairs={(18, 19)},
+    )
+
+    res = posed_sfm.covisibility_split(model, matches_path, refs)
+
+    assert len(res["components"]) == 2
+    assert res["boundaries"] == [
+        {
+            "frame_a": "000007.jpg",
+            "frame_b": "000008.jpg",
+            "raw_matches": 400,
+            "kind": "inconsistent",
+        },
+        {
+            "frame_a": "000018.jpg",
+            "frame_b": "000019.jpg",
+            "raw_matches": 400,
+            "kind": "inconsistent",
+        },
+    ]
+
+
+def test_visual_gap(tmp_path):
+    shared = [(i, i + 1, 30) for i in range(12)] + [(i, i + 1, 30) for i in range(13, 24)]
+    model, matches_path, refs = _build_covis_case(tmp_path, 25, shared, {(12, 13): 2})
+
+    res = posed_sfm.covisibility_split(model, matches_path, refs)
+
+    assert len(res["components"]) == 2
+    assert res["boundaries"] == [
+        {
+            "frame_a": "000012.jpg",
+            "frame_b": "000013.jpg",
+            "raw_matches": 2,
+            "kind": "visual_gap",
+        }
+    ]
+
+
+def test_missing_pair_is_gap(tmp_path):
+    shared = [(i, i + 1, 30) for i in range(12)] + [(i, i + 1, 30) for i in range(13, 24)]
+    model, matches_path, refs = _build_covis_case(tmp_path, 25, shared, {})
+
+    res = posed_sfm.covisibility_split(model, matches_path, refs)
+
+    assert len(res["components"]) == 2
+    assert res["boundaries"] == [
+        {
+            "frame_a": "000012.jpg",
+            "frame_b": "000013.jpg",
+            "raw_matches": 0,
+            "kind": "visual_gap",
+        }
+    ]
+
+
+def test_lonely_weak_frame_ignored(tmp_path):
+    # Foto 10 tidak punya titik bersama; 0..9 terhubung ke 11..19 lewat (9, 11).
+    shared = (
+        [(i, i + 1, 30) for i in range(9)] + [(9, 11, 30)] + [(i, i + 1, 30) for i in range(11, 19)]
+    )
+    model, matches_path, refs = _build_covis_case(tmp_path, 20, shared, {})
+
+    res = posed_sfm.covisibility_split(model, matches_path, refs)
+
+    assert res["components"] == [{"frames": 19, "first": "000000.jpg", "last": "000019.jpg"}]
+    assert res["boundaries"] == []
 
 
 def _write_jpeg(path: Path, width: int, height: int) -> None:
@@ -485,6 +727,8 @@ def test_run_arcore_poses_uses_posed_and_falls_back_cleanly(tmp_path, monkeypatc
     assert summary_posed["posed"]["dropped_height"] == 1
     assert summary_posed["posed"]["added_spatial"] == 1
     assert summary_posed["posed"]["points3D"] == 250
+    assert summary_posed["posed"]["arcore_jumps"]["jump_count"] == 0
+    assert summary_posed["posed"]["arcore_jumps"]["skipped"] == "no_timing"
 
     # 2. Jalur fallback: satu pose hilang -> kembali ke SfM inkremental, cetak alasan ke stdout.
     out_fb = tmp_path / "out_fb"

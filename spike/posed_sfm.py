@@ -1,10 +1,12 @@
 """Konversi pose ARCore, penyaringan pasangan, dan rekonstruksi pose tetap (V4)."""
 
+import itertools
 import json
 import math
 import os
 import shutil
 import sqlite3
+from collections import Counter, defaultdict
 from collections.abc import Sequence
 from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
@@ -18,6 +20,12 @@ SPATIAL_MAX_K = 10
 PRIOR_SIGMA_M = 0.1
 VERIFY_MAX_ERROR_PX = 4.0
 BA_MAX_ITERATIONS = 300
+WEAK_FRAME_POINTS = 50
+POSE_SHIFT_LIMIT_M = 1.0
+MAX_ARCORE_SPEED_MPS = 2.0
+MIN_SHARED_POINTS = 15
+MIN_COMPONENT_FRAMES = 10
+MIN_BOUNDARY_RAW_MATCHES = 200
 
 # Tukar Y dan Z: Unity kidal Y-up -> kerangka gedung tangan kanan Z-up.
 _S_UNITY_TO_BUILDING = np.array(
@@ -204,6 +212,119 @@ def _write_pose_priors(db_path: Path, poses: dict[str, tuple[np.ndarray, np.ndar
             db.write_pose_prior(prior)
 
 
+def _raw_match_count(hfile, name_a: str, name_b: str) -> int:
+    from hloc.utils.io import find_pair
+
+    try:
+        pair, _ = find_pair(hfile, name_a, name_b)
+    except ValueError:
+        return 0
+    matches0 = hfile[pair]["matches0"][:]
+    return int(np.count_nonzero(matches0 >= 0))
+
+
+def covisibility_split(
+    model,
+    matches_path: Path,
+    refs: list[str],
+    min_shared: int = MIN_SHARED_POINTS,
+    min_component: int = MIN_COMPONENT_FRAMES,
+    min_raw: int = MIN_BOUNDARY_RAW_MATCHES,
+) -> dict:
+    """Deteksi komponen besar yang terputus secara kovisibilitas dan klasifikasikan batasnya."""
+    import h5py
+
+    n = len(refs)
+    if n == 0:
+        return {"components": [], "boundaries": []}
+
+    ref_to_idx = {ref: i for i, ref in enumerate(refs)}
+    id_to_idx = {
+        img.image_id: ref_to_idx[img.name]
+        for img in model.images.values()
+        if img.name in ref_to_idx
+    }
+
+    # Hitung jumlah titik 3D bersama per pasangan gambar dari track model akhir.
+    shared: Counter[tuple[int, int]] = Counter()
+    for pt in model.points3D.values():
+        idxs = sorted(
+            {id_to_idx[el.image_id] for el in pt.track.elements if el.image_id in id_to_idx}
+        )
+        for a, b in itertools.combinations(idxs, 2):
+            shared[(a, b)] += 1
+
+    # Union-find untuk membentuk komponen terhubung pada graf berbagi >= min_shared titik.
+    parent = list(range(n))
+
+    def find(x: int) -> int:
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    for (a, b), count in shared.items():
+        if count >= min_shared:
+            ra, rb = find(a), find(b)
+            if ra != rb:
+                if ra < rb:
+                    parent[rb] = ra
+                else:
+                    parent[ra] = rb
+
+    groups: dict[int, list[int]] = defaultdict(list)
+    for i in range(n):
+        groups[find(i)].append(i)
+
+    large_groups = [members for members in groups.values() if len(members) >= min_component]
+    large_groups.sort(key=lambda members: members[0])
+    components = [
+        {
+            "frames": len(members),
+            "first": _basename(refs[members[0]]),
+            "last": _basename(refs[members[-1]]),
+        }
+        for members in large_groups
+    ]
+
+    large_roots = {find(members[0]) for members in large_groups}
+    # Lewati foto di komponen kecil; bandingkan foto komponen besar berurutan sepanjang refs.
+    large_seq = [(i, find(i)) for i in range(n) if find(i) in large_roots]
+    transitions = [
+        (idx_a, idx_b)
+        for (idx_a, root_a), (idx_b, root_b) in itertools.pairwise(large_seq)
+        if root_a != root_b
+    ]
+
+    boundaries: list[dict] = []
+    if transitions:
+        if matches_path.exists():
+            with h5py.File(str(matches_path), "r", libver="latest") as hfile:
+                for idx_a, idx_b in transitions:
+                    raw = _raw_match_count(hfile, refs[idx_a], refs[idx_b])
+                    kind = "inconsistent" if raw >= min_raw else "visual_gap"
+                    boundaries.append(
+                        {
+                            "frame_a": _basename(refs[idx_a]),
+                            "frame_b": _basename(refs[idx_b]),
+                            "raw_matches": raw,
+                            "kind": kind,
+                        }
+                    )
+        else:
+            for idx_a, idx_b in transitions:
+                boundaries.append(
+                    {
+                        "frame_a": _basename(refs[idx_a]),
+                        "frame_b": _basename(refs[idx_b]),
+                        "raw_matches": 0,
+                        "kind": "visual_gap",
+                    }
+                )
+
+    return {"components": components, "boundaries": boundaries}
+
+
 def reconstruct_posed(
     sfm_dir: Path,
     image_dir: Path,
@@ -316,12 +437,20 @@ def reconstruct_posed(
     final_model.write(sfm_dir)
 
     shifts = []
+    weak_frames_count = 0
     for image in final_model.images.values():
         if not image.has_pose:
             continue
         r_cw, t_cw = poses[image.name]
         init_center = -r_cw.T @ t_cw
         shifts.append(float(np.linalg.norm(np.asarray(image.projection_center()) - init_center)))
+        if image.num_points3D < WEAK_FRAME_POINTS:
+            weak_frames_count += 1
+
+    total_posed = len(shifts)
+    over_1m_count = sum(1 for s in shifts if s > POSE_SHIFT_LIMIT_M)
+    over_1m_percent = round(100.0 * over_1m_count / total_posed, 1) if total_posed else 0.0
+    weak_frames_percent = round(100.0 * weak_frames_count / total_posed, 1) if total_posed else 0.0
 
     final_cam = next(iter(final_model.cameras.values()))
     mean_reproj = (
@@ -340,6 +469,11 @@ def reconstruct_posed(
             "median": round(float(np.median(shifts)), 4) if shifts else 0.0,
             "max": round(float(np.max(shifts)), 4) if shifts else 0.0,
         },
+        "pose_shift_over_1m_count": over_1m_count,
+        "pose_shift_over_1m_percent": over_1m_percent,
+        "weak_frames_count": weak_frames_count,
+        "weak_frames_percent": weak_frames_percent,
+        "covisibility": covisibility_split(final_model, matches, refs),
     }
     return final_model, stats
 
@@ -354,6 +488,44 @@ def _finite_number(value) -> bool:
 
 def _positive_int(value) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and value > 0
+
+
+def arcore_jumps(frames: list[dict], max_speed: float = MAX_ARCORE_SPEED_MPS) -> dict:
+    """Deteksi lompatan posisi ARCore antar-frame berurutan dalam satu segmen."""
+    if not frames:
+        return {"max_speed_mps": 0.0, "jump_count": 0, "jumps": [], "skipped": "no_timing"}
+
+    parsed: list[tuple[int | float, object, str, np.ndarray]] = []
+    for entry in frames:
+        t_ns = entry.get("t_ns")
+        segment = entry.get("segment")
+        if not _finite_number(t_ns) or segment is None or isinstance(segment, bool):
+            return {"max_speed_mps": 0.0, "jump_count": 0, "jumps": [], "skipped": "no_timing"}
+        pos = np.asarray(entry["position"], dtype=np.float64)
+        parsed.append((t_ns, segment, _basename(str(entry["file"])), pos))
+
+    # Urutkan menurut waktu t_ns (stabil agar urutan asal tetap terjaga bila t_ns sama).
+    parsed.sort(key=lambda item: item[0])
+
+    max_seen = 0.0
+    jumps: list[dict] = []
+    for (t_a, seg_a, name_a, pos_a), (t_b, seg_b, name_b, pos_b) in itertools.pairwise(parsed):
+        if seg_a != seg_b:
+            continue
+        dt_ns = t_b - t_a
+        if dt_ns <= 0:
+            continue
+        speed = float(np.linalg.norm(pos_b - pos_a)) / (float(dt_ns) / 1e9)
+        if speed > max_seen:
+            max_seen = speed
+        if speed > max_speed:
+            jumps.append({"frame_a": name_a, "frame_b": name_b, "speed_mps": round(speed, 4)})
+
+    return {
+        "max_speed_mps": round(max_seen, 4),
+        "jump_count": len(jumps),
+        "jumps": jumps,
+    }
 
 
 def posed_inputs(frames_path: Path, root: Path, refs: list[str]) -> tuple[dict | None, str | None]:
@@ -444,4 +616,5 @@ def posed_inputs(frames_path: Path, root: Path, refs: list[str]) -> tuple[dict |
         params=[focal, float(first_k["cx"]), float(first_k["cy"]), 0.0],
         camera_id=1,
     )
-    return {"poses": poses, "centers": centers, "camera": camera}, None
+    jumps = arcore_jumps([frame for _, frame in matched_frames])
+    return {"poses": poses, "centers": centers, "camera": camera, "arcore_jumps": jumps}, None

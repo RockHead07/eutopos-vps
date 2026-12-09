@@ -342,7 +342,11 @@ def main():
             posed_data["camera"],
         )
         mapper_name = "arcore_posed"
-        posed_summary = {**(pair_stats or {}), **recon_stats}
+        posed_summary = {
+            **(pair_stats or {}),
+            **recon_stats,
+            "arcore_jumps": posed_data["arcore_jumps"],
+        }
     else:
         # Satu ponsel = satu kamera (intrinsik dibagi, sesuai panduan COLMAP). Campuran: otomatis.
         sizes = {
