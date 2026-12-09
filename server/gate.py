@@ -6,6 +6,26 @@ MIN_TEST_PHOTOS = 5
 MIN_ACCEPT_PERCENT = 70
 MIN_PART_FRAMES = 10
 MAX_MISALIGNED_PERCENT = 5
+MAX_WEAK_FRAMES_PERCENT = 10
+MAX_REPROJECTION_PX = 2.0
+
+
+def _finite_number(value) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def _format_boundaries(items: list[dict]) -> str:
+    parts = []
+    for item in items:
+        frame_a = item.get("frame_a")
+        frame_b = item.get("frame_b")
+        raw = item.get("raw_matches")
+        label = f"{frame_a}-{frame_b}" if frame_a and frame_b else "unknown"
+        if isinstance(raw, int) and not isinstance(raw, bool):
+            parts.append(f"{label} ({raw} raw matches)")
+        else:
+            parts.append(label)
+    return ", ".join(parts)
 
 
 @dataclass(frozen=True)
@@ -59,12 +79,7 @@ def evaluate(summary: dict) -> Verdict:
 
     align = summary.get("align")
     over_1m_percent = align.get("residual_over_1m_percent") if isinstance(align, dict) else None
-    arcore_misaligned = (
-        isinstance(over_1m_percent, (int, float))
-        and not isinstance(over_1m_percent, bool)
-        and math.isfinite(over_1m_percent)
-        and over_1m_percent > MAX_MISALIGNED_PERCENT
-    )
+    arcore_misaligned = _finite_number(over_1m_percent) and over_1m_percent > MAX_MISALIGNED_PERCENT
     if arcore_misaligned:
         reasons.append(
             Reason(
@@ -73,6 +88,83 @@ def evaluate(summary: dict) -> Verdict:
                 f"at most {MAX_MISALIGNED_PERCENT}% is allowed",
             )
         )
+
+    arcore_jump = False
+    posed_inconsistent = False
+    run = summary.get("run")
+    posed = (
+        run.get("posed") if isinstance(run, dict) and run.get("mapper") == "arcore_posed" else None
+    )
+    if isinstance(posed, dict):
+        jumps_info = posed.get("arcore_jumps")
+        if isinstance(jumps_info, dict):
+            jump_count = jumps_info.get("jump_count")
+            if isinstance(jump_count, int) and not isinstance(jump_count, bool) and jump_count > 0:
+                arcore_jump = True
+                details = []
+                max_speed = jumps_info.get("max_speed_mps")
+                if _finite_number(max_speed):
+                    details.append(f"max {max_speed} m/s")
+                raw_jumps = jumps_info.get("jumps")
+                if isinstance(raw_jumps, list):
+                    jump_pairs = [
+                        f"{j.get('frame_a')}-{j.get('frame_b')}"
+                        for j in raw_jumps
+                        if isinstance(j, dict) and j.get("frame_a") and j.get("frame_b")
+                    ]
+                    if jump_pairs:
+                        details.append("at " + ", ".join(jump_pairs))
+                suffix = f" ({'; '.join(details)})" if details else ""
+                reasons.append(
+                    Reason("arcore_jump", f"{jump_count} ARCore pose jump(s) detected{suffix}")
+                )
+
+        covis = posed.get("covisibility")
+        raw_boundaries = covis.get("boundaries") if isinstance(covis, dict) else None
+        boundaries = (
+            [b for b in raw_boundaries if isinstance(b, dict)]
+            if isinstance(raw_boundaries, list)
+            else []
+        )
+        inconsistent = [b for b in boundaries if b.get("kind") == "inconsistent"]
+        visual_gaps = [b for b in boundaries if b.get("kind") == "visual_gap"]
+        if inconsistent:
+            posed_inconsistent = True
+            reasons.append(
+                Reason(
+                    "posed_inconsistent_block",
+                    f"Map has {len(inconsistent)} visually inconsistent block boundary(ies): "
+                    f"{_format_boundaries(inconsistent)}",
+                )
+            )
+        elif visual_gaps:
+            warnings.append(
+                Reason(
+                    "visual_gap_bridged_by_arcore",
+                    f"Visual gap between frames {_format_boundaries(visual_gaps)}; "
+                    "this connection relies only on ARCore poses",
+                )
+            )
+
+        weak_percent = posed.get("weak_frames_percent")
+        if _finite_number(weak_percent) and weak_percent > MAX_WEAK_FRAMES_PERCENT:
+            warnings.append(
+                Reason(
+                    "posed_weak_frames",
+                    f"{weak_percent}% of photos have fewer than 50 3D points; "
+                    f"warning threshold is {MAX_WEAK_FRAMES_PERCENT}%",
+                )
+            )
+
+        reproj_px = posed.get("mean_reprojection_error_px")
+        if _finite_number(reproj_px) and reproj_px > MAX_REPROJECTION_PX:
+            warnings.append(
+                Reason(
+                    "posed_high_reprojection",
+                    f"Mean reprojection error is {reproj_px} px; "
+                    f"warning threshold is {MAX_REPROJECTION_PX} px",
+                )
+            )
 
     low_acceptance = queries >= MIN_TEST_PHOTOS and accepted * 100 < queries * MIN_ACCEPT_PERCENT
     if queries == 0:
@@ -94,7 +186,11 @@ def evaluate(summary: dict) -> Verdict:
         )
     decision = (
         "reject"
-        if real_parts > 1 or arcore_misaligned or low_acceptance
+        if real_parts > 1
+        or arcore_misaligned
+        or arcore_jump
+        or posed_inconsistent
+        or low_acceptance
         else "hold"
         if reasons
         else "publish"
