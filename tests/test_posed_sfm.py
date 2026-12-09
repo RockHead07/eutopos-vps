@@ -80,7 +80,9 @@ def _rodrigues(axis: np.ndarray, angle_rad: float) -> np.ndarray:
     return np.eye(3) + math.sin(angle_rad) * kx + (1.0 - math.cos(angle_rad)) * (kx @ kx)
 
 
-def _build_synthetic_corridor(tmp_path: Path, extra_inconsistent: int = 0):
+def _build_synthetic_corridor(
+    tmp_path: Path, extra_inconsistent: int = 0, rot_noise_deg: float = 1.0
+):
     import h5py
     import pycolmap
     from hloc.utils.io import names_to_pair
@@ -152,10 +154,10 @@ def _build_synthetic_corridor(tmp_path: Path, extra_inconsistent: int = 0):
         pt_idx_by_ref[name] = {int(pid): k for k, pid in enumerate(vis_ids)}
         base_kp_count[name] = len(vis_ids)
 
-        # Gangguan pose awal: RMS 5 cm translasi dan 1 derajat rotasi.
+        # Gangguan pose awal: RMS 5 cm translasi dan rot_noise_deg derajat rotasi.
         c_pert = c_true + rng.normal(0.0, 0.05 / math.sqrt(3.0), size=3)
         rot_axis = rng.normal(size=3)
-        r_pert = _rodrigues(rot_axis, math.radians(float(rng.normal(0.0, 1.0)))) @ r_true
+        r_pert = _rodrigues(rot_axis, math.radians(float(rng.normal(0.0, rot_noise_deg)))) @ r_true
         t_pert = -r_pert @ c_pert
         perturbed_poses[name] = (r_pert, t_pert)
 
@@ -308,6 +310,88 @@ def test_reconstruct_posed_clears_stale_submodels(tmp_path):
 
     assert (sfm_dir / "models").is_dir()
     assert list((sfm_dir / "models").iterdir()) == []
+
+
+def test_arcore_jumps_detects_teleport():
+    frames = []
+    for i in range(10):
+        x = 0.1 * i + (3.0 if i in (5, 6) else 0.0)
+        frames.append(
+            {
+                "file": f"images/{i:06d}.jpg",
+                "position": [x, 1.3, 0.0],
+                "t_ns": (i + 1) * 1_000_000_000,
+                "segment": 0,
+            }
+        )
+
+    res = posed_sfm.arcore_jumps(frames)
+
+    assert res["jump_count"] == 2
+    assert res["max_speed_mps"] > posed_sfm.MAX_ARCORE_SPEED_MPS
+    assert [(j["frame_a"], j["frame_b"]) for j in res["jumps"]] == [
+        ("000004.jpg", "000005.jpg"),
+        ("000006.jpg", "000007.jpg"),
+    ]
+
+
+def test_arcore_jumps_ignores_segment_boundary():
+    frames = [
+        {"file": "000001.jpg", "position": [0.0, 1.3, 0.0], "t_ns": 1_000_000_000, "segment": 0},
+        {"file": "000002.jpg", "position": [0.1, 1.3, 0.0], "t_ns": 2_000_000_000, "segment": 0},
+        {"file": "000003.jpg", "position": [5.1, 1.3, 0.0], "t_ns": 3_000_000_000, "segment": 1},
+        {"file": "000004.jpg", "position": [5.2, 1.3, 0.0], "t_ns": 4_000_000_000, "segment": 1},
+    ]
+
+    res = posed_sfm.arcore_jumps(frames)
+
+    assert res["jump_count"] == 0
+    assert res["jumps"] == []
+    assert res["max_speed_mps"] == pytest.approx(0.1)
+
+
+def test_arcore_jumps_skips_zero_dt():
+    # Dua frame dengan t_ns sama (walau jarak 5 m) dan satu frame dengan t_ns mundur.
+    frames = [
+        {"file": "000001.jpg", "position": [0.0, 1.3, 0.0], "t_ns": 2_000_000_000, "segment": 0},
+        {"file": "000002.jpg", "position": [5.0, 1.3, 0.0], "t_ns": 2_000_000_000, "segment": 0},
+        {"file": "000003.jpg", "position": [0.1, 1.3, 0.0], "t_ns": 1_000_000_000, "segment": 0},
+    ]
+
+    res = posed_sfm.arcore_jumps(frames)
+
+    assert res["jump_count"] == 0
+    assert res["jumps"] == []
+
+    # Tanpa t_ns atau segment -> skipped: no_timing.
+    no_timing = [{"file": "000001.jpg", "position": [0.0, 1.3, 0.0]}]
+    assert posed_sfm.arcore_jumps(no_timing) == {
+        "max_speed_mps": 0.0,
+        "jump_count": 0,
+        "jumps": [],
+        "skipped": "no_timing",
+    }
+
+
+def test_stats_report_shift_and_weak_frames_clean(tmp_path):
+    scene = _build_synthetic_corridor(tmp_path, rot_noise_deg=0.2)
+    sfm_dir = tmp_path / "sfm"
+
+    _, stats = posed_sfm.reconstruct_posed(
+        sfm_dir,
+        scene["image_dir"],
+        scene["pairs_path"],
+        scene["features_path"],
+        scene["matches_path"],
+        scene["refs"],
+        scene["perturbed_poses"],
+        scene["init_cam"],
+    )
+
+    assert stats["pose_shift_over_1m_count"] == 0
+    assert stats["pose_shift_over_1m_percent"] == 0.0
+    assert stats["weak_frames_count"] == 0
+    assert stats["weak_frames_percent"] == 0.0
 
 
 def _write_jpeg(path: Path, width: int, height: int) -> None:
@@ -485,6 +569,8 @@ def test_run_arcore_poses_uses_posed_and_falls_back_cleanly(tmp_path, monkeypatc
     assert summary_posed["posed"]["dropped_height"] == 1
     assert summary_posed["posed"]["added_spatial"] == 1
     assert summary_posed["posed"]["points3D"] == 250
+    assert summary_posed["posed"]["arcore_jumps"]["jump_count"] == 0
+    assert summary_posed["posed"]["arcore_jumps"]["skipped"] == "no_timing"
 
     # 2. Jalur fallback: satu pose hilang -> kembali ke SfM inkremental, cetak alasan ke stdout.
     out_fb = tmp_path / "out_fb"
