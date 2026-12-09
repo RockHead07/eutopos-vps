@@ -275,6 +275,8 @@ def align_capture(map_dir: Path) -> dict:
             "matched_frames": result["matched_frames"],
             "residual_median_m": median,
             "residual_max_m": result["residual_max_m"],
+            "residual_over_1m_count": result["residual_over_1m_count"],
+            "residual_over_1m_percent": result["residual_over_1m_percent"],
             "warnings": quick_align.warnings(result),
         }
         if median > quick_align.MAX_ARCORE_MEDIAN_RESIDUAL_M:

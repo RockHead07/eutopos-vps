@@ -217,6 +217,7 @@ function extractGateSummary(job: Job): GateSummary | null {
     return {
       decision: fromReport.decision,
       reasons: Array.isArray(fromReport.reasons) ? fromReport.reasons : [],
+      warnings: Array.isArray(fromReport.warnings) ? fromReport.warnings : undefined,
       queries: fromReport.queries ?? 0,
       accepted: fromReport.accepted ?? 0,
     };
@@ -332,6 +333,10 @@ export function derivePipelineGraph(input: DerivePipelineGraphInput): PipelineGr
 
   const reachedPastGate = status === "done" || publishFailedAtJobStage;
 
+  const gateWarningMessages = (gate?.warnings ?? []).map((w) => w.message);
+  const gateReasonAndWarningText =
+    [...(gate?.reasons.map((r) => r.message) ?? []), ...gateWarningMessages].join("; ") || null;
+
   for (let i = 0; i < CORE_STAGE_IDS.length; i++) {
     const id = CORE_STAGE_IDS[i];
     coreReasons[id] = null;
@@ -367,8 +372,7 @@ export function derivePipelineGraph(input: DerivePipelineGraphInput): PipelineGr
         if (id === "gate") {
           coreStates[id] = "failed";
           coreStatusCodes[id] = "rejected";
-          coreReasons[id] =
-            gate?.reasons.map((r) => r.message).join("; ") || firstErrorLine(job.error);
+          coreReasons[id] = gateReasonAndWarningText || firstErrorLine(job.error);
         } else {
           coreStates[id] = "done";
           coreStatusCodes[id] = "done";
@@ -429,15 +433,15 @@ export function derivePipelineGraph(input: DerivePipelineGraphInput): PipelineGr
       if (gate.decision === "publish") {
         coreStates.gate = "done";
         coreStatusCodes.gate = "gate_passed";
+        coreReasons.gate = gateWarningMessages.join("; ") || null;
       } else if (gate.decision === "hold") {
         coreStates.gate = "warn";
         coreStatusCodes.gate = "gate_held";
-        coreReasons.gate = gate.reasons.map((r) => r.message).join("; ") || null;
+        coreReasons.gate = gateReasonAndWarningText;
       } else if (gate.decision === "reject") {
         coreStates.gate = "failed";
         coreStatusCodes.gate = "rejected";
-        coreReasons.gate =
-          gate.reasons.map((r) => r.message).join("; ") || firstErrorLine(job.error);
+        coreReasons.gate = gateReasonAndWarningText || firstErrorLine(job.error);
       }
     } else {
       coreStates.gate = "legacy";
