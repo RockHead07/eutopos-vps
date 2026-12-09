@@ -288,6 +288,28 @@ def test_inconsistent_matches_do_not_triangulate(tmp_path):
             assert not img.points2D[k].has_point3D()
 
 
+def test_reconstruct_posed_clears_stale_submodels(tmp_path):
+    scene = _build_synthetic_corridor(tmp_path)
+    sfm_dir = tmp_path / "sfm"
+    stale = sfm_dir / "models" / "0"
+    stale.mkdir(parents=True)
+    (stale / "images.bin").write_bytes(b"stale")
+
+    posed_sfm.reconstruct_posed(
+        sfm_dir,
+        scene["image_dir"],
+        scene["pairs_path"],
+        scene["features_path"],
+        scene["matches_path"],
+        scene["refs"],
+        scene["perturbed_poses"],
+        scene["init_cam"],
+    )
+
+    assert (sfm_dir / "models").is_dir()
+    assert list((sfm_dir / "models").iterdir()) == []
+
+
 def _write_jpeg(path: Path, width: int, height: int) -> None:
     import cv2
 

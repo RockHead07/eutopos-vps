@@ -3,6 +3,7 @@
 import json
 import math
 import os
+import shutil
 import sqlite3
 from collections.abc import Sequence
 from pathlib import Path, PurePosixPath
@@ -218,8 +219,13 @@ def reconstruct_posed(
     from hloc import triangulation
 
     sfm_dir.mkdir(parents=True, exist_ok=True)
-    # spike/inspect_map.py memindai sfm/models untuk potongan tambahan (seperti hloc).
-    (sfm_dir / "models").mkdir(parents=True, exist_ok=True)
+    # Kosongkan sfm/models lama (bekas SfM inkremental) agar inspect_map.py hanya melihat 1 peta.
+    models_dir = sfm_dir / "models"
+    if models_dir.is_symlink() or models_dir.is_file():
+        models_dir.unlink()
+    elif models_dir.is_dir():
+        shutil.rmtree(models_dir)
+    models_dir.mkdir(parents=True, exist_ok=True)
     db_path = sfm_dir / "database.db"
     if db_path.exists():
         db_path.unlink()
