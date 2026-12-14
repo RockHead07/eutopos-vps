@@ -617,4 +617,10 @@ def posed_inputs(frames_path: Path, root: Path, refs: list[str]) -> tuple[dict |
         camera_id=1,
     )
     jumps = arcore_jumps([frame for _, frame in matched_frames])
-    return {"poses": poses, "centers": centers, "camera": camera, "arcore_jumps": jumps}, None
+    return {
+        "poses": poses,
+        "centers": centers,
+        "camera": camera,
+        "arcore_jumps": jumps,
+        "frames": dict(matched_frames),
+    }, None

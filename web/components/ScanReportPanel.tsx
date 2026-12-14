@@ -341,7 +341,14 @@ export function ScanReportPanel({ report }: { report: ScanReport | null | undefi
               }
             />
             {qual?.gate && (
-              <Item label={t("report.gate")} value={qual.gate.decision} />
+              <div className="sm:col-span-2 lg:col-span-3">
+                <Item
+                  label={t("report.gate")}
+                  value={qual.gate.decision}
+                  note={qual.gate.reasons?.map((reason) => reason.message).join(" ")}
+                  warn={qual.gate.warnings?.map((warning) => warning.message).join(" ")}
+                />
+              </div>
             )}
             {paramParts.length > 0 && (
               <div className="sm:col-span-2 lg:col-span-3">

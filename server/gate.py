@@ -8,6 +8,11 @@ MIN_PART_FRAMES = 10
 MAX_MISALIGNED_PERCENT = 5
 MAX_WEAK_FRAMES_PERCENT = 10
 MAX_REPROJECTION_PX = 2.0
+LOOP_CHECK_REJECTS = False
+MIN_LOOP_PAIRS = 10
+MAX_LOOP_YAW_DEG = 3.0
+WARN_LOOP_YAW_DEG = 7.0
+MIN_TEST_SPAN_FRACTION = 0.5
 
 
 def _finite_number(value) -> bool:
@@ -41,6 +46,42 @@ class Verdict:
     queries: int
     accepted: int
     warnings: tuple[Reason, ...] = ()
+
+
+def _loop_reasons(check: dict, reasons: list[Reason], warnings: list[Reason]) -> bool:
+    valid = check.get("valid")
+    median = check.get("median_yaw_deg")
+    p90 = check.get("p90_yaw_deg")
+    if not isinstance(valid, int) or isinstance(valid, bool) or valid < 0:
+        return False
+    if valid < MIN_LOOP_PAIRS:
+        warnings.append(
+            Reason(
+                "no_loop_evidence",
+                f"Only {valid} visual loop pairs were verified. At least {MIN_LOOP_PAIRS} are "
+                "needed to check drift. Return to previously scanned areas.",
+            )
+        )
+    if valid and _finite_number(p90) and p90 > WARN_LOOP_YAW_DEG:
+        warnings.append(
+            Reason(
+                "loop_drift",
+                f"Visual loop yaw error reaches {p90:.2f} degrees at the 90th percentile. "
+                "Check the return path for drift.",
+            )
+        )
+    if valid >= MIN_LOOP_PAIRS and _finite_number(median) and median > MAX_LOOP_YAW_DEG:
+        target = reasons if LOOP_CHECK_REJECTS else warnings
+        target.append(
+            Reason(
+                "loop_inconsistent",
+                f"ARCore rotation disagrees with the photos. Median yaw error is {median:.2f} "
+                f"degrees over {valid} pairs (limit {MAX_LOOP_YAW_DEG} degrees). "
+                "The map may be bent. Check for doubled walls in the 3D view.",
+            )
+        )
+        return LOOP_CHECK_REJECTS
+    return False
 
 
 def evaluate(summary: dict) -> Verdict:
@@ -91,6 +132,7 @@ def evaluate(summary: dict) -> Verdict:
 
     arcore_jump = False
     posed_inconsistent = False
+    loop_inconsistent = False
     run = summary.get("run")
     posed = (
         run.get("posed") if isinstance(run, dict) and run.get("mapper") == "arcore_posed" else None
@@ -166,6 +208,20 @@ def evaluate(summary: dict) -> Verdict:
                 )
             )
 
+        loop = posed.get("loop_check")
+        if isinstance(loop, dict):
+            loop_inconsistent = _loop_reasons(loop, reasons, warnings)
+
+    span = inspect.get("test_span_fraction")
+    if _finite_number(span) and 0 <= span < MIN_TEST_SPAN_FRACTION:
+        warnings.append(
+            Reason(
+                "test_photos_clustered",
+                f"Accepted test photos span {span:.1%} of the route's main axis. "
+                "Take test photos along the route, including its far end.",
+            )
+        )
+
     low_acceptance = queries >= MIN_TEST_PHOTOS and accepted * 100 < queries * MIN_ACCEPT_PERCENT
     if queries == 0:
         reasons.append(Reason("no_test_photos", "No test photos were provided"))
@@ -190,6 +246,7 @@ def evaluate(summary: dict) -> Verdict:
         or arcore_misaligned
         or arcore_jump
         or posed_inconsistent
+        or loop_inconsistent
         or low_acceptance
         else "hold"
         if reasons

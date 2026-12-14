@@ -20,6 +20,7 @@ import time
 from pathlib import Path
 
 import h5py
+import loop_check
 import posed_sfm
 import pycolmap
 from env_info import env
@@ -346,6 +347,15 @@ def main():
             **(pair_stats or {}),
             **recon_stats,
             "arcore_jumps": posed_data["arcore_jumps"],
+            "loop_check": timed(
+                t_map,
+                "loop_check",
+                loop_check.check,
+                posed_data["frames"],
+                feats_global,
+                feats,
+                matches,
+            ),
         }
     else:
         # Satu ponsel = satu kamera (intrinsik dibagi, sesuai panduan COLMAP). Campuran: otomatis.
