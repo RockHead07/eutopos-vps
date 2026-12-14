@@ -978,6 +978,24 @@ iframe { width: 100%; height: min(70vh, 640px); border: 0; border-radius: var(--
   --plot-bg: var(--canvas);
   --finder-shadow-dark: rgba(0, 0, 0, 0.55);
   --finder-shadow-light: rgba(255, 255, 255, 0.06);
+  /* Ulangi alias semantik agar kontainer .dark bersarang (seperti /nav/) tetap gelap saat tema browser terang. */
+  --background: var(--canvas);
+  --foreground: var(--ink);
+  --card-foreground: var(--ink);
+  --popover: var(--card);
+  --popover-foreground: var(--ink);
+  --primary: var(--forest);
+  --primary-foreground: var(--card);
+  --secondary: var(--mist);
+  --secondary-foreground: var(--ink);
+  --muted: var(--idle-bg);
+  --muted-foreground: var(--slate);
+  --accent: var(--mist);
+  --accent-foreground: var(--ink);
+  --destructive: var(--bad-fg);
+  --border: var(--line);
+  --input: var(--field);
+  --ring: var(--forest);
   color-scheme: dark;
 }
 

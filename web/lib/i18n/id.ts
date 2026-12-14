@@ -1249,4 +1249,12 @@ export const id: Record<TranslationKey, string> = {
   "arNav.debugOccluderView": "Lihat penghalang",
   "arNav.debugPoint": "Titik ground truth",
   "arNav.debugGroundTruth": "Saya berdiri di titik ini",
+  // Layar fallback perangkat tidak didukung (/nav/)
+  "arNav.fallback.title": "Navigasi AR belum tersedia di browser ini",
+  "arNav.fallback.body": "Navigasi AR saat ini hanya bisa dijalankan lewat Google Chrome di HP Android yang mendukung ARCore.",
+  "arNav.fallback.stepChrome": "Buka tautan ini di Google Chrome pada HP Android.",
+  "arNav.fallback.stepCamera": "Izinkan akses kamera saat diminta.",
+  "arNav.fallback.retry": "Coba periksa ulang",
+  "arNav.fallback.stillUnsupported": "Browser ini masih belum mendukung AR.",
+  "arNav.fallback.ios": "iPhone dan iPad belum didukung.",
 };
