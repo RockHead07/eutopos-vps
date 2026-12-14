@@ -51,6 +51,19 @@ def centers(model) -> dict[int, np.ndarray]:
     }
 
 
+def span_fraction(map_centers, accepted_centers) -> float | None:
+    """Rentang foto uji yang diterima pada sumbu utama model, dibatasi ujung lintasan."""
+    if len(map_centers) < 2 or not len(accepted_centers):
+        return None
+    points = np.asarray(map_centers, dtype=float)
+    axis = np.linalg.svd(points - points.mean(axis=0), full_matrices=False)[2][0]
+    path = points @ axis
+    if np.ptp(path) < 1e-9:
+        return None
+    projected = np.clip(np.asarray(accepted_centers) @ axis, path.min(), path.max())
+    return float(np.ptp(projected) / np.ptp(path))
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("run_dir", type=Path, nargs="?", help="folder kp*-r* keluaran run.py")
@@ -105,6 +118,10 @@ def main():
     print(f"\nditerima layanan: {accepted}/{rows} query")
     if a.json:
         summary = {"parts": part_rows, "queries": rows, "accepted": accepted}
+        summary["test_span_fraction"] = span_fraction(
+            [im.cam_from_world().inverse().translation for im in main_model.images.values()],
+            [c for _, c, inl in located if inl >= MIN_INLIERS],
+        )
         a.json.write_text(json.dumps({**summary, "min_inliers": MIN_INLIERS}), encoding="utf-8")
     if a.html:
         save_html(a.html, main_model, located, a.plotly_url)
