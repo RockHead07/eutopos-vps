@@ -8,6 +8,7 @@ MIN_PART_FRAMES = 10
 MAX_MISALIGNED_PERCENT = 5
 MAX_WEAK_FRAMES_PERCENT = 10
 MAX_REPROJECTION_PX = 2.0
+LOOP_CHECK_REJECTS = False
 MIN_LOOP_PAIRS = 10
 MAX_LOOP_YAW_DEG = 3.0
 WARN_LOOP_YAW_DEG = 7.0
@@ -70,14 +71,16 @@ def _loop_reasons(check: dict, reasons: list[Reason], warnings: list[Reason]) ->
             )
         )
     if valid >= MIN_LOOP_PAIRS and _finite_number(median) and median > MAX_LOOP_YAW_DEG:
-        reasons.append(
+        target = reasons if LOOP_CHECK_REJECTS else warnings
+        target.append(
             Reason(
                 "loop_inconsistent",
-                f"Median yaw error across {valid} visual loop pairs is {median:.2f} degrees "
-                f"(limit {MAX_LOOP_YAW_DEG} degrees). Rescan with shorter loops.",
+                f"ARCore rotation disagrees with the photos. Median yaw error is {median:.2f} "
+                f"degrees over {valid} pairs (limit {MAX_LOOP_YAW_DEG} degrees). "
+                "The map may be bent. Check for doubled walls in the 3D view.",
             )
         )
-        return True
+        return LOOP_CHECK_REJECTS
     return False
 
 

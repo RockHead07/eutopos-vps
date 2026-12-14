@@ -63,17 +63,17 @@ def test_candidates_use_global_scores_strict_time_gap_and_no_position():
     assert loop_check.candidate_pairs(frames, desc, k=1) == expected
 
 
-def evaluate(check):
+def evaluate(check, queries=5, accepted=5):
     return gate.evaluate(
         {
             "run": {"mapper": "arcore_posed", "posed": {"loop_check": check}},
-            "inspect": {"queries": 5, "accepted": 5},
+            "inspect": {"queries": queries, "accepted": accepted},
         }
     )
 
 
-@pytest.mark.parametrize("yaw, decision", [(0, "publish"), (9, "reject")])
-def test_return_trip_loop_from_hdf5(tmp_path, yaw, decision):
+@pytest.mark.parametrize("yaw", [0, 9])
+def test_return_trip_loop_from_hdf5(tmp_path, yaw):
     n = 32
     frames = {}
     paths = [tmp_path / p for p in ("global.h5", "features.h5", "matches.h5")]
@@ -108,8 +108,30 @@ def test_return_trip_loop_from_hdf5(tmp_path, yaw, decision):
     assert check["median_yaw_deg"] == pytest.approx(yaw, abs=0.5)
     assert check["p90_error_deg"] == pytest.approx(yaw, abs=0.5)
     verdict = evaluate(check)
+    assert verdict.decision == "publish"
+    assert verdict.reasons == ()
+    expected = ["loop_drift", "loop_inconsistent"] if yaw else []
+    assert [w.code for w in verdict.warnings] == expected
+
+
+def test_loop_inconsistent_rejects_when_promoted(monkeypatch):
+    monkeypatch.setattr(gate, "LOOP_CHECK_REJECTS", True)
+    verdict = evaluate({"valid": 32, "median_yaw_deg": 9.0, "p90_yaw_deg": 9.0})
+    assert verdict.decision == "reject"
+    assert [r.code for r in verdict.reasons] == ["loop_inconsistent"]
+    assert [w.code for w in verdict.warnings] == ["loop_drift"]
+
+
+@pytest.mark.parametrize(
+    "queries, accepted, decision, reason",
+    [(4, 4, "hold", "too_few_test_photos"), (10, 6, "reject", "low_acceptance")],
+)
+def test_loop_warning_preserves_other_decisions(queries, accepted, decision, reason):
+    check = {"valid": 32, "median_yaw_deg": 9.0, "p90_yaw_deg": 9.0}
+    verdict = evaluate(check, queries, accepted)
     assert verdict.decision == decision
-    assert [r.code for r in verdict.reasons] == (["loop_inconsistent"] if yaw else [])
+    assert [r.code for r in verdict.reasons] == [reason]
+    assert [w.code for w in verdict.warnings] == ["loop_drift", "loop_inconsistent"]
 
 
 def test_one_way_without_matches_warns_and_does_not_reject(tmp_path):
