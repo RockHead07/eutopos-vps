@@ -484,10 +484,9 @@ export function PipelineStageIndicator({
     const node = model.nodes[id];
     const isSelected = selectedId === id;
     const iconRef = iconRefs[id];
-    const startIcon = () => {
-      if (!motionPaused) iconRef.current?.startAnimation();
-    };
-    const stopIcon = () => iconRef.current?.stopAnimation();
+    const interactive = !motionPaused && node.state !== "active";
+    const startIcon = interactive ? () => iconRef.current?.startAnimation() : undefined;
+    const stopIcon = interactive ? () => iconRef.current?.stopAnimation() : undefined;
     const ports = wireGeom.activePorts[id] ?? [];
     const title = nodeTitle(id, t);
     const statusLabel = translateStatusCode(node, t);
