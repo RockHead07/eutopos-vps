@@ -37,6 +37,8 @@ export const id: Record<TranslationKey, string> = {
   "editor3d.mapset.leakyObstacle": "{name} belum menutup {area} m² di {label}. Salin penghalang ini ke peta itu.",
   "editor3d.mapset.areaRouteNote": "Uji ini hanya memakai peta ini. Uji rute lintas peta ada di susunan peta.",
   "editor3d.mapset.memberLimit": "Batas jumlah anggota tercapai",
+  "editor3d.mapset.roomsNeedBake": "Area jalan belum terbit. Terbitkan dari mode sunting anggota.",
+  "editor3d.mapset.roomsScan": "Masih memakai area jalan hasil pemindaian. Pakai mesh di mode sunting anggota.",
   // Status MapSet
   "editor3d.mapset.freshness.no_published_version": "Belum ada versi terbit",
   "editor3d.mapset.freshness.no_alignment": "Belum ada alignment",

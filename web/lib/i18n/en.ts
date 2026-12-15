@@ -33,6 +33,8 @@ export const en = {
   "editor3d.mapset.leakyObstacle": "{name} does not block {area} m² in {label}. Copy this obstacle to that map.",
   "editor3d.mapset.areaRouteNote": "This test only uses this map. Cross-map route testing is in the map layout.",
   "editor3d.mapset.memberLimit": "Member limit reached",
+  "editor3d.mapset.roomsNeedBake": "Walkable area not published. Publish it in the member editor.",
+  "editor3d.mapset.roomsScan": "Still using the scan walkable area. Switch to mesh in the member editor.",
   // Status MapSet
   "editor3d.mapset.freshness.no_published_version": "No published version",
   "editor3d.mapset.freshness.no_alignment": "Missing alignment",

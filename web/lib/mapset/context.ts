@@ -4,6 +4,7 @@ import { publishSummary } from "../navbake/editorLogic.ts";
 import type { NavObjectData } from "../navbake/types.ts";
 import { cellOn } from "../walkable.ts";
 import { applyPose, composePose, inversePose, wrapYaw, type Pose4 } from "./pose.ts";
+import { hasChange, roomChange } from "./rooms.ts";
 
 export const SAME_FLOOR_M = 1.0;
 export const LEAK_MIN_M2 = 0.1;
@@ -73,9 +74,5 @@ export function leakyObstacles(objects: ReadonlyMap<string, NavObjectData>, floo
 export function unpublished(grid: NavGrid, rooms: Room[], published: MapSetAssets["walkable"]): boolean {
   const summary = publishSummary(published, grid);
   if (summary.kind !== "diff" || summary.added || summary.removed) return true;
-  const targets = new Map(published?.targets?.map(target => [target.id, target]));
-  return targets.size !== rooms.length || rooms.some(room => {
-    const target = targets.get(`R${room.id}`);
-    return !target || target.name !== room.name || target.x !== room.x || target.y !== room.y;
-  });
+  return hasChange(roomChange(rooms, published));
 }
