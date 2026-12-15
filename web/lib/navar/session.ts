@@ -261,7 +261,8 @@ export function createNavSession(opts: {
         if (destroyed) return;
         const mesh = work.measure("penghalang", () => {
           const mesh = parseEocc(data);
-          occlusion.show(mesh);
+          occlusion.setVisible(new Set(["v1"]));
+          occlusion.add("v1", mesh, { yawDeg: 0, translation: [0, 0, 0] });
           return mesh;
         });
         record({ time: new Date().toISOString(), mode: "penghalang", status: "dimuat", triangles: mesh.indices.length / 3 });
