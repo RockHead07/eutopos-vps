@@ -407,3 +407,9 @@ def test_mapset_assets_keep_member_without_mesh_and_reject_outside_maps(
     assert result.status_code == 200, result.text
     assert result.json()["mesh"] == {"available": False, "sha256": None}
     assert client.get(f"{url}/mesh.glb?version_id={version_id}").status_code == 404
+
+
+def test_preview_unknown_map_set_is_404(client):
+    response = client.get("/api/map-sets/999/nav")
+    assert response.status_code == 404
+    assert response.json()["detail"] == "map set not found"

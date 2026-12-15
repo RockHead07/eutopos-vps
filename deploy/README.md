@@ -108,6 +108,8 @@ Bobot model (MegaLoc 915 MB, ALIKED, LightGlue) diunduh saat pertama menyala dan
 
 ### Lokalisasi MapSet (opsional)
 
+Area jalan dan objek tiap anggota bisa disunting langsung dari editor MapSet. Masalah gabungan serta uji rute lintas peta dapat diperiksa di sana sebelum mode MapSet dinyalakan.
+
 1. Siapkan MapSet dengan slug unik di antara semua gedung dan anggota dengan peta terbit,
    penyelarasan serta pose yang berlaku. Di `deploy/.env`, isi `EUTOPOS_MAPSET` dengan slug.
    Tetapkan `EUTOPOS_AREA` ke ID area induk untuk klien v1. V1 tetap mengikuti variabel ini.

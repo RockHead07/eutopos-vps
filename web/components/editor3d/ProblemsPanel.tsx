@@ -4,18 +4,26 @@ import type { NavCheck } from "@/lib/api";
 import { useFormatNumber, useT } from "@/lib/i18n";
 import type { Problem } from "@/lib/navbake/editorLogic";
 
-export function ProblemsPanel({ check, problems, onFocus }: {
+export type ExtraProblem = {
+  key: string;
+  text: string;
+  onFocus(): void;
+};
+
+export function ProblemsPanel({ check, problems, extra, onFocus }: {
   check?: NavCheck;
   problems: Problem[];
+  extra?: ExtraProblem[];
   onFocus(problem: Problem): void;
 }) {
   const t = useT();
   const format = useFormatNumber();
-  if (!problems.length) {
+  const total = problems.length + (extra?.length ?? 0);
+  if (!total) {
     return <p className="text-muted-foreground">{t(check ? "editor3d.ui.noProblems" : "editor3d.ui.checkPending")}</p>;
   }
   return (
-    <ul aria-label={t("editor3d.ui.problems", { count: format(problems.length) })}>
+    <ul aria-label={t("editor3d.ui.problems", { count: format(total) })}>
       {problems.map((problem, index) => {
         const issue = check?.room_issues[index];
         const label = problem.kind === "island"
@@ -33,6 +41,15 @@ export function ProblemsPanel({ check, problems, onFocus }: {
           </li>
         );
       })}
+      {extra?.map((item) => (
+        <li key={item.key} className="editor-problem">
+          <span className="editor-problem-dot" aria-hidden="true" data-level="warning" />
+          <span>{item.text}</span>
+          <Button variant="ghost" size="sm" onClick={item.onFocus}>
+            <Crosshair aria-hidden="true" />{t("editor3d.ui.focusProblem")}
+          </Button>
+        </li>
+      ))}
     </ul>
   );
 }

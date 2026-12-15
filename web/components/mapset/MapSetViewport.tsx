@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import * as pc from "playcanvas";
 import { Button } from "@/components/ui/button";
 import { EditorCameraControls } from "@/components/editor3d/EditorCameraControls";
-import type { MapSetGrid, NavLinkData, RegistrationFrame } from "@/lib/api";
+import type { XY, MapSetGrid, NavLinkData, RegistrationFrame } from "@/lib/api";
 import { useT, type TranslationKey } from "@/lib/i18n";
 import { applyPose, dragReleased, poseFromPlayCanvas, poseToPlayCanvas, rotateAboutPivot, type Pose4, type Vec3 } from "@/lib/mapset/pose";
 import { endpointToM } from "@/lib/mapset/links";
@@ -28,8 +28,10 @@ export type MemberView = {
   walkable?: { grid: MapSetGrid; bits: Uint8Array } | null;
   floorZ?: number | null;
 };
-export type MapSetTool = "select" | "move" | "rotate" | "link";
+export type MapSetTool = "select" | "move" | "rotate" | "link" | "route";
 type Props = {
+  route?: { points: XY[]; start: Vec3; floorZ: number };
+  focus?: Vec3;
   members: MemberView[];
   links: NavLinkData[];
   frames: RegistrationFrame[] | null;
@@ -148,12 +150,13 @@ export function MapSetViewport(props: Props) {
   const t = useT();
   const canvas = useRef<HTMLCanvasElement>(null);
   const holder = useRef<HTMLDivElement>(null);
-  const scene = useRef<{ sync(): void; fit(): void }>(null);
+  const scene = useRef<{ sync(): void; fit(): void; focus(point: Vec3): void }>(null);
   const current = useRef(props);
   current.current = props;
   const [error, setError] = useState<TranslationKey | null>(null);
 
   useEffect(() => { scene.current?.sync(); }, [props]);
+  useEffect(() => { if (props.focus) scene.current?.focus(props.focus); }, [props.focus]);
 
   useEffect(() => {
     const node = canvas.current, container = holder.current;
@@ -332,13 +335,25 @@ export function MapSetViewport(props: Props) {
             const member = areaViews.get(link[end].area_id);
             const node = nodes[end];
             node.enabled = !!member?.visible;
-            node.render!.meshInstances[0].pick = tool !== "link";
+            node.render!.meshInstances[0].pick = tool !== "link" && tool !== "route";
             if (member && dragging?.entity !== node) position(node, endpointToM(link[end], member.pose));
           }
         }
       }
 
+      const pathColor = new pc.Color(0.1, 0.38, 1);
+      const point = (x: number, y: number, z: number) => buildingToPlayCanvas(new pc.Vec3(x, y, z));
       engine.on("update", () => {
+        const route = current.current.route;
+        if (route) {
+          const { start: [x, y], points } = route;
+          const z = route.floorZ + 0.05;
+          engine.drawLine(point(x - 0.2, y, z), point(x + 0.2, y, z), pathColor, false);
+          engine.drawLine(point(x, y - 0.2, z), point(x, y + 0.2, z), pathColor, false);
+          for (let i = 1; i < points.length; i++) {
+            engine.drawLine(point(...points[i - 1], z), point(...points[i], z), pathColor, false);
+          }
+        }
         for (const { a, b } of linkNodes.values()) {
           if (a.enabled && b.enabled) engine.drawLine(a.getPosition(), b.getPosition(), linkColor);
         }
@@ -465,7 +480,7 @@ export function MapSetViewport(props: Props) {
             if (record?.root.enabled && !record.view?.locked && record.instances.size > 0) {
               next = { entity: record.root, mode: tool, selection: selected };
             }
-          } else if (canEdit && tool !== "link" && selected?.kind === "link" && selected.end) {
+          } else if (canEdit && tool !== "link" && tool !== "route" && selected?.kind === "link" && selected.end) {
             const entity = linkNodes.get(selected.linkId)?.[selected.end];
             if (entity?.enabled) next = { entity, mode: "move", selection: { ...selected, end: selected.end } };
           }
@@ -502,10 +517,11 @@ export function MapSetViewport(props: Props) {
           if (disposed) return;
           const id = hit instanceof pc.MeshInstance ? hits.get(hit) : undefined;
           const end = hit instanceof pc.MeshInstance ? linkHits.get(hit) : undefined;
-          if (current.current.tool === "link") {
-            if (!current.current.canEdit || id === undefined) return;
+          const tool = current.current.tool;
+          if (tool === "route" || tool === "link") {
+            if ((tool === "link" && !current.current.canEdit) || id === undefined) return;
             const point = await reader.getWorldPointAsync(x, y);
-            if (disposed || !point || current.current.tool !== "link") return;
+            if (disposed || !point || current.current.tool !== tool) return;
             const g = playCanvasToBuilding(point);
             current.current.onPick(id, [g.x, g.y, g.z]);
           } else {
@@ -559,7 +575,14 @@ export function MapSetViewport(props: Props) {
         node.removeEventListener("lostpointercapture", cancelDrag);
         window.removeEventListener("blur", cancelDrag);
       };
-      scene.current = { sync, fit };
+      scene.current = {
+        sync,
+        fit,
+        focus: ([x, y, z]) => {
+          const target = point(x, y, z);
+          controls.reset(target, target.clone().add(new pc.Vec3(1.8, 5, 2.4)));
+        },
+      };
       sync();
       engine.start();
     } catch {

@@ -708,13 +708,14 @@ export type MapSetDetail = {
 };
 export type MapSetSummary = { id: number; slug: string; name: string; origin_area_id: string; entry_count: number };
 export type MapSetGrid = Pick<WalkableData, "cell_m" | "origin" | "width" | "height" | "bits">;
+export type MapSetNav = { skipped: { area_id: string; label: string; reason: string }[] } & Record<string, unknown>;
 export type MapSetAssets = {
   map_version_id: number | null;
   mesh: { available: boolean; sha256: string | null };
   floor_z: number | null;
   rooms: Room[];
   objects: NavObjectData[];
-  walkable: MapSetGrid | null;
+  walkable: (MapSetGrid & { targets?: { id: string; name: string; x: number; y: number }[] }) | null;
 };
 export type AreaMapSet = { id: number; slug: string; name: string; entry_id: number; is_origin: boolean };
 export type LinkEndpoint = { area_id: string; x: number; y: number; z: number };
@@ -730,6 +731,7 @@ const mapsetEntry = (id: number) => `/api/map-set-entries/${id}`;
 const mapsetPose = (id: number) => `/api/map-set-poses/${id}`;
 const mapsetLink = (id: number) => `/api/map-set-links/${id}`;
 export const mapsetApi = {
+  nav: (id: number) => call<MapSetNav>(`${mapset(id)}/nav`),
   list: (buildingId: number) => call<MapSetSummary[]>(mapsetBuilding(buildingId)),
   create: (buildingId: number, body: { slug: string; name: string; origin_area_id: string; origin_label: string }) =>
     call<MapSetDetail>(mapsetBuilding(buildingId), post(body)),
@@ -744,8 +746,8 @@ export const mapsetApi = {
     method: "PUT", body: JSON.stringify({ ...pose, revision }),
   }),
   poses: (entryId: number) => call<MapSetPose[]>(`${mapsetEntry(entryId)}/poses`),
-  assets: (entryId: number, signal: AbortSignal) =>
-    call<MapSetAssets>(`${mapsetEntry(entryId)}/assets`, { signal }),
+  assets: (entryId: number, signal?: AbortSignal) =>
+    call<MapSetAssets>(`${mapsetEntry(entryId)}/assets`, signal ? { signal } : undefined),
   meshUrl: (entryId: number, versionId: number, sha: string) =>
     `${mapsetEntry(entryId)}/mesh.glb?version_id=${versionId}&sha=${encodeURIComponent(sha)}`,
   applyPose: (poseId: number, revision: number) => call<MapSetEntry>(`${mapsetPose(poseId)}/apply`, post({ revision })),
