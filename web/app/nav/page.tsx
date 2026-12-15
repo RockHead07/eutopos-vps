@@ -1,6 +1,6 @@
 "use client";
 
-// Navigasi AR untuk uji fungsional (kerangka): daftar tujuan polos dari /navgraph area aktif, lalu sesi WebXR.
+// Navigasi AR untuk uji fungsional (kerangka): daftar tujuan dari MapSet atau /navgraph, lalu sesi WebXR.
 // Halaman dan API berada di origin yang sama, jadi sesi Cloudflare Access browser ikut terbawa (tanpa token di sini).
 // Tidak masuk menu dashboard; dibuka lewat tautan langsung /nav/. ?preview=1 menambah pratinjau 3D tanpa AR (desktop)
 // untuk memeriksa pin, chevron, dan minimap dengan peta dan rute asli; previewFrom=<nama POI> memilih titik kamera.
@@ -8,28 +8,22 @@ import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { UnsupportedDeviceScreen } from "@/components/nav/UnsupportedDeviceScreen";
 import { useT } from "@/lib/i18n";
-import type { NavGraph, NavSession, NavState, NavTarget } from "@/lib/navar/session";
+import type { NavSession, NavState } from "@/lib/navar/session";
+import { loadNavModel, type NavModel, type NavTarget } from "@/lib/navcore/navModel";
 import { type ArSupport, checkWebXrArSupport } from "@/lib/navcore/support";
 import { NavLogPanel } from "./log-panel";
-
-type Loaded = { graph: NavGraph; targets: NavTarget[] } | "error" | null;
-
-function targetsOf(graph: NavGraph): NavTarget[] {
-  const raw = (graph.walkable as { targets?: unknown } | undefined)?.targets;
-  if (!Array.isArray(raw)) return [];
-  return raw
-    .filter((t): t is NavTarget => typeof t?.name === "string" && t.name.length > 0 &&
-      Number.isFinite(t?.x) && Number.isFinite(t?.y))
-    .map((t) => ({ id: t.id, name: t.name, x: t.x, y: t.y }))
-    .sort((a, b) => a.name.localeCompare(b.name, "id"));
-}
 
 export default function NavPage() {
   const t = useT();
   const [arSupport, setArSupport] = useState<ArSupport>("checking");
   const [retrying, setRetrying] = useState(false);
   const [retryAttempted, setRetryAttempted] = useState(false);
-  const [loaded, setLoaded] = useState<Loaded>(null);
+  const [loaded, setLoaded] = useState<NavModel | null>(null);
+  const [loadError, setLoadError] = useState<"arNav.mapLoading" | "arNav.loadError" | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  const [floorId, setFloorId] = useState<string | null>(null);
+  const floorRef = useRef<string | null>(null);
+  const hasFloor = floorId !== null;
   const [target, setTarget] = useState<NavTarget | null>(null);
   const [nav, setNav] = useState<NavState | null>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -72,29 +66,42 @@ export default function NavPage() {
   useEffect(() => {
     if (arSupport !== "supported") return;
     let cancelled = false;
-    fetch("/navgraph")
-      .then((response) => (response.ok ? response.json() : Promise.reject(new Error(String(response.status)))))
-      .then((graph: NavGraph) => {
-        if (!cancelled) setLoaded({ graph, targets: targetsOf(graph) });
+    const query = new URLSearchParams(window.location.search);
+    void loadNavModel(fetch, query.get("mapset") === "off")
+      .then(model => {
+        if (cancelled) return;
+        const initial = model.floors.length === 1 ? model.floors[0].floorId : null;
+        floorRef.current = initial;
+        setFloorId(initial);
+        setLoaded(model);
       })
-      .catch(() => {
-        if (!cancelled) setLoaded("error");
+      .catch((error: Error) => {
+        if (!cancelled) setLoadError(error.message === "http_503" ? "arNav.mapLoading" : "arNav.loadError");
       });
     return () => {
       cancelled = true;
     };
-  }, [arSupport]);
+  }, [arSupport, attempt]);
+
+  // Ganti lantai tanpa menghancurkan sesi WebXR. Impor dinamis membaca pilihan terakhir.
+  function chooseFloor(id: string) {
+    floorRef.current = id;
+    setFloorId(id);
+    setTruthPoint("");
+    setDebugMessage("");
+    sessionRef.current?.setFloor(id);
+  }
 
   // Satu sesi PlayCanvas per tujuan. Modul AR dimuat dinamis supaya build statis tidak menyentuh WebGL atau WebXR.
   useEffect(() => {
-    if (!target || !loaded || loaded === "error") return;
+    if (!target || !loaded || !hasFloor) return;
     const canvas = canvasRef.current, overlay = overlayRef.current;
     if (!canvas || !overlay) return;
     let cancelled = false;
     void import("@/lib/navar/session").then(({ createNavSession }) => {
-      if (cancelled) return;
+      if (cancelled || floorRef.current === null) return;
       sessionRef.current = createNavSession({
-        canvas, overlay, navgraph: loaded.graph, target, onState: setNav, minimap: minimapRef.current,
+        canvas, overlay, model: loaded, floorId: floorRef.current, target, onState: setNav, minimap: minimapRef.current,
       });
     });
     return () => {
@@ -103,13 +110,18 @@ export default function NavPage() {
       sessionRef.current = null;
       setNav(null);
     };
-  }, [target, loaded]);
+  }, [target, loaded, hasFloor]);
 
   const inAr = nav?.phase === "starting" || nav?.phase === "active";
-  const previewFrom = loaded && loaded !== "error" && target
-    ? loaded.targets.find((item) => item.name === previewFromName && item.name !== target.name)
-      ?? loaded.targets.find((item) => item.name !== target.name) ?? null
-    : null;
+  const floors = loaded?.floors ?? [];
+  const multiple = floors.length > 1;
+  const active = floors.find(f => f.floorId === floorId);
+  const destination = floors.find(f => f.floorId === target?.floorId);
+  const suggested = floors.find(f => f.floorId === nav?.suggestedFloorId);
+  const truth = active?.targets.find(t => t.key === truthPoint)
+    ?? (target && target.floorId === floorId ? target : active?.targets[0]);
+  const previewFrom = destination?.targets.find(item => item.name === previewFromName && item.key !== target?.key)
+    ?? destination?.targets.find(item => item.key !== target?.key);
   const phaseText = !target ? t("arNav.chooseTarget")
     : !nav || nav.phase === "checking" ? t("arNav.checking")
     : nav.phase === "unsupported" ? t("arNav.unsupported")
@@ -176,7 +188,7 @@ export default function NavPage() {
   return (
     <div role="main" className="dark min-h-dvh w-full bg-background text-foreground">
       {/* Kanvas baru per tujuan: PlayCanvas yang dihancurkan tidak memakai ulang konteks WebGL lamanya. */}
-      <canvas key={target?.name ?? "none"} ref={canvasRef} aria-hidden="true"
+      <canvas key={target?.key ?? "none"} ref={canvasRef} aria-hidden="true"
         className="pointer-events-none fixed inset-0 h-full w-full" />
       <div ref={overlayRef} className={inAr ? "fixed inset-0 z-50 p-3 pointer-events-none" : "hidden"}>
         {/* Minimap selalu ada di DOM supaya sesi bisa menggambar padanya sejak dibuat. */}
@@ -185,8 +197,24 @@ export default function NavPage() {
         {inAr && target && (
           <div className="pointer-events-auto max-w-sm rounded-lg bg-black/75 p-3 text-sm text-white">
             <button type="button" onClick={tapTitle} className="text-left text-base font-semibold">
-              {t("arNav.to", { name: target.name })}
+              {t("arNav.to", { name: target.label })}
             </button>
+            {multiple && active && destination && (
+              <div className="mt-2 space-y-2">
+                <p>{t("arNav.youAreOn", { floor: active.label })}</p>
+                {nav?.waitingForFloor && <p role="status">{t("arNav.goToFloor", { floor: destination.label })}</p>}
+                {suggested && <p role="status">{t("arNav.otherFloor", { floor: suggested.label })}</p>}
+                <div className="flex flex-wrap gap-2">
+                  {floors.filter(f => f !== active).map(f => (
+                    <Button key={f.floorId} className="h-auto min-h-11 max-w-full whitespace-normal"
+                      variant={nav?.waitingForFloor && f === destination ? "default" : "secondary"}
+                      onClick={() => chooseFloor(f.floorId)}>
+                      {t("arNav.imOnFloor", { floor: f.label })}
+                    </Button>
+                  ))}
+                </div>
+              </div>
+            )}
             <div className="mt-1 text-lg tabular-nums" role="status">
               {nav?.arrived ? t("arNav.arrived")
                 : nav?.distanceM != null ? t("arNav.distance", { m: nav.distanceM.toFixed(0) }) : ""}
@@ -210,14 +238,14 @@ export default function NavPage() {
                 <Button size="sm" variant="secondary" aria-pressed={debug.occluderView} onClick={() => toggleDebug("occluderView")}>
                   {t("arNav.debugOccluderView")}
                 </Button>
-                {loaded && loaded !== "error" && (
-                  <select aria-label={t("arNav.debugPoint")} value={truthPoint || target.name}
+                {active && truth && (
+                  <select aria-label={t("arNav.debugPoint")} value={truth.key}
                     onChange={(event) => setTruthPoint(event.target.value)} className="rounded bg-black/60 px-2 py-1 text-xs">
-                    {loaded.targets.map((item) => <option key={item.name} value={item.name}>{item.name}</option>)}
+                    {active.targets.map(item => <option key={item.key} value={item.key}>{item.label}</option>)}
                   </select>
                 )}
-                <Button size="sm" variant="secondary"
-                  onClick={() => setDebugMessage(sessionRef.current?.markGroundTruth(truthPoint || target.name) ?? "")}>
+                <Button size="sm" variant="secondary" disabled={!truth}
+                  onClick={() => truth && setDebugMessage(sessionRef.current?.markGroundTruth(truth) ?? "")}>
                   {t("arNav.debugGroundTruth")}
                 </Button>
                 {debugMessage && <p className="w-full text-xs opacity-90">{debugMessage}</p>}
@@ -243,27 +271,50 @@ export default function NavPage() {
         <h1 className="text-xl font-semibold">{t("arNav.title")}</h1>
         <p className="mt-1 text-sm text-muted-foreground">{t("arNav.subtitle")}</p>
 
-        {loaded === null && <p className="mt-4 text-sm">{t("arNav.loading")}</p>}
-        {loaded === "error" && <p className="mt-4 text-sm text-destructive">{t("arNav.loadError")}</p>}
-        {loaded && loaded !== "error" && loaded.targets.length === 0 && (
-          <p className="mt-4 text-sm">{t("arNav.noTargets")}</p>
+        {!loaded && !loadError && <p className="mt-4 text-sm">{t("arNav.loading")}</p>}
+        {loadError && (
+          <div className="mt-4 space-y-2">
+            <p className="text-sm text-destructive" role="alert">{t(loadError)}</p>
+            <Button variant="outline" onClick={() => { setLoadError(null); setAttempt(n => n + 1); }}>
+              {t("arNav.retry")}
+            </Button>
+          </div>
         )}
-        {loaded && loaded !== "error" && loaded.targets.length > 0 && (
-          <ul className="mt-4 divide-y rounded-md border">
-            {loaded.targets.map((item) => (
-              <li key={`${item.id ?? ""}-${item.name}`}>
-                <button type="button" onClick={() => setTarget(item)} aria-pressed={target?.name === item.name}
-                  className={`w-full px-3 py-3 text-left ${target?.name === item.name ? "bg-accent font-semibold" : ""}`}>
-                  {item.name}
-                </button>
-              </li>
-            ))}
-          </ul>
+        {multiple && (
+          <fieldset className="mt-4">
+            <legend className="text-sm font-medium">{t("arNav.whereAreYou")}</legend>
+            <div className="mt-2 flex flex-wrap gap-2">
+              {floors.map(f => (
+                <Button key={f.floorId} className="h-auto min-h-11 max-w-full whitespace-normal" aria-pressed={f === active}
+                  variant={f === active ? "default" : "outline"} onClick={() => chooseFloor(f.floorId)}>
+                  {f.label}
+                </Button>
+              ))}
+            </div>
+          </fieldset>
         )}
+        {loaded && !floors.length && <p className="mt-4 text-sm">{t("arNav.noTargets")}</p>}
+        {floors.map(f => (
+          <div key={f.floorId} className="mt-4">
+            {multiple && <h2 className="mb-2 text-sm font-semibold">{f.label}</h2>}
+            {f.targets.length === 0 ? <p className="text-sm">{t("arNav.noTargets")}</p> : (
+              <ul className="divide-y rounded-md border">
+                {f.targets.map(item => (
+                  <li key={item.key}>
+                    <button type="button" onClick={() => setTarget(item)} aria-pressed={target?.key === item.key}
+                      className={`w-full px-3 py-3 text-left ${target?.key === item.key ? "bg-accent font-semibold" : ""}`}>
+                      {item.label}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        ))}
 
         <div className="mt-4 flex flex-wrap gap-2">
           <Button disabled={nav?.phase !== "ready"} onClick={() => sessionRef.current?.start()}>{t("arNav.start")}</Button>
-          {previewEnabled && previewFrom && nav && (
+          {previewEnabled && previewFrom && nav && !nav.waitingForFloor && (
             <Button variant="outline" onClick={() => sessionRef.current?.preview(previewFrom)}>{t("arNav.preview")}</Button>
           )}
           {nav && nav.logEntries > 0 && (
