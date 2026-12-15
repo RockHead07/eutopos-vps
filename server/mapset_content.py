@@ -405,3 +405,84 @@ def setup_content(s, group, body, user):
         raise ValueError("unknown entry")
     s.flush()
     return {**read_content(s, group), "import": reports}
+
+
+def _owned(s, cls, key, group_id, *, optional=False):
+    row = s.get(cls, key)
+    if row is None and optional:
+        return None
+    if row is None or row.map_set_id != group_id:
+        raise Missing("content not found")
+    return row
+
+
+def _assign(s, group, op, user):
+    entry = _owned(s, MapSetEntry, _id(op.get("entry_id")), group.id)
+    if "floor_id" not in op or type(op.get("import_content", False)) is not bool:
+        raise ValueError("invalid assignment")
+    if op["floor_id"] is None:
+        entry.floor_id = None
+        return
+    floor = _owned(s, MapSetFloor, clean_id(op["floor_id"]), group.id)
+    if entry.floor_id is None and op.get("import_content"):
+        member = next(m for m in members_for(s, group) if m["entry_id"] == entry.id)
+        _import(s, entry, floor, member, user)
+    entry.floor_id = floor.id
+
+
+def _apply(s, group, op, user):
+    action = op.get("op")
+    if action == "assign":
+        _assign(s, group, op, user)
+        return
+    models = {
+        "floor": (MapSetFloor, clean_floor),
+        "poi": (MapSetPoi, clean_poi),
+        "object": (MapSetObject, clean_object),
+    }
+    kind = op.get("kind")
+    if action not in ("put", "delete") or not isinstance(kind, str) or kind not in models:
+        raise ValueError("invalid operation")
+    cls, clean = models[kind]
+    key = clean_id(op.get("id"))
+    row = _owned(s, cls, key, group.id, optional=action == "put")
+    if action == "delete":
+        if cls is MapSetFloor:
+            for child in (MapSetEntry, MapSetPoi, MapSetObject):
+                if (
+                    s.exec(select(child.id).where(child.floor_id == key).limit(1)).first()
+                    is not None
+                ):
+                    raise Conflict("floor still in use")
+            if len(_rows(s, MapSetFloor, group.id)) == 1:
+                raise Conflict("cannot delete last floor")
+        s.delete(row)
+        return
+    fields = clean(_dict(op.get("value")))
+    if cls is not MapSetFloor:
+        _owned(s, MapSetFloor, fields["floor_id"], group.id)
+    if row is None:
+        s.add(cls(id=key, map_set_id=group.id, **fields))
+    else:
+        row.sqlmodel_update(fields)
+
+
+def apply_ops(s, group, body, user):
+    ops = body.get("ops")
+    if not isinstance(ops, list) or not 1 <= len(ops) <= 200:
+        raise ValueError("expected 1 to 200 operations")
+    for i, op in enumerate(ops):
+        try:
+            _apply(s, group, _dict(op), user)
+            s.flush()
+        except ValueError as exc:
+            raise ValueError(f"ops[{i}]: {exc}") from exc
+
+    # Nama boleh bertukar dalam satu transaksi.
+    names = set()
+    for poi in _rows(s, MapSetPoi, group.id):
+        key = poi.floor_id, poi.name.casefold()
+        if key in names:
+            raise Conflict("duplicate poi name on floor")
+        names.add(key)
+    return {"revision": group.content_revision}

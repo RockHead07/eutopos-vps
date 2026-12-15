@@ -175,3 +175,127 @@ def test_setup_skips_stale_pose(building):
     assert member["floor_id"] == A and not member["usable"]
     assert not body["objects"]
     assert body["import"]["2"]["skipped"][0]["reason"] == member["reason"]
+
+
+def put(key=C, name="Lab", floor=A, **extra):
+    return dict(
+        op="put", kind="poi", id=key, value=dict(floor_id=floor, name=name, x=0.5, y=0.5, **extra)
+    )
+
+
+def remove(key, kind="poi"):
+    return dict(op="delete", kind=kind, id=key)
+
+
+def assign(entry, floor, **extra):
+    return dict(op="assign", entry_id=entry, floor_id=floor, **extra)
+
+
+def ops(c, *items, rev=1):
+    return c.post(URL + "/ops", json=dict(revision=rev, ops=items))
+
+
+def test_ops_replace_delete_restore(building):
+    c = building
+    assert ops(c, put()).status_code == 409
+    setup(c)
+    assert ops(c).status_code == 422
+    assert ops(c, *[put()] * 201).status_code == 422
+    assert ops(c, put(category="lab"), put(name="A")).json() == {"revision": 2}
+    assert c.get(URL).json()["pois"][0]["category"] == "other"
+    assert ops(c, remove(C), rev=2).json() == {"revision": 3}
+    assert ops(c, put(), rev=3).json() == {"revision": 4}
+    assert c.get(URL).json()["pois"][0]["id"] == C
+
+
+def test_ops_rollback_and_stale_revision(building):
+    c = building
+    setup(c)
+    r = ops(c, put(), put(D, "Bad", category="bad"))
+    assert r.status_code == 422 and "ops[1]" in r.json()["detail"]
+    data = c.get(URL).json()
+    assert data["revision"] == 1 and not data["pois"]
+    r = ops(c, put(), rev=0)
+    assert r.status_code == 409 and r.json()["detail"] == "stale revision"
+
+
+def test_ops_concurrent_sessions(building):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    c = building
+    setup(c)
+    start = Barrier(2)
+
+    def write(key):
+        start.wait(timeout=5)
+        return ops(c, put(key, key)).status_code
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert sorted(pool.map(write, [C, D], timeout=15)) == [200, 409]
+    data = c.get(URL).json()
+    assert len(data["pois"]) == 1 and data["revision"] == 2
+
+
+def test_ops_final_names_only(building):
+    c = building
+    setup(c)
+    assert ops(c, put(), put(D, "LAB")).status_code == 409
+    assert ops(c, put(), put(D, "B"), put(E, "LAB", B)).status_code == 200
+    assert ops(c, put(C, "B"), put(D, "Lab"), rev=2).status_code == 200
+    assert {p["id"]: p["name"] for p in c.get(URL).json()["pois"]} == {C: "B", D: "Lab", E: "LAB"}
+
+
+def box(floor=B):
+    return dict(
+        op="put",
+        id=F,
+        kind="object",
+        value=dict(
+            floor_id=floor,
+            name="Box",
+            role="ignore",
+            shape="box",
+            center=[4, 0.33, 1],
+            size=[1, 1, 3],
+            yaw_deg=90,
+        ),
+    )
+
+
+def test_ops_floor_guards_and_assignment(building):
+    c = building
+    setup(c)
+    drop = remove(B, "floor")
+    assert ops(c, drop).status_code == 409
+    assert ops(c, assign(3, None), put(floor=B), drop).status_code == 409
+    assert ops(c, assign(3, None), box(), drop).status_code == 409
+    assert ops(c, assign(3, None), drop).status_code == 200
+    assert ops(c, assign(1, None), assign(2, None), remove(A, "floor"), rev=2).status_code == 409
+    with Session(c.engine) as s:
+        s.add(room("third", "Old", 1, 2))
+        s.commit()
+    assert (
+        ops(
+            c, assign(3, A, import_content=True), assign(3, A, import_content=True), rev=2
+        ).status_code
+        == 200
+    )
+    assert len(c.get(URL).json()["pois"]) == 1
+
+
+def test_ops_other_set_hidden(building):
+    c = building
+    setup(c)
+    key = other_group(c)
+    data = setup_body()
+    data["floors"] = [dict(id=E, name="Other", order_index=0, entry_ids=[key])]
+    assert c.post("/api/map-sets/2/content/setup", json=data).status_code == 200
+    for op in [
+        assign(key, A),
+        assign(2, E),
+        put(floor=E),
+        remove(E, "floor"),
+        dict(op="put", kind="floor", id=E, value={"name": "X", "order_index": 0}),
+    ]:
+        assert ops(c, op).status_code == 404

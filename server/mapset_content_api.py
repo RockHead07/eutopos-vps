@@ -40,3 +40,9 @@ def get_content(group_id: int, user: uploads.User, s: uploads.DB) -> dict:
 def setup_content(group_id: int, body: dict, user: uploads.User, s: uploads.DB) -> dict:
     with _transaction(s, group_id, body, setup=True) as group:
         return content.setup_content(s, group, body, user)
+
+
+@router.post("/ops", dependencies=WRITE)
+def change_content(group_id: int, body: dict, user: uploads.User, s: uploads.DB) -> dict:
+    with _transaction(s, group_id, body) as group:
+        return content.apply_ops(s, group, body, user)
