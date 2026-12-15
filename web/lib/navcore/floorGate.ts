@@ -22,6 +22,13 @@ export function gateFix(model: NavModel, floorId: string, origin: FixOrigin): Fi
   return { ok: true, member };
 }
 
+// Pose di revisi baru bisa gagal uji tinggi terhadap lantai lama. Tetap minta muat ulang.
+// Jawaban gagal tanpa revisi (misalnya HTTP 503) tetap memakai pesan galat semula.
+export function gateAfterQuality(model: NavModel, floorId: string, origin: FixOrigin, qualityOk: boolean): FixGate | null {
+  if (!qualityOk && (origin.mapSetRevision === null || origin.mapSetRevision === model.mapSetRevision)) return null;
+  return gateFix(model, floorId, origin);
+}
+
 export function nextOtherFloor(previous: OtherFloor | null, gate: FixGate): OtherFloor | null {
   if (gate.ok) return null;
   const floorId = gate.member?.floorId;

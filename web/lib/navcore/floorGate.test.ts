@@ -75,3 +75,15 @@ test("hint prefers the last member on the active floor", () => {
   assert.equal(hintAreaId(model, "upper", null), "upper");
   assert.equal(hintAreaId(v1, "v1", "member"), null);
 });
+
+test("changed revision still requests reload when quality fails", async () => {
+  const { gateAfterQuality } = await import("./floorGate.ts");
+  const changed = { ...origin("origin"), mapSetRevision: "new" };
+  const gate = gateAfterQuality(model, "origin", changed, false);
+  assert.ok(gate && !gate.ok);
+  assert.equal(gate.reason, "peta_berubah");
+  assert.match(gateNote(gate, model), /muat ulang/);
+  assert.equal(gateAfterQuality(model, "origin", origin("upper"), false), null);
+  assert.equal(gateAfterQuality(model, "origin", { ...changed, mapSetRevision: null }, false), null);
+  assert.deepEqual(gateAfterQuality(model, "origin", origin("upper"), true), check("upper"));
+});

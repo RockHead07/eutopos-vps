@@ -16,7 +16,7 @@ import {
   type GuardResult, type JumpGuard, type Quality,
 } from "@/lib/navcore/guard";
 import { POI_PIN } from "@/lib/navcore/poi";
-import { gateFix, gateNote, hintAreaId, memberOf, nextOtherFloor, suggestedFloorId, type FixOrigin, type OtherFloor } from "@/lib/navcore/floorGate";
+import { gateAfterQuality, gateNote, hintAreaId, memberOf, nextOtherFloor, suggestedFloorId, type FixOrigin, type OtherFloor } from "@/lib/navcore/floorGate";
 import { memberPoseToXr, type NavModel, type NavTarget } from "@/lib/navcore/navModel";
 import { planRoute, type Route, type WalkGrid } from "@/lib/navcore/route";
 import { parseRouteStyle, resolveStyleName, styleAssetUrl } from "@/lib/navcore/routeStyle";
@@ -566,16 +566,18 @@ export function createNavSession(opts: {
     return { areaId: result.area_id ?? null, mapVersion: result.map_version ?? null, mapSetRevision: result.map_set_revision ?? null };
   }
 
-  function passesFloor(run: Run, entry: LogEntry, result: VpsResult): boolean {
-    if (!mapSet) return true;
-    const gate = gateFix(model, active.floorId, originOf(result));
-    otherFloor = nextOtherFloor(otherFloor, gate);
-    emit({ suggestedFloorId: suggestedFloorId(otherFloor) });
-    if (gate.ok) return true;
+  function rejectedByFloor(run: Run, entry: LogEntry, result: VpsResult, qualityOk: boolean): boolean {
+    const gate = gateAfterQuality(model, active.floorId, originOf(result), qualityOk);
+    if (!gate) return false;
+    if (qualityOk) {
+      otherFloor = nextOtherFloor(otherFloor, gate);
+      emit({ suggestedFloorId: suggestedFloorId(otherFloor) });
+    }
+    if (gate.ok) return false;
     entry.gate = gate.reason;
     run.intervalMs = FAST_INTERVAL_MS;
     note(gateNote(gate, model));
-    return false;
+    return true;
   }
 
   // Tinggi kamera VPS di atas lantai dipakai untuk menyaring fix yang salah (QUALITY di navcore/guard).
@@ -672,12 +674,12 @@ export function createNavSession(opts: {
       const quality = qualityOf(run, inliers, result);
       entry.strongestAgrees = strongestAgrees;
       entry.quality = quality;
+      if (mapSet && current() && rejectedByFloor(run, entry, result, !!alignment && strongestAgrees && quality.ok)) return;
       if (session === run && run.epoch !== batch[0].epoch) {
         entry.status = "basi_tracking";
       } else if (session === run && alignment && (!strongestAgrees || !quality.ok)) {
         note(`Hasil multi diabaikan (${!strongestAgrees ? "frame terkuat tidak sepakat" : quality.reason}).`);
       } else if (session === run && alignment) {
-        if (!passesFloor(run, entry, result)) return;
         const last = batch[batch.length - 1].poseXr;
         const g = run.guard.evaluateMulti({
           proposed: alignment, camPosXr: last.position, camYawDeg: headingDeg(last.forward),
@@ -700,7 +702,7 @@ export function createNavSession(opts: {
       const latencyMs = performance.now() - start;
       entry.latencyMs = latencyMs;
       record(entry);
-      if (current() && (!mapSet || entry.reason !== "ambiguous_member")) noteLowInliers(run, String(entry.status), frameInliers ? Math.max(...frameInliers) : null);
+      if (current() && (!mapSet || (!entry.gate && entry.reason !== "ambiguous_member"))) noteLowInliers(run, String(entry.status), frameInliers ? Math.max(...frameInliers) : null);
       if (current()) emit({ inliers: frameInliers?.join(" / ") ?? null, latencyMs });
     }
   }
@@ -756,12 +758,12 @@ export function createNavSession(opts: {
       entry.proposed = alignment;
       const quality = qualityOf(run, inliers, result);
       entry.quality = quality;
+      if (mapSet && current() && rejectedByFloor(run, entry, result, !!alignment && quality.ok)) return;
       if (session === run && run.epoch !== frame.epoch) {
         entry.status = "basi_tracking";
       } else if (session === run && alignment && !quality.ok) {
         note(`Fix diabaikan (${quality.reason}${quality.heightM !== null ? `, tinggi ${quality.heightM.toFixed(2)} m` : ""}).`);
       } else if (session === run && alignment) {
-        if (!passesFloor(run, entry, result)) return;
         const g = run.guard.evaluate({
           proposed: alignment, camPosXr: poseXr.position, camYawDeg: headingDeg(poseXr.forward),
           inliers: inliers ?? 0, ambiguous: !!result.ambiguous, outsidePrior: !!result.outside_prior,
@@ -791,7 +793,7 @@ export function createNavSession(opts: {
         run.nextCapture = frame.capturedAt + run.intervalMs;
       }
       record(entry);
-      if (current() && (!mapSet || entry.reason !== "ambiguous_member")) noteLowInliers(run, String(entry.status), inliers);
+      if (current() && (!mapSet || (!entry.gate && entry.reason !== "ambiguous_member"))) noteLowInliers(run, String(entry.status), inliers);
       if (current()) emit({ inliers: inliers === null ? null : String(inliers), latencyMs });
     }
   }
