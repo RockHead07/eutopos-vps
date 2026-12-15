@@ -11,9 +11,11 @@ import { useT, type TranslationKey } from "@/lib/i18n";
 import Link from "@/lib/Link";
 import { poseUsable, relativePose, sameFloor } from "@/lib/mapset/context";
 import type { Pose4 } from "@/lib/mapset/pose";
-import { memberColor } from "@/lib/mapset/status";
 import { usePoll } from "@/lib/usePoll";
 import { useMemberAssets } from "./useMemberAssets";
+
+// Tanpa biru dan jingga: keduanya dipakai area jalan dan ruangan peta yang sedang disunting.
+const BACKDROP_COLORS = ["#6bcba3", "#d19ced", "#d3ca73", "#f683a1"];
 
 export function MapSetMemberEditor({ mapSetId, entryId, onBack }: {
   mapSetId: number;
@@ -70,7 +72,7 @@ export function MapSetMemberEditor({ mapSetId, entryId, onBack }: {
       list.push({
         entryId: entry.id,
         label: entry.label,
-        color: memberColor(index),
+        color: BACKDROP_COLORS[index % BACKDROP_COLORS.length],
         toActive: rel,
         mesh: asset.mesh,
         walkable: asset.walkable,
