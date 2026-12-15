@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { mapsetApi, type MapSetAssets, type MapSetGrid, type Room } from "@/lib/api";
+import { settleRooms } from "@/lib/mapset/rooms";
 import { meshPivot, type Vec3 } from "@/lib/mapset/pose";
 import { readWithProgress } from "@/lib/meshDownload";
 import { glbTriangles } from "@/lib/navbake/glb";
@@ -19,10 +20,23 @@ export type AreaAssets = {
 };
 const EMPTY_ROOMS: Room[] = [];
 const ORIGIN: Vec3 = [0, 0, 0];
-export function useMemberAssets(entries: { id: number; versionId: number | null }[]): Record<number, AreaAssets> {
+export function useMemberAssets(entries: { id: number; versionId: number | null }[]) {
+  const generations = useRef(new Map<number, number>());
+  const [epoch, setEpoch] = useState(0);
+  const loadedKey = useRef("");
   const [assets, setAssets] = useState<Record<number, AreaAssets>>({});
   const meshCache = useRef(new Map<string, { mesh: ArrayBuffer; pivotG: Vec3 | null }>());
   const areaKey = JSON.stringify(entries.map(e => [e.id, e.versionId]));
+
+  function updateRooms(entryId: number, update: (rooms: Room[]) => Room[]) {
+    const counts = generations.current;
+    counts.set(entryId, (counts.get(entryId) ?? 0) + 1);
+    setAssets(old => {
+      const asset = old[entryId];
+      if (!asset) return old;
+      return { ...old, [entryId]: { ...asset, rooms: update(asset.rooms) } };
+    });
+  }
 
   useEffect(() => {
     const controller = new AbortController();
@@ -30,11 +44,23 @@ export function useMemberAssets(entries: { id: number; versionId: number | null 
     const areas = JSON.parse(areaKey) as [number, number | null][];
     const cache = meshCache.current;
     let timer: ReturnType<typeof setTimeout>;
-    setAssets({});
+    if (loadedKey.current !== areaKey) {
+      loadedKey.current = areaKey;
+      setAssets({});
+    }
 
     async function load(entryId: number, versionId: number | null) {
+      // Satu permintaan bisa menghasilkan banyak pembaruan selama unduhan mesh.
+      const atRequest = generations.current.get(entryId) ?? 0;
       const update = (data: AreaAssets) => {
-        if (!signal.aborted) setAssets((old) => ({ ...old, [entryId]: data }));
+        if (signal.aborted) return;
+        const generation = generations.current.get(entryId) ?? 0;
+        setAssets(old => {
+          const previous = old[entryId];
+          if (previous && !data.metadata) return { ...old, [entryId]: { ...previous, meshError: true } };
+          const rooms = settleRooms(previous?.rooms ?? data.rooms, data.rooms, atRequest, generation);
+          return { ...old, [entryId]: { ...data, rooms } };
+        });
       };
       const empty: AreaAssets = {
         metadata: null, mesh: null, floorZ: null, pivotG: ORIGIN, rooms: EMPTY_ROOMS, objects: [], walkable: null,
@@ -83,7 +109,7 @@ export function useMemberAssets(entries: { id: number; versionId: number | null 
       controller.abort();
       clearTimeout(timer);
     };
-  }, [areaKey]);
+  }, [areaKey, epoch]);
 
-  return assets;
+  return { assets, updateRooms, reload: () => setEpoch(n => n + 1) };
 }

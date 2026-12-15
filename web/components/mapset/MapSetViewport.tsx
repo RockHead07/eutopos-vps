@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import * as pc from "playcanvas";
 import { Button } from "@/components/ui/button";
+import { ceilingMeshes, cutCeiling, type CutMesh } from "@/components/editor3d/ceilingCut";
+import { Slider } from "@/components/editor3d/ui/Slider";
 import { EditorCameraControls } from "@/components/editor3d/EditorCameraControls";
 import type { XY, MapSetGrid, NavLinkData, RegistrationFrame } from "@/lib/api";
-import { useT, type TranslationKey } from "@/lib/i18n";
+import { useFormatNumber, useT, type TranslationKey } from "@/lib/i18n";
 import { applyPose, dragReleased, poseFromPlayCanvas, poseToPlayCanvas, rotateAboutPivot, type Pose4, type Vec3 } from "@/lib/mapset/pose";
 import { endpointToM } from "@/lib/mapset/links";
 import { residualClass } from "@/lib/mapset/status";
@@ -27,6 +29,7 @@ export type MemberView = {
   objects?: NavObjectData[];
   walkable?: { grid: MapSetGrid; bits: Uint8Array } | null;
   floorZ?: number | null;
+  cutFloorZ?: number | null;
 };
 export type MapSetTool = "select" | "move" | "rotate" | "link" | "route";
 type Props = {
@@ -52,6 +55,9 @@ type Rendered = {
   view?: MemberView;
   instances: Map<pc.MeshInstance, pc.Material | null>;
   colored?: pc.StandardMaterial;
+  cuts?: CutMesh[];
+  top?: number;
+  limit?: number;
   releaseMesh?(): void;
   releaseOverlays?(): void;
 };
@@ -148,6 +154,11 @@ function addOverlays(app: pc.Application, root: pc.Entity, view: MemberView, pin
 
 export function MapSetViewport(props: Props) {
   const t = useT();
+  const format = useFormatNumber();
+  const [offset, setOffset] = useState(2.3);
+  const [maxHeight, setMaxHeight] = useState(0.5);
+  const height = Math.min(maxHeight, offset);
+  const cutHeight = useRef(2.3);
   const canvas = useRef<HTMLCanvasElement>(null);
   const holder = useRef<HTMLDivElement>(null);
   const scene = useRef<{ sync(): void; fit(): void; focus(point: Vec3): void }>(null);
@@ -156,6 +167,13 @@ export function MapSetViewport(props: Props) {
   const [error, setError] = useState<TranslationKey | null>(null);
 
   useEffect(() => { scene.current?.sync(); }, [props]);
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      cutHeight.current = offset;
+      scene.current?.sync();
+    }, 150);
+    return () => window.clearTimeout(timer);
+  }, [offset]);
   useEffect(() => { if (props.focus) scene.current?.focus(props.focus); }, [props.focus]);
 
   useEffect(() => {
@@ -374,6 +392,7 @@ export function MapSetViewport(props: Props) {
           URL.revokeObjectURL(url);
           for (const inst of record.instances.keys()) hits.delete(inst);
           record.instances.clear();
+          record.cuts = record.top = record.limit = undefined;
           entity?.destroy();
           if (asset) unload(asset);
         };
@@ -390,6 +409,12 @@ export function MapSetViewport(props: Props) {
           }
           try {
             entity = (loaded.resource as pc.ContainerResource).instantiateRenderEntity();
+            // Tinggi dalam G, sebelum transformasi pose dan poros anggota diterapkan.
+            record.cuts = ceilingMeshes(entity);
+            record.top = -Infinity;
+            for (const cut of record.cuts) for (const instance of cut.instances) {
+              record.top = Math.max(record.top, instance.aabb.getMax().y);
+            }
             record.content.addChild(entity);
             for (const render of entity.findComponents("render") as pc.RenderComponent[]) {
               for (const inst of render.meshInstances) {
@@ -432,6 +457,7 @@ export function MapSetViewport(props: Props) {
           clear(record);
           records.delete(id);
         }
+        let max = 0.5;
         for (const view of members) {
           let record = records.get(view.entryId);
           if (!record) {
@@ -456,6 +482,15 @@ export function MapSetViewport(props: Props) {
             record.releaseMesh = undefined;
             if (view.mesh) loadMesh(record, view.mesh, view.entryId);
           }
+          if (record.cuts && record.top !== undefined) {
+            const z = view.cutFloorZ;
+            if (z != null) max = Math.max(max, record.top - z);
+            const limit = z == null ? Infinity : z + cutHeight.current;
+            if (record.limit !== limit) {
+              cutCeiling(record.cuts, limit);
+              record.limit = limit;
+            }
+          }
           if (!before || before.rooms !== view.rooms || before.objects !== view.objects ||
               before.walkable !== view.walkable || before.floorZ !== view.floorZ) {
             record.releaseOverlays?.();
@@ -472,6 +507,7 @@ export function MapSetViewport(props: Props) {
             if (inst.material !== material) inst.material = material;
           }
         }
+        setMaxHeight(max);
         syncLinks(members, links, tool);
         if (!dragging && gizmos) {
           let next: Attachment | null = null;
@@ -610,6 +646,9 @@ export function MapSetViewport(props: Props) {
       <canvas ref={canvas} className="block h-full w-full touch-none" aria-label={t("editor3d.ui.viewport")} />
       <div className="editor-scene-top">
         <div className="editor-scene-tools">
+          <Slider label={t("editor3d.ui.ceiling")} min={0.5} max={maxHeight} value={height}
+            displayValue={t("editor3d.ui.ceilingMeters", { height: format(height, 2) })}
+            disabled={maxHeight <= 0.5} onChange={setOffset} />
           <Button size="sm" variant="outline" onClick={() => scene.current?.fit()}>{t("editor3d.mapset.fit")}</Button>
         </div>
         {error && <p role="alert" className="editor-panel-error">{t(error)}</p>}

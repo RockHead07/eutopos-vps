@@ -87,7 +87,7 @@ export function MapSetEditor({ id, onBack }: { id: number; onBack(): void }) {
   const [hidden, setHidden] = useState<ReadonlySet<number>>(new Set());
   const [isolated, setIsolated] = useState<number | null>(null);
   const [tint, setTint] = useState(false);
-  const assets = useMemberAssets(detail?.entries.map(e => ({ id: e.id, versionId: e.published_version?.id ?? null })) ?? []);
+  const { assets } = useMemberAssets(detail?.entries.map(e => ({ id: e.id, versionId: e.published_version?.id ?? null })) ?? []);
   const selected = selection?.kind === "entry" ? detail?.entries.find((e) => e.id === selection.entryId) : undefined;
   const watching = detail?.entries.filter((entry) => entry.registration &&
     (entry.id === selected?.id || ["queued", "running"].includes(entry.registration.status))) ?? [];
@@ -312,7 +312,7 @@ export function MapSetEditor({ id, onBack }: { id: number; onBack(): void }) {
       entryId: entry.id, areaId: entry.area_id, mesh: asset?.mesh ?? null, pose: drafts[entry.id]?.pose ?? entry.applied ?? IDENTITY,
       color: memberColor(index), visible: isolated === null ? !hidden.has(entry.id) : isolated === entry.id,
       locked: entry.is_origin, revision: entry.revision, rooms: asset?.rooms ?? EMPTY_ROOMS, objects: asset?.objects,
-      walkable: asset?.walkable, floorZ: asset?.floorZ, pivotG: asset?.pivotG ?? ORIGIN,
+      walkable: asset?.walkable, floorZ: asset?.floorZ, cutFloorZ: asset?.metadata?.floor_z, pivotG: asset?.pivotG ?? ORIGIN,
     };
   });
   const missing = new Set(detail.entries.filter((entry) => {
