@@ -10,7 +10,7 @@ import { useSharedPoll } from "@/lib/usePoll";
 const TOKEN_LINK: NavLink = {
   href: "/tokens/",
   labelKey: "nav.tokens",
-  icon: "stack",
+  icon: "token",
   match: (path) => path === "/tokens" || path === "/tokens/",
 };
 
