@@ -78,6 +78,7 @@ function verdictOf(entry: LogEntryLike): { verdict: Verdict; text: string } {
     return { verdict: "error", text: `permintaan gagal (${status})` };
   }
   if (status === "basi_tracking") return { verdict: "rejected", text: "diabaikan, tracking direset" };
+  if (typeof entry.gate === "string") return { verdict: "rejected", text: `ditolak: ${entry.gate}` };
   if (entry.accepted === true) {
     const jump = num(guard?.jumpM) ?? 0;
     return { verdict: "accepted", text: jump >= 0.01 ? `DITERIMA, geser ${comma(jump, 2)} m` : "DITERIMA" };
@@ -114,6 +115,8 @@ export function formatLogEntry(entry: LogEntryLike, t0Ms: number): LogLine | nul
     return { atS, tag: mode, text: parts.join(" | "), tone: TONE[verdict] };
   }
   switch (mode) {
+    case "lantai":
+      return { atS, tag: "lantai", text: status, tone: "warn" };
     case "sesi":
       return { atS, tag: "sesi", text: status === "mulai" ? `mulai ke ${str(entry.target) ?? "?"}` : status, tone: "info" };
     case "tiba": {

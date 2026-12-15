@@ -190,3 +190,12 @@ test("hitchWithoutSlowWorkPointsAtRendering", () => {
   }, T0)!;
   assert.equal(line.text, "1463 ms | tanpa kerja JS lambat (render/GPU)");
 });
+
+test("log shows gate rejection and floor changes", () => {
+  const time = new Date(T0).toISOString();
+  const fix = { time, mode: "multi", status: "ok", gate: "lantai_lain" };
+  assert.match(formatLogEntry(fix, T0)!.text, /ditolak: lantai_lain/);
+  assert.equal(summarizeLog([fix]).rejected, 1);
+  assert.deepEqual(formatLogEntry({ time, mode: "lantai", status: "Upper" }, T0),
+    { atS: 0, tag: "lantai", text: "Upper", tone: "warn" });
+});

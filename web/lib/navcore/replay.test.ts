@@ -105,3 +105,15 @@ test("resetClearsTheAnchor", () => {
   assert.equal(metrics.fixes, 3);
   assert.ok(Math.abs(metrics.firstPinS! - 0.5) < 1e-9);
 });
+
+test("replay rejects gated fixes before the guard", () => {
+  const result = replaySession(normalizeLog([nav({ gate: "lantai_lain" })]));
+  assert.deepEqual(result.decisions, [null]);
+  assert.equal(result.metrics.rejected, 1);
+});
+
+test("floor changes reset the replay guard", () => {
+  const events = normalizeLog([nav({}), nav({ mode: "lantai" }), nav({ proposed: { yawDeg: 0, translation: [20, 0, 0] } })]);
+  assert.equal(events[1].mode, "reset");
+  assert.deepEqual(replaySession(events).decisions, ["accepted", "accepted"]);
+});
