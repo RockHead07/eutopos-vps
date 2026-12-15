@@ -50,3 +50,15 @@ test("arNav fallback keys exist in both locales with matching interpolation para
     assert.notEqual(idMap[key], enMap[key], key);
   }
 });
+
+test("arNav MapSet keys have matching parameters in both locales", () => {
+  for (const suffix of ["retry", "mapLoading", "whereAreYou", "youAreOn", "imOnFloor", "goToFloor", "otherFloor"]) {
+    const key = "arNav." + suffix;
+    for (const locale of [id, en]) {
+      const value = (locale as Record<string, string>)[key];
+      assert.ok(value?.trim(), key);
+      const expected = ["retry", "mapLoading", "whereAreYou"].includes(suffix) ? [] : ["floor"];
+      assert.deepEqual([...value.matchAll(/\{(\w+)\}/g)].map(m => m[1]), expected, key);
+    }
+  }
+});

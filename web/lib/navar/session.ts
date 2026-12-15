@@ -16,7 +16,9 @@ import {
   type GuardResult, type JumpGuard, type Quality,
 } from "@/lib/navcore/guard";
 import { POI_PIN } from "@/lib/navcore/poi";
-import { decodeWalkable, planRoute, type Route, type WalkGrid } from "@/lib/navcore/route";
+import { gateAfterQuality, gateNote, hintAreaId, memberOf, nextOtherFloor, suggestedFloorId, type FixOrigin, type OtherFloor } from "@/lib/navcore/floorGate";
+import { memberPoseToXr, type NavModel, type NavTarget } from "@/lib/navcore/navModel";
+import { planRoute, type Route, type WalkGrid } from "@/lib/navcore/route";
 import { parseRouteStyle, resolveStyleName, styleAssetUrl } from "@/lib/navcore/routeStyle";
 import { createChevronLayer, type ChevronLayer } from "./chevrons";
 import { createDepthOcclusion } from "./depthOcclusion";
@@ -43,14 +45,12 @@ const MINIMAP_INTERVAL_MS = 200;
 // tanpa gerbang; setelah 3 fix berturut-turut dijawab server dengan inlier di bawah ambang, HUD memberi petunjuk.
 const LOW_LIGHT_STREAK = 3;
 
-export type NavTarget = { id?: string; name: string; x: number; y: number };
-export type NavGraph = {
-  area_id?: string | null; map_version?: number | null; floor_z?: number | null;
-  walkable?: Parameters<typeof decodeWalkable>[0] & { targets?: unknown };
-};
 export type NavPhase = "checking" | "unsupported" | "ready" | "starting" | "active" | "error";
 export type NavState = {
   phase: NavPhase;
+  floorId: string;
+  waitingForFloor: boolean;
+  suggestedFloorId: string | null;
   note: string;
   inliers: string | null;
   latencyMs: number | null;
@@ -85,6 +85,7 @@ type Run = {
 };
 type MultiFrame = { status?: string; inliers?: number; pose_building?: { position: Vec3; rotation_xyzw: Quat } | null };
 type VpsResult = {
+  map_set_revision?: string; candidates?: unknown;
   status?: string; reason?: string | null; inliers?: number; area_id?: string | null; map_version?: number | null;
   t_s?: unknown; inlier_ratio?: number; reprojection_error_px_median?: number; ambiguous?: boolean;
   prior_used?: boolean; outside_prior?: boolean; pose_building?: { position: Vec3; rotation_xyzw: Quat } | null;
@@ -166,7 +167,8 @@ export type NavSession = {
   setDepthView(on: boolean): void;
   setOccluderView(on: boolean): void;
   /** Catat galat posisi aplikasi terhadap titik bernama tempat pengguna berdiri; mengembalikan pesan untuk panel. */
-  markGroundTruth(pointName: string): string;
+  markGroundTruth(point: NavTarget): string;
+  setFloor(floorId: string): void;
   /** Entri log sesi sejauh ini (sama dengan isi "Unduh log"), untuk panel log ala terminal. */
   readLog(): readonly Record<string, unknown>[];
   destroy(): void;
@@ -175,18 +177,24 @@ export type NavSession = {
 export function createNavSession(opts: {
   canvas: HTMLCanvasElement;
   overlay: HTMLElement;
-  navgraph: NavGraph;
+  model: NavModel;
+  floorId: string;
   target: NavTarget;
   onState: (state: NavState) => void;
   /** Kanvas minimap di HUD (opsional), digambar 5 kali per detik seperti native. */
   minimap?: HTMLCanvasElement | null;
 }): NavSession {
-  const { canvas, overlay, navgraph, target, onState } = opts;
+  const { canvas, overlay, model, target, onState } = opts;
+  const mapSet = model.version === 2;
+  let active = model.floors.find(f => f.floorId === opts.floorId)!;
+  let lastAreaId: string | null = null;
+  let otherFloor: OtherFloor | null = null;
   const work = createWorkTimer(() => performance.now());
   const log: LogEntry[] = [];
   const state: NavState = {
     phase: "checking", note: "", inliers: null, latencyMs: null, fps: null, distanceM: null, arrived: false, logEntries: 0,
     occlusion: "memeriksa", occluderTriangles: null,
+    floorId: active.floorId, waitingForFloor: active.floorId !== target.floorId, suggestedFloorId: null,
   };
   const emit = (patch: Partial<NavState>) => {
     Object.assign(state, patch, { logEntries: log.length });
@@ -199,11 +207,8 @@ export function createNavSession(opts: {
     emit({});
   };
 
-  let grid: WalkGrid | null = null;
-  try {
-    grid = navgraph.walkable ? decodeWalkable(navgraph.walkable) : null;
-  } catch {
-    grid = null;
+  if (mapSet && model.issues.length) {
+    record({ time: new Date().toISOString(), mode: "mapset", status: `${model.issues.length} masalah`, issues: model.issues });
   }
 
   const app = new pc.Application(canvas, { graphicsDeviceOptions: { alpha: true } });
@@ -254,25 +259,57 @@ export function createNavSession(opts: {
     depth.setEnabled(status === "aktif");
     emit({ occlusion: status });
   };
-  if (occluderMode !== "off") {
-    void fetch("/occluder.bin")
-      .then((response) => (response.ok ? response.arrayBuffer() : Promise.reject(new Error(`http_${response.status}`))))
-      .then((data) => {
-        if (destroyed) return;
-        const mesh = work.measure("penghalang", () => {
-          const mesh = parseEocc(data);
-          occlusion.show(mesh);
-          return mesh;
-        });
-        record({ time: new Date().toISOString(), mode: "penghalang", status: "dimuat", triangles: mesh.indices.length / 3 });
-        emit({ occluderTriangles: mesh.indices.length / 3 });
-      })
-      .catch((error: Error) => {
-        record({ time: new Date().toISOString(), mode: "penghalang", status: `tanpa oklusi (${error.message})` });
-      });
+  const requested = new Set<string>();
+  const triangles = new Map<string, number>();
+  let visible = new Set<string>();
+  let minimap: MinimapView | null = null;
+
+  function countTriangles() {
+    let total = 0;
+    for (const key of visible) total += triangles.get(key) ?? 0;
+    emit({ occluderTriangles: total });
   }
-  const minimap: MinimapView | null = opts.minimap && grid ? createMinimap(opts.minimap, grid, new Set([target.name])) : null;
-  minimap?.draw(null, null, null);
+
+  function loadFloor() {
+    const canvas = opts.minimap;
+    const grid = active.grid;
+    minimap = null;
+    if (canvas && grid) {
+      // Minimap menandai tujuan lewat nama. Gunakan key agar dua tujuan senama tidak ikut disorot.
+      minimap = mapSet
+        ? createMinimap(canvas, { ...grid, targets: active.targets.map(t => ({ ...t, name: t.key })) }, new Set([target.key]))
+        : createMinimap(canvas, grid, new Set([target.name]));
+      minimap.draw(null, null, null);
+    } else if (canvas) {
+      canvas.getContext("2d")?.clearRect(0, 0, canvas.width, canvas.height);
+    }
+    if (occluderMode === "off") return;
+    const members = model.members.filter(m => m.floorId === active.floorId && m.occluderUrl);
+    visible = new Set(state.waitingForFloor ? [] : members.map(m => m.areaId ?? "v1"));
+    occlusion.setVisible(visible);
+    if (mapSet) countTriangles();
+    for (const member of members) {
+      const key = member.areaId ?? "v1";
+      if (requested.has(key)) continue;
+      requested.add(key);
+      void fetch(member.occluderUrl!)
+        .then((response) => (response.ok ? response.arrayBuffer() : Promise.reject(new Error(`http_${response.status}`))))
+        .then((data) => {
+          if (destroyed) return;
+          const mesh = work.measure("penghalang", () => {
+            const mesh = parseEocc(data);
+            occlusion.add(key, mesh, memberPoseToXr(member.pose));
+            return mesh;
+          });
+          triangles.set(key, mesh.indices.length / 3);
+          record({ time: new Date().toISOString(), mode: "penghalang", status: "dimuat", triangles: mesh.indices.length / 3 });
+          countTriangles();
+        })
+        .catch((error: Error) => {
+          if (!destroyed) record({ time: new Date().toISOString(), mode: "penghalang", status: `tanpa oklusi (${error.message})` });
+        });
+    }
+  }
   let lastMinimapMs = 0;
   const xr = app.xr!;
   const gl = (app.graphicsDevice as pc.WebglGraphicsDevice).gl as WebGL2RenderingContext;
@@ -286,6 +323,7 @@ export function createNavSession(opts: {
   let lastFrame: XRFrame | null = null;
   let session: Run | null = null;
   let destroyed = false;
+  loadFloor();
 
   const referenceSpace = () => (xr as unknown as XrInternal)._referenceSpace;
 
@@ -387,12 +425,14 @@ export function createNavSession(opts: {
   function placeMarkers(alignment: Alignment, areaId: string | null, mapVersion: number | null): string {
     const { pin } = markers;
     pin.hide();
-    if (navgraph.area_id !== areaId || navgraph.map_version !== mapVersion || !Number.isFinite(navgraph.floor_z)) {
+    const { grid, floorZ } = active;
+    const v1 = model.members[0];
+    if ((!mapSet && (v1.areaId !== areaId || v1.mapVersion !== mapVersion)) || !Number.isFinite(floorZ)) {
       markers.nav = null;
       hideChevrons(markers);
       return "Navgraph dan tinggi lantai belum tersedia untuk versi peta ini.";
     }
-    const floor = navgraph.floor_z as number;
+    const floor = floorZ as number;
     pin.place(gToXr([target.x, target.y, floor + POI_PIN.tipHeightM]), target.name);
     occlusion.setEnabled(true);
     if (!grid) return "Lokalisasi diterima. Grid walkable rusak, hanya pin yang tampil.";
@@ -458,6 +498,7 @@ export function createNavSession(opts: {
         : (g.reason ?? g.decision);
       return `Koreksi ditahan (${why}). Pin tetap.${sameViewHint(g.reason)}`;
     }
+    if (mapSet) lastAreaId = areaId;
     // Pin tampil begitu 2 fix kuat sepakat (frame sepakat batch multi ikut dihitung).
     if (g.trust === "provisional" && g.fixes < 2) {
       run.lastApply = "tunggu";
@@ -479,10 +520,10 @@ export function createNavSession(opts: {
     return `${note} [${g.decision}, ${g.trust}, dukungan ${g.support}]`;
   }
 
-  // Tracking WebXR putus atau ruang referensi reset: anchor lama tidak berlaku.
-  function trackingBreak(run: Run, reason: string) {
+  // Putus tracking dan pindah lantai sama-sama membatalkan semua frame yang masih diproses.
+  function resetPosition(run: Run) {
     run.epoch++;
-    run.breaks++;
+    otherFloor = null;
     run.guard.reset();
     run.heights = [];
     run.lowInlierStreak = 0;
@@ -496,13 +537,53 @@ export function createNavSession(opts: {
     markers.nav = null;
     markers.pin.hide();
     occlusion.setEnabled(false);
+  }
+
+  function trackingBreak(run: Run, reason: string) {
+    if (state.waitingForFloor) return;
+    resetPosition(run);
+    run.breaks++;
     record({ time: new Date().toISOString(), mode: "tracking", status: reason, breaks: run.breaks });
-    emit({ note: `Tracking berubah (${reason}). Melokalisasi ulang.`, distanceM: null, arrived: false });
+    emit({ suggestedFloorId: null, note: `Tracking berubah (${reason}). Melokalisasi ulang.`, distanceM: null, arrived: false });
+  }
+
+  function setFloor(floorId: string) {
+    const floor = model.floors.find(f => f.floorId === floorId);
+    if (!floor || floor === active) return;
+    active = floor;
+    lastAreaId = null;
+    otherFloor = null;
+    if (session) resetPosition(session);
+    emit({
+      floorId, waitingForFloor: floorId !== target.floorId, suggestedFloorId: null,
+      note: "", distanceM: null, arrived: false, inliers: null, latencyMs: null,
+    });
+    if (session) record({ time: new Date().toISOString(), mode: "lantai", status: floor.label, floorId });
+    loadFloor();
+  }
+
+  function originOf(result: VpsResult): FixOrigin {
+    return { areaId: result.area_id ?? null, mapVersion: result.map_version ?? null, mapSetRevision: result.map_set_revision ?? null };
+  }
+
+  function rejectedByFloor(run: Run, entry: LogEntry, result: VpsResult, qualityOk: boolean): boolean {
+    const gate = gateAfterQuality(model, active.floorId, originOf(result), qualityOk);
+    if (!gate) return false;
+    if (qualityOk) {
+      otherFloor = nextOtherFloor(otherFloor, gate);
+      emit({ suggestedFloorId: suggestedFloorId(otherFloor) });
+    }
+    if (gate.ok) return false;
+    entry.gate = gate.reason;
+    run.intervalMs = FAST_INTERVAL_MS;
+    note(gateNote(gate, model));
+    return true;
   }
 
   // Tinggi kamera VPS di atas lantai dipakai untuk menyaring fix yang salah (QUALITY di navcore/guard).
-  function qualityOf(run: Run, inliers: number | null, poseBuilding: VpsResult["pose_building"]): Quality & { heightM: number | null } {
-    const floorZ = navgraph.floor_z;
+  function qualityOf(run: Run, inliers: number | null, result: VpsResult): Quality & { heightM: number | null } {
+    const poseBuilding = result.pose_building;
+    const floorZ = mapSet ? memberOf(model, originOf(result))?.floorZ : active.floorZ;
     const heightM = typeof floorZ === "number" && Number.isFinite(floorZ) && poseBuilding?.position
       ? poseBuilding.position[2] - floorZ : null;
     if (heightM === null) return { ...fixQuality({ inliers, cameraHeightM: 1.5 }), heightM };
@@ -524,9 +605,16 @@ export function createNavSession(opts: {
   }
 
   // Dibatalkan saat sesi berakhir atau batas waktu habis (jaringan macet), mana yang lebih dulu.
-  async function postForm(url: string, form: FormData, run: Run, timeout: AbortSignal): Promise<VpsResult> {
-    const response = await fetch(url, { method: "POST", body: form, signal: AbortSignal.any([run.abort.signal, timeout]) });
-    return response.ok ? await response.json() as VpsResult : { status: `http_${response.status}` };
+  async function postForm(url: string, form: FormData, run: Run, timeout: AbortSignal, entry: LogEntry): Promise<VpsResult> {
+    if (mapSet) {
+      const hint = hintAreaId(model, active.floorId, lastAreaId);
+      if (hint !== null) form.append("hint_area_id", hint);
+      Object.assign(entry, { hint, areaId: null, mapVersion: null, mapSetRevision: null, candidates: null });
+    }
+    const response = await fetch(mapSet ? "/v2" + url : url, { method: "POST", body: form, signal: AbortSignal.any([run.abort.signal, timeout]) });
+    const result: VpsResult = response.ok ? await response.json() : { status: `http_${response.status}` };
+    if (mapSet) Object.assign(entry, originOf(result), { candidates: result.candidates ?? null, reason: result.reason ?? null });
+    return result;
   }
 
   function noteLowInliers(run: Run, status: string, inliers: number | null) {
@@ -554,9 +642,14 @@ export function createNavSession(opts: {
     const timeout = AbortSignal.timeout(LOCALIZE_TIMEOUT_MS.multi);
     const start = performance.now();
     let frameInliers: number[] | null = null;
+    const current = () => session === run && (!mapSet || run.epoch === batch[0].epoch);
     try {
       note(`Mengirim ${batch.length} frame ke VPS.`);
-      const result = await postForm("/localize-multi", form, run, timeout);
+      const result = await postForm("/localize-multi", form, run, timeout, entry);
+      if (mapSet && run.epoch !== batch[0].epoch) {
+        entry.status = "basi_tracking";
+        return;
+      }
       entry.status = result.status ?? "respons_tidak_valid";
       entry.reason = result.reason ?? null;
       entry.framesAgreeing = result.frames_agreeing ?? null;
@@ -578,9 +671,10 @@ export function createNavSession(opts: {
         };
       });
       const strongestAgrees = alignment ? strongestFrameAgrees(perFrame, alignment) : false;
-      const quality = qualityOf(run, inliers, result.pose_building);
+      const quality = qualityOf(run, inliers, result);
       entry.strongestAgrees = strongestAgrees;
       entry.quality = quality;
+      if (mapSet && current() && rejectedByFloor(run, entry, result, !!alignment && strongestAgrees && quality.ok)) return;
       if (session === run && run.epoch !== batch[0].epoch) {
         entry.status = "basi_tracking";
       } else if (session === run && alignment && (!strongestAgrees || !quality.ok)) {
@@ -596,18 +690,20 @@ export function createNavSession(opts: {
         entry.accepted = g.decision === "accepted" || g.decision === "confirmed";
         note(applyGuard(run, g, result.area_id ?? null, result.map_version ?? null));
         entry.contentUpdate = run.lastApply;
+      } else if (session === run && mapSet && result.reason === "ambiguous_member") {
+        note("Dua peta memberi posisi berbeda. Arahkan HP pelan ke sekeliling.");
       } else if (session === run) {
         note(`Konsensus belum ada (${entry.reason ?? entry.status}). Arahkan HP pelan ke kiri atau kanan.`);
       }
     } catch {
       entry.status = requestFailureStatus(run.abort.signal.aborted, timeout.aborted);
-      if (session === run) note(failureNote(String(entry.status)));
+      if (current()) note(failureNote(String(entry.status)));
     } finally {
       const latencyMs = performance.now() - start;
       entry.latencyMs = latencyMs;
       record(entry);
-      if (session === run) noteLowInliers(run, String(entry.status), frameInliers ? Math.max(...frameInliers) : null);
-      if (session === run) emit({ inliers: frameInliers?.join(" / ") ?? null, latencyMs });
+      if (current() && (!mapSet || (!entry.gate && entry.reason !== "ambiguous_member"))) noteLowInliers(run, String(entry.status), frameInliers ? Math.max(...frameInliers) : null);
+      if (current()) emit({ inliers: frameInliers?.join(" / ") ?? null, latencyMs });
     }
   }
 
@@ -635,9 +731,14 @@ export function createNavSession(opts: {
     const start = performance.now();
     let inliers: number | null = null;
     let guarded = false;
+    const current = () => session === run && (!mapSet || run.epoch === frame.epoch);
     try {
       note("Mengirim frame ke VPS.");
-      const result = await postForm("/localize", form, run, timeout);
+      const result = await postForm("/localize", form, run, timeout, entry);
+      if (mapSet && run.epoch !== frame.epoch) {
+        entry.status = "basi_tracking";
+        return;
+      }
       entry.status = result.status ?? "respons_tidak_valid";
       inliers = typeof result.inliers === "number" && Number.isFinite(result.inliers) ? result.inliers : null;
       entry.inliers = inliers;
@@ -655,8 +756,9 @@ export function createNavSession(opts: {
         ? solveYawTranslation(poseXr.position, poseXr.forward, pose.position, colmapForwardG(pose.rotation_xyzw))
         : null;
       entry.proposed = alignment;
-      const quality = qualityOf(run, inliers, pose);
+      const quality = qualityOf(run, inliers, result);
       entry.quality = quality;
+      if (mapSet && current() && rejectedByFloor(run, entry, result, !!alignment && quality.ok)) return;
       if (session === run && run.epoch !== frame.epoch) {
         entry.status = "basi_tracking";
       } else if (session === run && alignment && !quality.ok) {
@@ -673,24 +775,26 @@ export function createNavSession(opts: {
         note(applyGuard(run, g, (entry.areaId as string | null), (entry.mapVersion as number | null)));
         entry.contentUpdate = run.lastApply;
         run.intervalMs = correctionIntervalMs(g);
+      } else if (session === run && mapSet && result.reason === "ambiguous_member") {
+        note("Dua peta memberi posisi berbeda. Arahkan HP pelan ke sekeliling.");
       } else if (session === run) {
         note(`Pose belum diterima (${entry.status}). Periksa inlier dan arah kamera.`);
       }
     } catch {
       entry.status = requestFailureStatus(run.abort.signal.aborted, timeout.aborted);
-      if (session === run) note(failureNote(String(entry.status)));
+      if (current()) note(failureNote(String(entry.status)));
     } finally {
       const latencyMs = performance.now() - start;
       entry.latencyMs = latencyMs;
       // Jeda adaptif: 3 s sampai anchor stabil, 15 s sesudahnya, kembali 3 s bila fix gagal atau ditolak.
-      if (!guarded) run.intervalMs = FAST_INTERVAL_MS;
+      if (!guarded && (!mapSet || current())) run.intervalMs = FAST_INTERVAL_MS;
       entry.nextIntervalMs = run.intervalMs;
       if (session === run && run.epoch === frame.epoch && frame.capturedAt !== undefined) {
         run.nextCapture = frame.capturedAt + run.intervalMs;
       }
       record(entry);
-      if (session === run) noteLowInliers(run, String(entry.status), inliers);
-      if (session === run) emit({ inliers: inliers === null ? null : String(inliers), latencyMs });
+      if (current() && (!mapSet || (!entry.gate && entry.reason !== "ambiguous_member"))) noteLowInliers(run, String(entry.status), inliers);
+      if (current()) emit({ inliers: inliers === null ? null : String(inliers), latencyMs });
     }
   }
 
@@ -713,7 +817,7 @@ export function createNavSession(opts: {
       const f = camera.forward;
       const turn: Alignment = { yawDeg: run.shown.yawDeg, translation: [0, 0, 0] };
       const [hx, hy] = xrToG(applyAlignment(turn, [f.x, f.y, f.z]));
-      work.measure("minimap", () => minimap.draw(markers.nav?.route ?? null, user, [hx, hy]));
+      work.measure("minimap", () => minimap?.draw(markers.nav?.route ?? null, user, [hx, hy]));
     }
   }
 
@@ -736,7 +840,7 @@ export function createNavSession(opts: {
 
   function onFrame() {
     const run = session;
-    if (!run) return;
+    if (!run || state.waitingForFloor) return;
     const now = performance.now();
     run.fpsStart ??= now;
     const elapsed = now - run.fpsStart;
@@ -797,9 +901,10 @@ export function createNavSession(opts: {
     run.busy = true;
     run.lastCaptureMs = now;
     // Readback mulai sebelum callback XR berakhir. Encode dan HTTP boleh selesai belakangan.
+    const captureEpoch = run.epoch;
     void captureFrame()
       .then((captured) => {
-        if (!captured || session !== run) return;
+        if (!captured || session !== run || (mapSet && run.epoch !== captureEpoch)) return;
         captured.speeds = speeds;
         captured.epoch = run.epoch;
         captured.capturedAt = now;
@@ -820,6 +925,7 @@ export function createNavSession(opts: {
         return localizeMulti(run, batch);
       })
       .catch((error: Error) => {
+        if (mapSet && run.epoch !== captureEpoch) return;
         run.nextCapture = now + FAST_INTERVAL_MS;
         if (session === run) note(`Frame gagal diambil (${error.message}).`);
       })
@@ -834,8 +940,13 @@ export function createNavSession(opts: {
       heights: [], epoch: 0, emulated: false, breaks: 0,
       intervalMs: FAST_INTERVAL_MS, worstFrameMs: 0, slowFrames: 0, lastApply: null, lastFrameMs: null, lastHudMs: 0,
     };
-    record({ time: new Date().toISOString(), mode: "sesi", status: "mulai", target: target.name, client: "dashboard-nav" });
-    emit({ phase: "active", note: "Menunggu frame kamera.", inliers: null, latencyMs: null, fps: null, distanceM: null, arrived: false });
+    otherFloor = null;
+    lastAreaId = null;
+    record({
+      time: new Date().toISOString(), mode: "sesi", status: "mulai", target: target.name, client: "dashboard-nav",
+      ...(mapSet ? { mapSetRevision: model.mapSetRevision, floorId: active.floorId } : {}),
+    });
+    emit({ phase: "active", suggestedFloorId: null, note: state.waitingForFloor ? "" : "Menunggu frame kamera.", inliers: null, latencyMs: null, fps: null, distanceM: null, arrived: false });
   }
 
   function ended() {
@@ -953,23 +1064,29 @@ export function createNavSession(opts: {
     end() {
       xr.end();
     },
+    setFloor,
     preview(from) {
-      if (session || !Number.isFinite(navgraph.floor_z)) return;
+      if (session || state.waitingForFloor || from.floorId !== target.floorId || !Number.isFinite(active.floorZ)) return;
       started();
       const run = session as unknown as Run;
       // Penyelarasan identitas: ruang sesi = gedung bersumbu XR, jadi kamera bisa ditaruh langsung di koordinat G.
       const alignment: Alignment = { yawDeg: 0, translation: [0, 0, 0] };
       run.shown = alignment;
       setRootAlignment(markers.root, alignment);
-      const floor = navgraph.floor_z as number;
+      const floor = active.floorZ as number;
       camera.camera!.clearColor = new pc.Color(0.12, 0.13, 0.15, 1);
       camera.setPosition(...gToXr([from.x, from.y, floor + 1.4]));
       const look = gToXr([target.x, target.y, floor + 1.2]);
       camera.lookAt(look[0], look[1], look[2]);
-      note(work.measure("rute_pertama", () => placeMarkers(alignment, navgraph.area_id ?? null, navgraph.map_version ?? null)));
+      note(work.measure("rute_pertama", () => placeMarkers(alignment, model.members[0].areaId, model.members[0].mapVersion)));
       let last = performance.now();
       app.on("update", () => {
-        if (session !== run) return;
+        if (session !== run || state.waitingForFloor) return;
+        // Kembali ke lantai tujuan dalam pratinjau memakai kamera virtual yang sama.
+        if (!run.shown) {
+          run.shown = alignment;
+          note(placeMarkers(alignment, model.members[0].areaId, model.members[0].mapVersion));
+        }
         const now = performance.now();
         renderTick(run, now, Math.min(0.1, (now - last) / 1000));
         last = now;
@@ -997,10 +1114,10 @@ export function createNavSession(opts: {
     setOccluderView(on) {
       occlusion.setDebug(on);
     },
-    markGroundTruth(pointName) {
-      const truth = grid?.targets.find((t) => t.name === pointName);
+    markGroundTruth(truth) {
+      const pointName = truth.name;
       const shown = session?.shown;
-      if (!truth || !shown) return "Belum ada graf atau belum ada posisi";
+      if (!active.grid || truth.floorId !== active.floorId || !shown) return "Belum ada graf atau belum ada posisi";
       const appXY = cameraG(camera, shown);
       const errorM = Math.hypot(appXY[0] - truth.x, appXY[1] - truth.y);
       const f = camera.forward;

@@ -8,7 +8,7 @@ export type ReplayFix = {
   tMs: number; mode: "single" | "multi"; status: string; inliers: number | null; latencyMs: number | null;
   heightM: number | null; proposed: Alignment | null; camPosXr: Vec3; camYawDeg: number | null; ambiguous: boolean;
   outsidePrior: boolean; framesAgreeing: number; viewDiverse: boolean; strongestAgrees: boolean | null;
-  loggedDecision: string | null;
+  loggedDecision: string | null; gated?: boolean;
 };
 export type ReplayEvent = ReplayFix | { tMs: number; mode: "reset" };
 export type ReplayMetrics = {
@@ -16,7 +16,7 @@ export type ReplayMetrics = {
   confirmedJumps: number; anchorSwitches: number; contentMoves: number;
 };
 
-// Sama dengan sesi: hanya tracking hilang atau reset ruang referensi yang mengosongkan penjaga.
+// Sama dengan sesi: pergantian lantai, tracking hilang, atau reset ruang referensi yang mengosongkan penjaga.
 const RESETS = new Set(["tracking_hilang", "reset_ruang_referensi"]);
 const HEIGHT_WINDOW = 15;
 const JUMP_M = 3;
@@ -30,8 +30,8 @@ export function normalizeLog(entries: readonly Record<string, unknown>[]): Repla
   for (const e of entries) {
     const tMs = Date.parse(String(e.time));
     if (!Number.isFinite(tMs)) continue;
-    if (e.mode === "tracking") {
-      if (RESETS.has(String(e.status))) events.push({ tMs, mode: "reset" });
+    if (e.mode === "lantai" || (e.mode === "tracking" && RESETS.has(String(e.status)))) {
+      events.push({ tMs, mode: "reset" });
       continue;
     }
     if (e.mode !== "single" && e.mode !== "multi") continue;
@@ -39,7 +39,7 @@ export function normalizeLog(entries: readonly Record<string, unknown>[]): Repla
     const pose = e.mode === "multi" && poses?.length ? poses[poses.length - 1] : obj(e.pose) as Pose | null;
     if (!pose?.position || !pose.rotation) continue;
     events.push({
-      tMs, mode: e.mode, status: String(e.status ?? ""), inliers: num(e.inliers), latencyMs: num(e.latencyMs),
+      tMs, mode: e.mode, gated: typeof e.gate === "string", status: String(e.status ?? ""), inliers: num(e.inliers), latencyMs: num(e.latencyMs),
       heightM: num(obj(e.quality)?.heightM), proposed: (obj(e.proposed) as Alignment | null) ?? null,
       camPosXr: pose.position, camYawDeg: headingDeg(xrForward(pose.rotation)),
       ambiguous: e.ambiguous === true, outsidePrior: e.outsidePrior === true,
@@ -75,7 +75,7 @@ export function replaySession(
     m.fixes++;
     const reference = heights.length >= 3 ? median(heights) : null;
     const q = fixQuality({ inliers: e.inliers, cameraHeightM: e.heightM ?? 1.5, referenceHeightM: e.heightM === null ? null : reference }, quality);
-    if (e.status !== "ok" || !e.proposed || !q.ok || (e.mode === "multi" && e.strongestAgrees === false)) {
+    if (e.gated || e.status !== "ok" || !e.proposed || !q.ok || (e.mode === "multi" && e.strongestAgrees === false)) {
       decisions.push(null);
       m.rejected++;
       continue;

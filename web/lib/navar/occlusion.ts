@@ -4,11 +4,13 @@
 // Mode debug (?occluder=debug atau tombol "Lihat penghalang") menampilkan mesh oranye transparan seperti native.
 // Layer yang sama dipakai pass kedalaman kamera (depthOcclusion.ts).
 import * as pc from "playcanvas";
+import type { Alignment } from "@/lib/navcore/frame";
 import type { OccluderMesh } from "@/lib/navcore/occluder";
 
 export type OcclusionView = {
   readonly layer: pc.Layer;
-  show(mesh: OccluderMesh): void;
+  add(key: string, mesh: OccluderMesh, pose: Alignment): void;
+  setVisible(keys: ReadonlySet<string>): void;
   setEnabled(enabled: boolean): void;
   /** Ganti tampilan saat berjalan: depth-only (false) atau oranye transparan (true). */
   setDebug(on: boolean): void;
@@ -43,34 +45,41 @@ export function createOcclusion(app: pc.Application, camera: pc.Entity, parent: 
   camera.camera!.layers = [layer.id, ...camera.camera!.layers];
 
   const materials = { hidden: occluderMaterial(false), shown: occluderMaterial(true) };
-  let instance: pc.MeshInstance | null = null;
+  const meshes = new Map<string, { child: pc.Entity; instance: pc.MeshInstance }>();
+  let visible: ReadonlySet<string> = new Set();
   let showing = debug;
 
   const entity = new pc.Entity("Mesh penghalang");
   entity.enabled = false;
   parent.addChild(entity);
-  let loaded = false;
-  let wanted = false;
 
   return {
     layer,
-    show(occluder) {
+    add(key, occluder, pose) {
+      if (meshes.has(key)) return;
       const mesh = new pc.Mesh(app.graphicsDevice);
       mesh.setPositions(occluder.positionsXr);
       mesh.setIndices(occluder.indices);
       mesh.update();
-      instance = new pc.MeshInstance(mesh, showing ? materials.shown : materials.hidden);
-      entity.addComponent("render", { meshInstances: [instance], layers: [layer.id] });
-      loaded = true;
-      entity.enabled = wanted;
+      const instance = new pc.MeshInstance(mesh, showing ? materials.shown : materials.hidden);
+      const child = new pc.Entity(key);
+      child.setLocalPosition(...pose.translation);
+      child.setLocalEulerAngles(0, pose.yawDeg, 0);
+      child.enabled = visible.has(key);
+      child.addComponent("render", { meshInstances: [instance], layers: [layer.id] });
+      entity.addChild(child);
+      meshes.set(key, { child, instance });
+    },
+    setVisible(keys) {
+      visible = keys;
+      for (const [key, { child }] of meshes) child.enabled = keys.has(key);
     },
     setEnabled(enabled) {
-      wanted = enabled;
-      entity.enabled = enabled && loaded;
+      entity.enabled = enabled;
     },
     setDebug(on) {
       showing = on;
-      if (instance) instance.material = on ? materials.shown : materials.hidden;
+      for (const { instance } of meshes.values()) instance.material = on ? materials.shown : materials.hidden;
     },
   };
 }
