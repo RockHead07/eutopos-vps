@@ -4,6 +4,8 @@ Tanggal: 7 Desember 2026. Status: Rencana 1 dan 2 selesai dan sudah di `main`.
 **Revisi 15 Des 2026** (pendekatan disetujui Bagus): bagian 10 (cara memilih anggota), bagian 11 (rute memakai grid
 gabungan per lantai, bukan portal), bagian 12, dan bagian 15. Dasar revisi: arahan pembimbing 9 Des (tangga
 dikecualikan demi keselamatan, pindah lantai lewat tombol) dan pengukuran di bagian 19.
+**Revisi 15 Des 2026 malam:** kepemilikan POI, objek, dan area jalan (bagian 9.1, 9.2, dan sebagian 11) digantikan oleh
+`docs/specs/2026-12-15-mapset-konten-gedung-design.md`.
 Dasar: `main` `cc9a3f8`. Rujukan riset: `docs/multi-map-localization-research.md` (prinsip 1 sampai 11 dan
 bagian 5), ditambah riset REA atas SDK MultiSet 7 Des (bagian 13).
 
