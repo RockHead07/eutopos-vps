@@ -137,6 +137,20 @@ Untuk mematikan, kosongkan `EUTOPOS_MAPSET` dan ulangi langkah 2. Pastikan `map_
 bernilai `null` dan semua endpoint MapSet v2 (`/v2/localize`, `/v2/localize-multi`,
 `/v2/nav`, `/v2/occluder.bin`) menjawab 404.
 
+Halaman `/nav/` meminta `/v2/nav` lebih dulu. Jawaban 200 memilih MapSet. Hanya 404 yang
+mengalihkan halaman ke `/navgraph` (v1). Saat server masih memuat peta (503) atau permintaan
+gagal, tekan **Coba lagi**. Buka `/nav/?mapset=off` untuk membandingkan dengan v1 secara langsung.
+
+Jika tersedia beberapa lantai, pilih lantai saat ini. Rute hanya mengikuti grid gabungan
+selantai. Untuk tujuan di lantai lain, pindah tanpa melihat HP, lalu konfirmasi lantai di
+layar. Selama menunggu, halaman menyembunyikan pin dan rute serta menghentikan pengiriman foto.
+
+Di log, `gate` menandai fix yang ditolak sebelum JumpGuard. `lantai_lain` berarti lantai
+jawaban berbeda dari pilihan pengguna, `tanpa_area_jalan` berarti anggota belum bisa
+dirutekan. Untuk `peta_berubah` (revisi berbeda) atau `peta_tidak_dikenal` (anggota atau
+versi tidak cocok), akhiri AR dan muat ulang halaman. Entri `mode: "lantai"` menandai
+pergantian lantai oleh pengguna. Penjaga direset dan jawaban lama diabaikan tanpa menutup AR.
+
 ## 3. Jebakan saat pertama menjalankan layanan (PC lab, 2026-09-30)
 
 Semua sudah diperbaiki di kode atau konfigurasi. Dicatat supaya tidak diulang saat memindah server.
