@@ -3,7 +3,7 @@
 import { useEffect, type RefObject } from "react";
 import type { IconHandle } from "@animateicons/react";
 import { VideoIcon } from "@animateicons/react/lucide/video-icon";
-import { PackageIcon } from "@animateicons/react/lucide/package-icon";
+import { FileArchiveIcon } from "@animateicons/react/lucide/file-archive-icon";
 import { ImageIcon } from "@animateicons/react/lucide/image-icon";
 import { BlocksIcon } from "@animateicons/react/lucide/blocks-icon";
 import { ScanIcon } from "@animateicons/react/lucide/scan-icon";
@@ -20,7 +20,7 @@ import { PIPELINE_ICON_NAME, shouldLoopIcon } from "@/lib/pipelineIcons";
 
 const ICONS = {
   video: VideoIcon,
-  package: PackageIcon,
+  "file-archive": FileArchiveIcon,
   image: ImageIcon,
   blocks: BlocksIcon,
   scan: ScanIcon,

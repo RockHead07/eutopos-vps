@@ -2,7 +2,7 @@ import type { GraphNodeId, NodeVisualState } from "./pipelineGraph";
 
 export const PIPELINE_ICON_NAME = {
   video: "video",
-  zip: "package",
+  zip: "file-archive",
   extract: "image",
   build: "blocks",
   inspect: "scan",
