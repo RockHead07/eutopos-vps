@@ -95,6 +95,17 @@ MapSet belum siap dijawab HTTP 503.
   anggota yang dilayani, dan `revision` adalah 12 digit heksadesimal pertama SHA-256 isi jawaban
   lain (`sort_keys=True`). Respons membawa `ETag: "<revision>"` dan `Cache-Control: no-cache`,
   serta menjawab HTTP 304 bila cocok dengan `If-None-Match`.
+Dengan publikasi MapSet aktif, `floors` mengikuti `order_index`. `floor_id` berupa UUID,
+`label` nama lantai. Grid, tujuan, masalah lantai, serta `members[].floor_id` dan `floor_z`
+berasal dari publikasi. Anggota tanpa penempatan terbit mendapat nilai null. Anggota yang
+dilepas hilang dari daftar tanpa mengubah grid. Lantai kosong boleh memiliki `walkable: null`.
+Tujuan di M memakai `area_id: null` serta menyertakan `category` dan `aliases`. Kotak
+`ignore` terbit dibawa dari M ke G anggota untuk EOCC, memakai tinggi terbit tanpa memerlukan
+bake per area. Lihat `tests/fixtures/nav_v2_managed_response.json`. Draf tidak dibaca oleh
+pengunjung dan versi kontrak tetap 2.
+
+Tanpa publikasi aktif, termasuk sesudah penyiapan pertama, berlaku aturan gabungan lama:
+
 - `floors` diurutkan dari lantai terendah (`floor_z` menaik). Anggota digabung ke lantai yang sama
   bila selisih `floor_z` di M terhadap anggota terendah lantai itu paling besar 1,0 m. Tiap elemen
   memuat:
