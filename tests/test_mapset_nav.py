@@ -1,0 +1,284 @@
+"""Uji endpoint GET /v2/nav dan /v2/occluder.bin untuk MapSet."""
+
+import json
+from dataclasses import replace
+from pathlib import Path
+
+import numpy as np
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from sqlmodel import Session
+
+from server import db, mapset_nav, walkable
+from server.db import NavBake, PublishedGraph
+from server.mapset_math import Pose4
+from tests.test_mapset_api import client as client
+from tests.test_mapset_grid import rect
+from tests.test_mapset_serving import maps as maps
+
+FIXTURES = Path(__file__).parent / "fixtures"
+DUMMY_GRAPH = {
+    "frame": "building",
+    "units": "m",
+    "nodes": [{"id": "P01", "x": 0.0, "y": 0.0}, {"id": "P02", "x": 1.0, "y": 0.0}],
+    "edges": [["P01", "P02"]],
+    "targets": [{"node": "P02", "name": "Tujuan"}],
+}
+
+
+def _set_pose(admin_client, entry, *, revision: int, tx=0.0, ty=0.0, tz=0.0, yaw_deg=0.0):
+    r = admin_client.put(
+        f"/api/map-set-entries/{entry['id']}/pose",
+        json={"tx": tx, "ty": ty, "tz": tz, "yaw_deg": yaw_deg, "revision": revision},
+    )
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def _seed_nav(engine, area_id: str, grid: walkable.Grid, targets: list[dict], floor_z: float = 0.0):
+    with Session(engine) as s:
+        pub = s.get(PublishedGraph, area_id) or PublishedGraph(
+            area_id=area_id, graph=DUMMY_GRAPH, published_by="test"
+        )
+        pub.walkable = {**walkable.encode(grid), "targets": targets}
+        s.add(pub)
+        bake = s.get(NavBake, area_id) or NavBake(
+            area_id=area_id,
+            grid=walkable.encode(grid),
+            nav_revision=0,
+            mesh_sha256="",
+            settings={},
+            recast_version="0.44.0",
+            floor_z=floor_z,
+            baked_by="test",
+        )
+        bake.floor_z = floor_z
+        s.add(bake)
+        s.commit()
+
+
+@pytest.fixture
+def nav_env(client, maps, monkeypatch):
+    """Aplikasi uji dengan router /v2/nav, dua anggota selantai berbentuk L."""
+    monkeypatch.setenv("EUTOPOS_MAPSET", "test-set")
+    _set_pose(client, maps.entry, revision=1, tx=4.0, ty=0.0, tz=0.0, yaw_deg=90.0)
+    assert maps.refresh()
+    _seed_nav(
+        client.engine,
+        "origin",
+        rect(4, 1),
+        [{"id": "R1", "name": "Ruang Induk", "x": 0.55, "y": 0.55}],
+        floor_z=0.0,
+    )
+    _seed_nav(
+        client.engine,
+        "member",
+        rect(4, 1),
+        [{"id": "R2", "name": "Ruang Anggota", "x": 3.55, "y": 0.45}],
+        floor_z=0.0,
+    )
+    api = FastAPI()
+    api.include_router(mapset_nav.router)
+    api.state.map_set = maps.map_set
+    api.state.map_set_error = maps.map_set_error
+    with TestClient(api) as nav_client:
+        yield nav_client, api, client, maps
+    db._engine.cache_clear()
+
+
+def test_nav_merges_members_on_one_floor(nav_env):
+    from server.app import app as main_app
+
+    nav_client, _, _, _ = nav_env
+    assert main_app.url_path_for("get_nav") == "/v2/nav"
+    r = nav_client.get("/v2/nav")
+    assert r.status_code == 200
+    body = r.json()
+    assert body["contract_version"] == 2
+    assert body["map_set"] == "test-set"
+    assert len(body["floors"]) == 1
+    floor = body["floors"][0]
+    assert floor["floor_id"] == "origin"
+    assert floor["label"] == "Origin"
+    assert floor["area_ids"] == ["origin", "member"]
+    assert floor["walkable"]["frame"] == "building"
+    assert floor["issues"] == []
+    assert body["issues"] == []
+
+    by_id = {t["id"]: t for t in floor["walkable"]["targets"]}
+    assert by_id["R1"] == {
+        "id": "R1",
+        "name": "Ruang Induk",
+        "x": 0.55,
+        "y": 0.55,
+        "area_id": "origin",
+    }
+    assert by_id["R2"] == {
+        "id": "R2",
+        "name": "Ruang Anggota",
+        "x": 3.55,
+        "y": 3.55,
+        "area_id": "member",
+    }
+    grid = walkable.decode(floor["walkable"])
+    route = walkable.plan_route(
+        grid,
+        (by_id["R1"]["x"], by_id["R1"]["y"]),
+        (by_id["R2"]["x"], by_id["R2"]["y"]),
+    )
+    assert route is not None
+    assert 4.9 <= route["length_m"] <= 5.4
+
+
+def test_nav_splits_floors(nav_env):
+    nav_client, api, admin_client, maps = nav_env
+    _set_pose(admin_client, maps.entry, revision=2, tx=0.0, ty=0.0, tz=4.0, yaw_deg=0.0)
+    assert maps.refresh()
+    api.state.map_set = maps.map_set
+
+    r = nav_client.get("/v2/nav")
+    assert r.status_code == 200
+    floors = r.json()["floors"]
+    assert len(floors) == 2
+    assert [f["floor_id"] for f in floors] == ["origin", "member"]
+    assert [f["floor_z"] for f in floors] == [0.0, 4.0]
+    assert [t["id"] for t in floors[0]["walkable"]["targets"]] == ["R1"]
+    assert [t["id"] for t in floors[1]["walkable"]["targets"]] == ["R2"]
+
+
+def test_member_without_published_grid_is_reported(nav_env):
+    nav_client, _, admin_client, _ = nav_env
+    with Session(admin_client.engine) as s:
+        s.delete(s.get(PublishedGraph, "member"))
+        s.commit()
+
+    body = nav_client.get("/v2/nav").json()
+    assert body["issues"] == [{"kind": "no_walkable", "area_id": "member"}]
+    assert len(body["floors"]) == 1 and body["floors"][0]["area_ids"] == ["origin"]
+    members = {m["area_id"]: m for m in body["members"]}
+    assert members["origin"]["floor_id"] == "origin"
+    assert members["member"]["floor_id"] is None
+
+
+def test_member_without_bake_is_reported(nav_env):
+    nav_client, _, admin_client, _ = nav_env
+    with Session(admin_client.engine) as s:
+        s.delete(s.get(NavBake, "member"))
+        s.commit()
+
+    body = nav_client.get("/v2/nav").json()
+    assert body["issues"] == [{"kind": "no_floor_z", "area_id": "member"}]
+    assert len(body["floors"]) == 1 and body["floors"][0]["area_ids"] == ["origin"]
+    members = {m["area_id"]: m for m in body["members"]}
+    assert members["member"]["floor_id"] is None
+    assert members["member"]["floor_z"] is None
+    assert members["member"]["occluder"] is False
+
+
+def test_corrupt_grid_is_reported(nav_env):
+    nav_client, _, admin_client, _ = nav_env
+    with Session(admin_client.engine) as s:
+        pub = s.get(PublishedGraph, "member")
+        pub.walkable = {"frame": "building", "width": 10, "height": 10, "bits": "AA=="}
+        s.add(pub)
+        s.commit()
+
+    body = nav_client.get("/v2/nav").json()
+    assert body["issues"] == [{"kind": "invalid_walkable", "area_id": "member"}]
+    assert len(body["floors"]) == 1 and body["floors"][0]["area_ids"] == ["origin"]
+    members = {m["area_id"]: m for m in body["members"]}
+    assert members["member"]["floor_id"] is None
+
+
+def test_nav_uses_served_pose(nav_env):
+    nav_client, _, admin_client, maps = nav_env
+    before = nav_client.get("/v2/nav").json()
+    # Simpan pose baru di database tanpa menyegarkan ServedSet.
+    _set_pose(admin_client, maps.entry, revision=2, tx=99.0, ty=50.0, tz=8.0, yaw_deg=180.0)
+    after = nav_client.get("/v2/nav").json()
+    assert after == before
+    members = {m["area_id"]: m for m in after["members"]}
+    assert members["member"]["pose"] == {"tx": 4.0, "ty": 0.0, "tz": 0.0, "yaw_deg": 90.0}
+
+
+def test_far_members_report_grid_too_large(nav_env):
+    nav_client, api, admin_client, maps = nav_env
+    _set_pose(admin_client, maps.entry, revision=2, tx=300.0, ty=300.0, tz=0.0, yaw_deg=0.0)
+    assert maps.refresh()
+    api.state.map_set = maps.map_set
+
+    r = nav_client.get("/v2/nav")
+    assert r.status_code == 200
+    floor = r.json()["floors"][0]
+    assert floor["walkable"] is None
+    assert floor["issues"] == [{"kind": "grid_too_large"}]
+
+
+def test_nav_etag_changes_with_published_grid(nav_env):
+    nav_client, _, admin_client, _ = nav_env
+    first = nav_client.get("/v2/nav")
+    assert first.status_code == 200
+    etag = first.headers["etag"]
+    rev = first.json()["revision"]
+    assert etag == f'"{rev}"'
+    assert first.headers["cache-control"] == "no-cache"
+
+    not_mod = nav_client.get("/v2/nav", headers={"If-None-Match": etag})
+    assert not_mod.status_code == 304
+    assert not_mod.content == b""
+
+    # Terbitkan ulang grid anggota dengan sel berubah di luar zona tumpang tindih.
+    cells = np.ones((10, 40), dtype=bool)
+    cells[0, 39] = False
+    updated = walkable.Grid((0.0, 0.0), walkable.CELL_M, 40, 10, cells)
+    _seed_nav(
+        admin_client.engine,
+        "member",
+        updated,
+        [{"id": "R2", "name": "Ruang Anggota", "x": 3.55, "y": 0.45}],
+        floor_z=0.0,
+    )
+    second = nav_client.get("/v2/nav", headers={"If-None-Match": etag})
+    assert second.status_code == 200
+    assert second.json()["revision"] != rev
+    assert second.headers["etag"] == f'"{second.json()["revision"]}"'
+
+
+def test_nav_is_404_when_off_and_503_while_loading(nav_env, monkeypatch):
+    nav_client, api, _, _ = nav_env
+    empty = replace(api.state.map_set, members=())
+    for served, error, detail in [
+        (None, None, "map set is loading"),
+        (None, "map set not found", "map set not found"),
+        (empty, None, "no map set member is ready"),
+    ]:
+        api.state.map_set = served
+        api.state.map_set_error = error
+        r = nav_client.get("/v2/nav")
+        assert r.status_code == 503 and r.json()["detail"] == detail
+
+    monkeypatch.delenv("EUTOPOS_MAPSET")
+    r = nav_client.get("/v2/nav")
+    assert r.status_code == 404 and r.json()["detail"] == "map set mode is off"
+
+
+def test_nav_fixture_matches_server_response(nav_env):
+    nav_client, api, _, _ = nav_env
+    # Kunci revisi MapSet agar fixture stabil terhadap urutan id/pose.
+    fixed_members = tuple(
+        replace(
+            m,
+            plan=replace(
+                m.plan,
+                pose=Pose4(0.0, 0.0, 0.0, 0.0)
+                if m.plan.area_id == "origin"
+                else Pose4(4.0, 0.0, 0.0, 90.0),
+            ),
+        )
+        for m in api.state.map_set.members
+    )
+    api.state.map_set = replace(api.state.map_set, members=fixed_members, revision="abcdef123456")
+    r = nav_client.get("/v2/nav")
+    assert r.status_code == 200
+    assert r.json() == json.loads((FIXTURES / "nav_v2_response.json").read_text(encoding="utf-8"))
