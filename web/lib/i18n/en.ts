@@ -35,6 +35,12 @@ export const en = {
   "editor3d.mapset.memberLimit": "Member limit reached",
   "editor3d.mapset.roomsNeedBake": "Walkable area not published. Publish it in the member editor.",
   "editor3d.mapset.roomsScan": "Still using the scan walkable area. Switch to mesh in the member editor.",
+  "editor3d.mapset.publishRooms": "Publish POIs ({count})",
+  "editor3d.mapset.roomsPending": "Unpublished POIs: {labels}",
+  "editor3d.mapset.roomsPublishNote": "Each map also publishes its saved walkable area. Maps that are not ready will be skipped.",
+  "editor3d.mapset.roomsDelta": "Added {added}, changed {changed}, removed {removed}",
+  "editor3d.mapset.roomsPublished": "Published successfully",
+  "editor3d.mapset.roomsClose": "Close",
   // Status MapSet
   "editor3d.mapset.freshness.no_published_version": "No published version",
   "editor3d.mapset.freshness.no_alignment": "Missing alignment",
