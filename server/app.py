@@ -47,6 +47,7 @@ from server import (
     localize_log,
     maps_api,
     mapset_api,
+    mapset_content_api,
     mapset_localize,
     mapset_nav,
     mapset_registration,
@@ -167,6 +168,7 @@ app.include_router(buildings_api.router)
 app.include_router(uploads.router)
 app.include_router(maps_api.router)
 app.include_router(mapset_api.router)
+app.include_router(mapset_content_api.router)
 app.include_router(mapset_localize.router)
 app.include_router(mapset_nav.router)
 app.include_router(navgraph.router)
