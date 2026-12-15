@@ -1,39 +1,30 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ClipboardPaste, Copy, Crosshair, Milestone, Move, MousePointer2, RotateCw, Scissors } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { EditorFrame, EditorWorkspace } from "@/components/editor3d/EditorWorkspace";
 import { Chip } from "@/components/editor3d/ui/Chip";
 import { IconButton } from "@/components/editor3d/ui/IconButton";
-import { api, ApiError, mapsetApi, type LinkEndpoint, type MapSetAssets, type MapSetEntry, type MapSetGrid, type MapSetPose, type NavLinkData, type Room } from "@/lib/api";
+import { api, ApiError, mapsetApi, type LinkEndpoint, type MapSetEntry, type MapSetPose, type NavLinkData, type Room } from "@/lib/api";
 import { afterPaste, clipboardStorage, pasteLink, readClipboard, replaceClipboard, withRecentLink, writeClipboard, type ClipboardItem } from "@/lib/editorClipboard";
 import { useFormatNumber, useT, type TranslationKey } from "@/lib/i18n";
-import { IDENTITY, meshPivot, samePose, stagePoseDraft, type Pose4, type PoseDraft, type Vec3 } from "@/lib/mapset/pose";
+import { IDENTITY, samePose, stagePoseDraft, type Pose4, type PoseDraft, type Vec3 } from "@/lib/mapset/pose";
 import { LINK_SNAP_M, endpointFromM, linkProblems } from "@/lib/mapset/links";
 import { affectedEntries, entryStatus, isStaleRevision, memberColor, memberMeshState, originReloadState, readyAfterRemoval, registrationMatchesProposal, versionSwitch } from "@/lib/mapset/status";
-import { readWithProgress } from "@/lib/meshDownload";
-import { glbTriangles } from "@/lib/navbake/glb";
-import type { NavObjectData } from "@/lib/navbake/types";
 import { usePoll } from "@/lib/usePoll";
-import { decodeBits } from "@/lib/walkable";
+import { modelFromNavV2 } from "@/lib/navcore/navModel";
+import { mapSetProblems, type MapSetProblem } from "@/lib/mapset/problems";
+import { routeFloor, testRoute, type RouteTest } from "@/lib/mapset/routeTest";
+import { MapSetRoutePanel } from "./MapSetRoutePanel";
+import { useMemberAssets } from "./useMemberAssets";
 import { LinkInspector, MapSetBottom } from "./LinkInspector";
 import { MapSetHierarchy } from "./MapSetHierarchy";
 import { MapSetInspector } from "./MapSetInspector";
 import { MapSetViewport, type MapSetSelection, type MapSetTool, type MemberView } from "./MapSetViewport";
 import { RegistrationPanel, VersionActions } from "./RegistrationPanel";
 
-type AreaAssets = {
-  metadata: MapSetAssets | null;
-  mesh: ArrayBuffer | null;
-  floorZ: number | null;
-  pivotG: Vec3;
-  rooms: Room[];
-  objects: NavObjectData[];
-  walkable: { grid: MapSetGrid; bits: Uint8Array } | null;
-  download?: { loaded: number; total: number | null };
-  meshError?: boolean;
-};
 const EMPTY_ROOMS: Room[] = [];
 const ORIGIN: Vec3 = [0, 0, 0];
 const poseTools = [
@@ -55,11 +46,36 @@ export function MapSetEditor({ id, onBack }: { id: number; onBack(): void }) {
     return { detail, links };
   }, 30000, [id]);
   const detail = snapshot.data?.detail;
+  const router = useRouter();
+  const preview = usePoll(async () => {
+    const nav = await mapsetApi.nav(id);
+    return { nav, model: modelFromNavV2(nav) };
+  }, 30000, [id]);
+  const [focus, setFocus] = useState<Vec3>();
+  const [start, setStart] = useState<{ areaId: string; point: Vec3 }>();
+  const [target, setTarget] = useState("");
+  const [tested, setTested] = useState(false);
   const [selection, setSelection] = useState<MapSetSelection | null>({ kind: "set" });
   const [tool, setTool] = useState<MapSetTool>("select");
   const [firstEnd, setFirstEnd] = useState<LinkEndpoint | null>(null);
   const [sameArea, setSameArea] = useState(false);
   const [drafts, setDrafts] = useState<Partial<Record<number, PoseDraft>>>({});
+  const hasDrafts = Object.keys(drafts).length > 0;
+  const model = preview.error ? null : preview.data?.model;
+  const floor = start && model ? routeFloor(model, start.areaId) : null;
+  const result = useMemo<RouteTest | null>(() => {
+    if (tool !== "route") return null;
+    if (hasDrafts) return { status: "unsaved_pose" };
+    if (!start || !model) return null;
+    if (!floor?.grid) return { status: "no_floor" };
+    return tested ? testRoute(model, start, target, false) : null;
+  }, [tool, hasDrafts, start, model, floor, tested, target]);
+
+  function editMember(entryId: number) {
+    if (!canEdit || busy || (hasDrafts && !window.confirm(t("editor3d.mapset.discardDraft")))) return;
+    router.push(`/mapset/?id=${id}&edit=${entryId}`);
+  }
+
   const [error, setError] = useState<string | null>(null);
   const [warning, setWarning] = useState<string | null>(null);
   const [clipboardStatus, setClipboardStatus] = useState<TranslationKey>();
@@ -71,9 +87,7 @@ export function MapSetEditor({ id, onBack }: { id: number; onBack(): void }) {
   const [hidden, setHidden] = useState<ReadonlySet<number>>(new Set());
   const [isolated, setIsolated] = useState<number | null>(null);
   const [tint, setTint] = useState(false);
-  const [assets, setAssets] = useState<Record<number, AreaAssets>>({});
-  const meshCache = useRef(new Map<string, { mesh: ArrayBuffer; pivotG: Vec3 | null }>());
-  const areaKey = JSON.stringify(detail?.entries.map((e) => [e.id, e.published_version?.id ?? null]) ?? []);
+  const assets = useMemberAssets(detail?.entries.map(e => ({ id: e.id, versionId: e.published_version?.id ?? null })) ?? []);
   const selected = selection?.kind === "entry" ? detail?.entries.find((e) => e.id === selection.entryId) : undefined;
   const watching = detail?.entries.filter((entry) => entry.registration &&
     (entry.id === selected?.id || ["queued", "running"].includes(entry.registration.status))) ?? [];
@@ -105,67 +119,6 @@ export function MapSetEditor({ id, onBack }: { id: number; onBack(): void }) {
     snapshot.refresh();
   }, [originPending, service.data, snapshot.refresh, t]);
 
-  useEffect(() => {
-    const controller = new AbortController();
-    const { signal } = controller;
-    const areas = JSON.parse(areaKey) as [number, number | null][];
-    const cache = meshCache.current;
-    let timer: ReturnType<typeof setTimeout>;
-    setAssets({});
-
-    async function load(entryId: number, versionId: number | null) {
-      const update = (data: AreaAssets) => {
-        if (!signal.aborted) setAssets((old) => ({ ...old, [entryId]: data }));
-      };
-      const empty: AreaAssets = {
-        metadata: null, mesh: null, floorZ: null, pivotG: ORIGIN, rooms: EMPTY_ROOMS, objects: [], walkable: null,
-      };
-      let base = empty;
-      try {
-        const meta = await mapsetApi.assets(entryId, signal);
-        // Tunggu detail yang sesuai jika publish terjadi di antara dua permintaan.
-        if (signal.aborted || meta.map_version_id !== versionId) return;
-        base = {
-          metadata: meta, mesh: null, floorZ: meta.floor_z, pivotG: ORIGIN, rooms: meta.rooms, objects: meta.objects,
-          walkable: meta.walkable ? { grid: meta.walkable, bits: decodeBits(meta.walkable.bits) } : null,
-        };
-        const sha = meta.mesh.sha256;
-        if (versionId === null || !sha) {
-          update(base);
-          return;
-        }
-        let ready = cache.get(sha);
-        if (!ready) {
-          update(base);
-          const response = await fetch(mapsetApi.meshUrl(entryId, versionId, sha), { signal });
-          if (!response.ok) throw new Error(String(response.status));
-          const mesh = await readWithProgress(response, (loaded, total) =>
-            update({ ...base, download: { loaded, total } }), signal);
-          let pivotG: Vec3 | null = null;
-          try {
-            pivotG = meshPivot(glbTriangles(mesh).positionsG);
-          } catch { /* PlayCanvas tetap dapat mencoba GLB yang tidak cocok untuk bake. */ }
-          ready = { mesh, pivotG };
-          cache.set(sha, ready);
-        }
-        update({ ...base, mesh: ready.mesh, pivotG: ready.pivotG ?? ORIGIN, floorZ: base.floorZ ?? ready.pivotG?.[2] ?? null });
-      } catch {
-        update({ ...base, meshError: true });
-      }
-    }
-
-    async function refresh() {
-      await Promise.all(areas.map(([entryId, versionId]) => load(entryId, versionId)));
-      if (!signal.aborted) timer = setTimeout(() => void refresh(), 30000);
-    }
-
-    if (areas.length) void refresh();
-    return () => {
-      controller.abort();
-      clearTimeout(timer);
-    };
-  }, [areaKey]);
-
   function select(next: MapSetSelection | null) {
     setSelection(next ?? { kind: "set" });
   }
@@ -173,7 +126,11 @@ export function MapSetEditor({ id, onBack }: { id: number; onBack(): void }) {
   function chooseTool(next: MapSetTool) {
     setFirstEnd(null);
     setSameArea(false);
-    setTool(tool === "link" && next === "link" ? "select" : next);
+    setStart(undefined);
+    setTarget("");
+    setTested(false);
+    if (next === "route" && tool !== "route") preview.refresh();
+    setTool(tool === next && (tool === "link" || tool === "route") ? "select" : next);
   }
 
   function reset(entryId: number) {
@@ -209,6 +166,7 @@ export function MapSetEditor({ id, onBack }: { id: number; onBack(): void }) {
       if (await action() === false) return false;
       if (discard && entryId !== undefined) reset(entryId);
       snapshot.refresh();
+      preview.refresh();
       return true;
     } catch (err) {
       if (isStaleRevision(err) && entryId !== undefined) {
@@ -316,6 +274,10 @@ export function MapSetEditor({ id, onBack }: { id: number; onBack(): void }) {
   useEffect(() => {
     if (!detail) return;
     const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && tool === "route") {
+        chooseTool("select");
+        return;
+      }
       if (!canEdit || busy || flying.current || event.repeat || event.defaultPrevented || event.altKey ||
           (event.target instanceof HTMLElement && event.target.closest("input, textarea, select, [contenteditable]"))) return;
       const key = event.key.toLowerCase();
@@ -367,12 +329,36 @@ export function MapSetEditor({ id, onBack }: { id: number; onBack(): void }) {
     if (!link || !detail.entries.some((entry) => entry.area_id === link[problem.end].area_id && assets[entry.id])) return [];
     return [{ ...problem, name: link.name }];
   });
+  const combined = model && preview.data ? mapSetProblems(preview.data.nav, model, detail.entries) : [];
+  const count = problems.length + combined.length;
   const stale = detail.entries.flatMap((entry) => {
+    if (model && preview.data?.nav.skipped.some(s => s.area_id === entry.area_id && s.reason === entry.freshness)) return [];
     const { reason } = entryStatus(entry, false);
     return reason ? [{ entry, reason }] : [];
   });
 
-  function pickLink(entryId: number, pointM: Vec3) {
+  function problemText({ text, vars }: MapSetProblem) {
+    const values = { ...vars };
+    for (const key of ["area", "distance"]) {
+      if (typeof values[key] === "number") values[key] = number(values[key], 1);
+    }
+    const reason = values.reason;
+    if (reason === "map_unavailable") values.reason = t("editor3d.mapset.registration.map_unavailable");
+    if (reason === "member_limit") values.reason = t("editor3d.mapset.memberLimit");
+    const entry = detail?.entries.find(e => e.freshness === reason);
+    if (entry) values.reason = t(entryStatus(entry, false).reason!);
+    return t(text, values);
+  }
+
+  function pickPoint(entryId: number, pointM: Vec3) {
+    if (tool === "route") {
+      const member = members.find(m => m.entryId === entryId);
+      if (!member || hasDrafts) return;
+      setStart({ areaId: member.areaId, point: pointM });
+      setTarget("");
+      setTested(false);
+      return;
+    }
     if (!canEdit || tool !== "link" || writing.current) return;
     const member = members.find((m) => m.entryId === entryId);
     if (!member) return;
@@ -497,6 +483,8 @@ export function MapSetEditor({ id, onBack }: { id: number; onBack(): void }) {
             disabled={busy} onClick={pasteSelection} />
         </div>
       </>}
+      <Button size="sm" variant={tool === "route" ? "default" : "ghost"} aria-pressed={tool === "route"}
+        onClick={() => chooseTool("route")}>{t("editor3d.ui.route")}</Button>
       <Button variant={tint ? "default" : "ghost"} size="sm" aria-pressed={tint}
         onClick={() => setTint(!tint)}>{t("editor3d.mapset.tint")}</Button>
       {!canEdit && <Chip tone="idle">{t("editor3d.mapset.readOnly")}</Chip>}
@@ -504,9 +492,13 @@ export function MapSetEditor({ id, onBack }: { id: number; onBack(): void }) {
     left={<MapSetHierarchy detail={detail} links={links} selection={selection} hidden={hidden}
       isolated={isolated} missingMeshes={missing} onSelect={select} onToggle={toggle}
       onIsolate={(entryId) => setIsolated((old) => old === entryId ? null : entryId)} />}
-    viewport={<MapSetViewport members={members} links={links} frames={registration?.summary.frames ?? null} selected={selection} tint={tint}
-      tool={tool} canEdit={canEdit && !busy} onSelect={select} onFlyingChange={(value) => { flying.current = value; }} onPoseChange={(entryId, pose, _done, revision) => changePose(entryId, pose, revision)} onLinkEndMove={moveEnd} onPick={pickLink} />}
-    right={activeLink ? <LinkInspector key={activeLink.id} link={activeLink} canEdit={canEdit} busy={busy}
+    viewport={<MapSetViewport members={members} focus={focus}
+      route={tool === "route" && start && !hasDrafts && floor?.floorZ != null
+        ? { start: start.point, points: result?.status === "ok" ? result.points : [], floorZ: floor.floorZ } : undefined} links={links} frames={registration?.summary.frames ?? null} selected={selection} tint={tint}
+      tool={tool} canEdit={canEdit && !busy} onSelect={select} onFlyingChange={(value) => { flying.current = value; }} onPoseChange={(entryId, pose, _done, revision) => changePose(entryId, pose, revision)} onLinkEndMove={moveEnd} onPick={pickPoint} />}
+    right={tool === "route" ? <MapSetRoutePanel error={preview.error} loading={preview.loading}
+      start={start?.point} floor={floor} target={target} result={result}
+      onChange={key => { setTarget(key); setTested(false); }} onTest={() => setTested(true)} /> : activeLink ? <LinkInspector key={activeLink.id} link={activeLink} canEdit={canEdit} busy={busy}
       selectedEnd={selection?.kind === "link" ? selection.end : null}
       onFocus={(end) => select({ kind: "link", linkId: activeLink.id, end })}
       onEdit={(fields) => void write(() => mapsetApi.editLink(activeLink.id, fields))}
@@ -531,11 +523,22 @@ export function MapSetEditor({ id, onBack }: { id: number; onBack(): void }) {
         const entry = await mapsetApi.addEntry(id, { area_id, label });
         select({ kind: "entry", entryId: entry.id });
       })} />}
-    bottom={<MapSetBottom count={problems.length + stale.length}
+    bottom={<MapSetBottom count={count + stale.length}
       registration={<RegistrationPanel entry={selected} registration={registration} error={watched.error}
         canApply={canEdit && !busy && !!selected && !["queued", "running"].includes(selected.registration?.status ?? "")}
         onApply={() => { if (selected) apply(selected); }} />}
-      problems={problems.length || stale.length ? <ul>
+      problems={count || stale.length ? <ul>
+        {combined.map(row => <li className="editor-problem" key={row.key}>
+          <span className="editor-problem-dot" data-level={row.level} aria-hidden="true" />
+          <span>{problemText(row)}</span>
+          {row.focus && <Button size="sm" variant="ghost" onClick={() => setFocus(row.focus!)}>
+            <Crosshair aria-hidden="true" />{t("editor3d.ui.focusProblem")}
+          </Button>}
+          {canEdit && row.entryIds.map(entryId => <Button key={entryId} size="sm" variant="ghost"
+            disabled={busy} onClick={() => editMember(entryId)}>
+            {t("editor3d.mapset.editLabel", { label: detail.entries.find(e => e.id === entryId)!.label })}
+          </Button>)}
+        </li>)}
         {problems.map(({ link_id, end, reason, name }) => <li className="editor-problem" key={`${link_id}:${end}`}>
           <span className="editor-problem-dot" data-level="warning" aria-hidden="true" />
           <span>{t(reason === "off_walkable" ? "editor3d.mapset.offWalkable" : "editor3d.mapset.noWalkable",
