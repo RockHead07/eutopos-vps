@@ -16,7 +16,7 @@ import { CircleCheckIcon } from "@animateicons/react/lucide/circle-check-icon";
 import { MapIcon } from "@animateicons/react/lucide/map-icon";
 import { BoxIcon } from "@animateicons/react/lucide/box-icon";
 import type { GraphNodeId, NodeVisualState } from "@/lib/pipelineGraph";
-import { PIPELINE_ICON_NAME, shouldLoopIcon } from "@/lib/pipelineIcons";
+import { ACTIVE_LOOP_MS, PIPELINE_ICON_NAME, activeDurationScale, shouldLoopIcon } from "@/lib/pipelineIcons";
 
 const ICONS = {
   video: VideoIcon,
@@ -44,18 +44,26 @@ export type PipelineNodeIconProps = {
 export function PipelineNodeIcon({ nodeId, state, motionPaused, iconRef }: PipelineNodeIconProps) {
   const Icon = ICONS[PIPELINE_ICON_NAME[nodeId]];
 
+  const looping = shouldLoopIcon(state, motionPaused);
+
   useEffect(() => {
-    if (!shouldLoopIcon(state, motionPaused)) {
-      iconRef.current?.stopAnimation();
-      return;
-    }
+    if (!looping) return;
 
     const play = () => iconRef.current?.startAnimation();
     play();
-    const interval = window.setInterval(play, 2500);
+    const interval = window.setInterval(play, ACTIVE_LOOP_MS);
     return () => window.clearInterval(interval);
-  }, [iconRef, state, motionPaused]);
+  }, [iconRef, looping, nodeId]);
 
   if (!Icon) return <span className="pgraph-placeholder" />;
-  return <Icon ref={iconRef} size={18} color="currentColor" />;
+  // Ganti instans agar Pause atau akhir proses langsung kembali ke posisi normal.
+  return (
+    <Icon
+      key={motionPaused ? "paused" : looping ? "loop" : "idle"}
+      ref={iconRef}
+      size={18}
+      color="currentColor"
+      duration={looping ? activeDurationScale(nodeId) : undefined}
+    />
+  );
 }
