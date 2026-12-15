@@ -83,3 +83,55 @@ HTTP 404 berarti mode mati. HTTP 503 berarti MapSet belum tersedia. Periksa
 | `localize_v2_ok.json` | Satu foto, pemenang di anggota selain induk |
 | `localize_v2_ambiguous.json` | Dua posisi berselisih, keunggulan inlier tidak cukup |
 | `localize_v2_multi_ok.json` | Tiga frame sepakat di anggota pemenang |
+| `nav_v2_response.json` | `GET /v2/nav` untuk dua anggota selantai dengan grid gabungan dan tujuan di M |
+
+### Navigasi MapSet v2
+
+`GET /v2/nav` mengembalikan satu area jalan gabungan per lantai untuk anggota MapSet yang sedang
+dilayani, memakai cuplikan pose yang sama dengan `/v2/localize`. Mode mati dijawab HTTP 404 dan
+MapSet belum siap dijawab HTTP 503.
+
+- `contract_version` bernilai 2, `map_set` adalah slug, `map_set_revision` adalah revisi susunan
+  anggota yang dilayani, dan `revision` adalah 12 digit heksadesimal pertama SHA-256 isi jawaban
+  lain (`sort_keys=True`). Respons membawa `ETag: "<revision>"` dan `Cache-Control: no-cache`,
+  serta menjawab HTTP 304 bila cocok dengan `If-None-Match`.
+- `floors` diurutkan dari lantai terendah (`floor_z` menaik). Anggota digabung ke lantai yang sama
+  bila selisih `floor_z` di M terhadap anggota terendah lantai itu paling besar 1,0 m. Tiap elemen
+  memuat:
+  - `floor_id`, `label`, `floor_z`: diambil dari anggota pertama lantai itu (induk lebih dulu,
+    lalu urutan layanan). `floor_z` dinyatakan dalam meter di kerangka bersama M.
+  - `area_ids`: daftar ID anggota pada lantai itu.
+  - `walkable`: objek grid (`frame: "building"`, `units: "m"`, `cell_m`, `origin`, `width`,
+    `height`, `bits`) ditambah `targets` (`id`, `name`, `x`, `y`, `area_id`). Grid dan semua
+    koordinat tujuan berada di kerangka bersama M (`frame` tetap `"building"` karena M adalah
+    kerangka G milik induk dan klien web mewajibkan nilai itu). Sel gabungan berukuran 0,10 m dan
+    turun ke 0,20 m hanya bila melebihi 1.000.000 sel; bila tetap melebihi batas pada 0,20 m,
+    `walkable` bernilai `null`.
+  - `issues`: daftar masalah tingkat lantai.
+- **Aturan gabungan grid:** sel di M bernilai walkable bila pusatnya jatuh pada sel walkable di
+  salah satu anggota lantai itu ("salah satu anggota cukup"), karena bit grid terbit tidak
+  membedakan daerah terhalang dari daerah yang tidak terpindai. Akibatnya, untuk menutup daerah
+  tumpang tindih agar tidak bisa dilalui, kotak penghalang harus dipasang di semua anggota yang
+  meliputinya.
+- `members` memuat seluruh anggota yang dilayani dalam urutan layanan: `area_id`, `label`,
+  `map_version`, `floor_id` (`null` bila anggota dilewati dari perutean), `floor_z` di M (`null`
+  bila belum ada bake berhingga), `pose` (`tx`, `ty`, `tz`, `yaw_deg` dari G anggota ke M), dan
+  `occluder` (`true` bila `floor_z` diketahui dan berkas mesh versi anggota tersedia di disk).
+- Semua nilai `kind` pada `issues`:
+  - Tingkat atas (`issues`, per anggota yang belum bisa dirutekan): `no_walkable` (belum ada
+    terbitan walkable atau tidak ada sel walkable), `invalid_walkable` (isi grid terbit rusak),
+    `no_floor_z` (belum ada bake atau `floor_z` tidak berhingga).
+  - Per lantai (`floors[].issues`): `island` (komponen terpisah selain yang terbesar dengan luas
+    minimal 1,0 m2, memuat `area_m2`, `area_ids`, `x`, `y` di M), `target_far` dan
+    `target_disconnected` (dari pemeriksaan ruangan, memuat `target_id`, `name`, `distance_m`),
+    serta `grid_too_large` (bentang lantai melebihi batas sel pada 0,20 m sehingga `walkable`
+    bernilai `null`).
+
+`GET /v2/occluder.bin?area_id=<id>` mengembalikan biner EOCC v1 untuk satu anggota MapSet dalam
+**kerangka G milik anggota itu** (bukan M). Klien memasangnya di M dengan `members[].pose`.
+Header `ETag`, `Cache-Control: no-cache`, `Vary: Accept-Encoding`, HTTP 304, dan kompresi gzip
+mengikuti `GET /occluder.bin` v1. Permintaan untuk `area_id` di luar anggota yang dilayani dijawab
+HTTP 404 (`area is not a served map set member`), dan bila mesh atau bake anggota tidak tersedia
+dijawab HTTP 404 (`occluder not available`).
+
+`tests/test_mapset_nav.py` membandingkan jawaban `GET /v2/nav` dengan `tests/fixtures/nav_v2_response.json`.

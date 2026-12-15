@@ -117,6 +117,15 @@ Bobot model (MegaLoc 915 MB, ALIKED, LightGlue) diunduh saat pertama menyala dan
 3. Periksa `GET /health`. Tunggu `map_set.revision` terisi. Pastikan `slug` sesuai,
    `error` bernilai `null`, semua anggota muncul di `members` dengan versi yang diharapkan,
    dan `skipped` kosong. Status utama tetap untuk v1. Bila belum siap, v2 menjawab 503.
+4. Periksa `GET /v2/nav` untuk memastikan penggabungan area jalan per lantai sehat:
+   - `issues` tingkat atas harus kosong; bila ada `no_walkable`, `invalid_walkable`, atau
+     `no_floor_z`, terbitkan ulang area jalan atau lakukan bake pada area yang disebut.
+   - Periksa `floors[].issues` pada tiap lantai: `island` menandakan potongan area jalan terpisah
+     (minimal 1,0 m2, misalnya sambungan dua anggota belum bertumpang tindih), `target_far` atau
+     `target_disconnected` menandakan tujuan jauh atau terputus dari komponen utama, dan
+     `grid_too_large` menandakan pose anggota terlalu jauh sehingga `walkable` bernilai `null`.
+   - Karena aturan gabungan memakai "walkable di salah satu anggota cukup", menutup area tumpang
+     tindih membutuhkan kotak penghalang pada semua anggota yang meliputinya.
 
 API menyegarkan daftar setiap 10 detik. Maksimal delapan anggota dalam urutan induk lalu
 ID entri dilayani. Hanya `ok` dan `reference_changed` yang diterima. Periksa alasan pada
@@ -125,7 +134,8 @@ kegagalan memuat (`load_failed`, dicoba lagi saat rencana berubah atau setelah 3
 atau batas anggota (`member_limit`). Bila slug hilang atau ganda, lihat `map_set.error`.
 
 Untuk mematikan, kosongkan `EUTOPOS_MAPSET` dan ulangi langkah 2. Pastikan `map_set`
-bernilai `null` dan kedua endpoint lokalisasi v2 menjawab 404.
+bernilai `null` dan semua endpoint MapSet v2 (`/v2/localize`, `/v2/localize-multi`,
+`/v2/nav`, `/v2/occluder.bin`) menjawab 404.
 
 ## 3. Jebakan saat pertama menjalankan layanan (PC lab, 2026-09-30)
 
