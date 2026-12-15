@@ -179,7 +179,7 @@ uji.
 - **Penghubung:** alat "Tambah penghubung", klik ujung A di mesh satu anggota lalu ujung B di anggota lain. Bisa
   dipindah dengan gizmo, diberi nama, jenis, dan arah. Panel Masalah menandai ujung yang tidak berada di sel area
   jalan areanya (toleransi tarik 0,5 m).
-- **Uji rute lintas anggota** (Rencana 3B): pilih titik awal dan ruangan tujuan di anggota mana pun yang selantai,
+- **Uji rute lintas anggota** (Rencana 5): pilih titik awal dan ruangan tujuan di anggota mana pun yang selantai,
   tampilkan jalurnya di grid gabungan.
 - **Editor area:** bila area itu anggota MapSet, tampilkan pita pemberitahuan dengan tautan ke MapSet, dan
   tombol kalibrasi atau terbit yang diblokir aturan bagian 6 menjelaskan alasannya.
@@ -227,7 +227,13 @@ uji.
 - **Pindah lantai:** tidak ada rute lewat tangga. Bila tujuan di lantai lain, klien meminta pengguna pindah lantai
   sendiri lalu menekan tombol, dan lokalisasi dimulai ulang di lantai itu.
 - **`/v2/nav`** mengembalikan per lantai: `floor_id`, label, `floor_z`, grid gabungan, dan tujuan (di M), ditambah
-  daftar anggota dengan posenya. `/v2/occluder.bin` menggabungkan occluder anggota satu lantai.
+  daftar anggota dengan posenya dan daftar masalah (pulau terpisah, tujuan tak terjangkau, anggota tanpa grid).
+- **Salah satu cukup:** sel yang terhalang di satu anggota tetapi bisa dilalui di anggota lain dianggap bisa dilalui,
+  karena grid terbit tidak membedakan "terhalang" dan "tidak terpindai". Untuk menutup daerah tumpang tindih, kotak
+  penghalang dipasang di semua anggota yang meliputinya.
+- **`/v2/occluder.bin?area_id=...`** mengembalikan mesh penghalang satu anggota di G miliknya. Klien memasangnya dengan
+  pose anggota. Mesh tidak digabung di server: anggaran segitiga tetap per area, dan perubahan pose tidak membangun
+  ulang mesh.
 - Tabel `nav_link` dan alat Penghubung di editor tetap ada tetapi tidak dibaca perutean.
 
 ## 12. Klien web `/nav/`
@@ -277,9 +283,9 @@ Empat rencana berurutan. Masing-masing bisa diuji sendiri.
    pemberitahuan di editor area.
 3. **Layanan multi-peta** (revisi 15 Des, dipecah dua):
    - **3A:** mode `EUTOPOS_MAPSET`, model bersama, pemilihan anggota, `/v2/localize`, `/v2/localize-multi`, `/health`.
-   - **3B:** `/v2/nav` dengan grid gabungan per lantai dan `/v2/occluder.bin`.
+   - **3B:** `/v2/nav` dengan grid gabungan per lantai dan `/v2/occluder.bin` per anggota.
 4. **Klien `/nav/`:** endpoint v2, petunjuk anggota, tombol pindah lantai, JumpGuard lintas anggota.
-5. **Editor satu pintu:** menyunting POI dan area jalan semua anggota dari editor MapSet (membalik bagian 9, yang
+5. **Editor satu pintu:** uji rute lintas anggota, dan menyunting POI dan area jalan semua anggota dari editor MapSet (membalik bagian 9, yang
    menampilkan konten area hanya baca). Penyimpanan tetap per area.
 
 **Bukti penerimaan:**
@@ -370,3 +376,14 @@ Syarat unggul 2 kali menahan 47 foto tambahan di kedua sesi, hampir semuanya di 
 
 **Batas pengukuran:** acuan posisi berasal dari konsensus lokal jawaban berinlier tinggi pada peta yang sama, bukan
 meteran. Angkanya sah untuk membandingkan aturan, bukan sebagai klaim akurasi.
+
+## 20. Uji coba grid gabungan 15 Des 2026 (dasar Rencana 3B)
+
+Grid terbit dua anggota pada bagian 19 digabung dengan aturan bagian 11 (sel 0,10 m, kisi dijangkarkan ke induk).
+
+- `floor_z` kedua anggota di M berselisih 0,07 m, jadi satu lantai.
+- Sel induk tersalin persis (144,4 m2). Luas anggota kedua setelah diputar 43,9 m2 dari 43,8 m2.
+- Tumpang tindih 21,5 m2. Komponen utama 153,6 m2 dan memuat kedua anggota.
+- Kelima tujuan di anggota induk mendapat rute ke tujuan di anggota kedua (2,6 sampai 19,2 m).
+- Tersisa dua pulau (10,3 dan 1,9 m2) yang sudah terputus di grid anggota kedua sendiri, bukan akibat penggabungan.
+- Penggabungan dan pemeriksaan komponen memakan kurang dari 0,1 detik di laptop.

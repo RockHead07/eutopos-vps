@@ -158,7 +158,7 @@ def _read_mesh(path: Path) -> tuple[np.ndarray, np.ndarray]:
     return np.concatenate(positions), np.concatenate(faces)
 
 
-@lru_cache(maxsize=2)
+@lru_cache(maxsize=9)
 def _cached_mesh(path: Path, mesh_sha: str, floor_z: float, rules: str):
     # Setiap entri menyimpan satu hasil untuk geometri ignore terbaru.
     @lru_cache(maxsize=1)
@@ -173,12 +173,11 @@ def _cached_mesh(path: Path, mesh_sha: str, floor_z: float, rules: str):
     return for_ignores
 
 
-def occluder_for_area(request: Request, s: Session, area_id: str) -> tuple[bytes, str] | None:
-    """Ambil EOCC dan SHA mesh penghalang untuk versi peta yang sedang dilayani."""
+def occluder_for_mesh(s: Session, area_id: str, path: Path | None) -> tuple[bytes, str] | None:
+    """Ambil EOCC dan SHA mesh penghalang untuk berkas mesh yang diberikan."""
     bake = s.get(NavBake, area_id)
-    if bake is None:
+    if bake is None or not math.isfinite(bake.floor_z):
         return None
-    path = area_api.served_mesh(request, s, area_id)
     if path is None:
         return None
     objects = s.exec(
@@ -188,3 +187,8 @@ def occluder_for_area(request: Request, s: Session, area_id: str) -> tuple[bytes
     )
     boxes = tuple(sorted(tuple(getattr(obj, field) for field in _IGNORE_FIELDS) for obj in objects))
     return _cached_mesh(path, area_api.mesh_sha(path), bake.floor_z, RULES)(boxes)
+
+
+def occluder_for_area(request: Request, s: Session, area_id: str) -> tuple[bytes, str] | None:
+    """Ambil EOCC dan SHA mesh penghalang untuk versi peta yang sedang dilayani."""
+    return occluder_for_mesh(s, area_id, area_api.served_mesh(request, s, area_id))

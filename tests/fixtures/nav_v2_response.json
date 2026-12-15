@@ -1,0 +1,77 @@
+{
+  "contract_version": 2,
+  "map_set": "test-set",
+  "map_set_revision": "abcdef123456",
+  "revision": "307d72c38864",
+  "floors": [
+    {
+      "floor_id": "origin",
+      "label": "Origin",
+      "floor_z": 0.0,
+      "area_ids": [
+        "origin",
+        "member"
+      ],
+      "walkable": {
+        "frame": "building",
+        "units": "m",
+        "cell_m": 0.1,
+        "origin": [
+          -0.1,
+          -0.1
+        ],
+        "width": 42,
+        "height": 42,
+        "bits": "AAAAAAD4/////+f/////n/////9//v/////5/////+f/////n/////9//v/////5/////+f/////HwAAAOB/AAAAgP8BAAAA/gcAAAD4HwAAAOB/AAAAgP8BAAAA/gcAAAD4HwAAAOB/AAAAgP8BAAAA/gcAAAD4HwAAAOB/AAAAgP8BAAAA/gcAAAD4HwAAAOB/AAAAgP8BAAAA/gcAAAD4HwAAAOB/AAAAgP8BAAAA/gcAAAD4HwAAAOB/AAAAgP8BAAAA/gcAAAD4HwAAAOB/AAAAgP8BAAAAAAA=",
+        "targets": [
+          {
+            "id": "R1",
+            "name": "Ruang Induk",
+            "x": 0.55,
+            "y": 0.55,
+            "area_id": "origin"
+          },
+          {
+            "id": "R2",
+            "name": "Ruang Anggota",
+            "x": 3.55,
+            "y": 3.55,
+            "area_id": "member"
+          }
+        ]
+      },
+      "issues": []
+    }
+  ],
+  "members": [
+    {
+      "area_id": "origin",
+      "label": "Origin",
+      "map_version": 1,
+      "floor_id": "origin",
+      "floor_z": 0.0,
+      "pose": {
+        "tx": 0.0,
+        "ty": 0.0,
+        "tz": 0.0,
+        "yaw_deg": 0.0
+      },
+      "occluder": false
+    },
+    {
+      "area_id": "member",
+      "label": "Member",
+      "map_version": 1,
+      "floor_id": "origin",
+      "floor_z": 0.0,
+      "pose": {
+        "tx": 4.0,
+        "ty": 0.0,
+        "tz": 0.0,
+        "yaw_deg": 90.0
+      },
+      "occluder": false
+    }
+  ],
+  "issues": []
+}

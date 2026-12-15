@@ -230,14 +230,11 @@ def _with_occluder(request: Request, out: dict) -> dict:
     return {**out, "floor_z": floor_z, "occluder": info}
 
 
-@router.get("/occluder.bin")
-def get_occluder(request: Request) -> Response:
-    """EOCC untuk versi yang sedang dilayani, tanpa identitas pengguna."""
+def occluder_response(request: Request, payload: tuple[bytes, str] | None) -> Response:
+    """Respons biner EOCC dengan ETag, 304, dan kompresi gzip opsional."""
     from server.nav_api import _accepts_gzip, _etag_matches
     from server.occluder import gzip_eocc
 
-    area_id = getattr(request.app.state, "area_id", None)
-    _, payload = _area_occluder(request, area_id) if area_id is not None else (None, None)
     if payload is None:
         raise HTTPException(404, "occluder not available")
     data, digest = payload
@@ -249,6 +246,14 @@ def get_occluder(request: Request) -> Response:
         headers["Content-Encoding"] = "gzip"
         data = gzip_eocc(data)
     return Response(data, media_type="application/octet-stream", headers=headers)
+
+
+@router.get("/occluder.bin")
+def get_occluder(request: Request) -> Response:
+    """EOCC untuk versi yang sedang dilayani, tanpa identitas pengguna."""
+    area_id = getattr(request.app.state, "area_id", None)
+    _, payload = _area_occluder(request, area_id) if area_id is not None else (None, None)
+    return occluder_response(request, payload)
 
 
 @router.get("/navgraph")
