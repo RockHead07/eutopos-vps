@@ -1,7 +1,9 @@
 "use client";
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createRef, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
+import type { IconHandle } from "@animateicons/react";
+import { PipelineNodeIcon, type PipelineNodeIconProps } from "@/components/PipelineNodeIcon";
 import { Panel } from "@/components/Panel";
 import type { Job, Version } from "@/lib/api";
 import { useFormatDate, useFormatNumber, useLocale, useT } from "@/lib/i18n";
@@ -34,11 +36,7 @@ export const PIPELINE_STAGES = [
 
 export type PipelineStageId = CoreStageId;
 
-/**
- * Slot aset ikon berdasarkan ID node. Tahap ini memakai placeholder seragam agar
- * ikon final pilihan Bagus dapat dipasang per ID node tanpa mengubah kotak 42x42 px
- * ataupun posisi port kabel.
- */
+/** Ikon khusus per node tanpa mengubah ukuran tile atau posisi port kabel. */
 export type NodeIconSlotMap = Partial<Record<GraphNodeId, ReactNode>>;
 
 export interface PipelineStageIndicatorProps {
@@ -51,7 +49,7 @@ export interface PipelineStageIndicatorProps {
   staleError?: string | null;
   isVersionStale?: boolean;
   nowMs?: number;
-  /** Peta opsional untuk mengganti placeholder pada node tertentu berdasarkan ID node. */
+  /** Peta opsional untuk mengganti ikon bawaan pada node tertentu berdasarkan ID node. */
   nodeIcons?: NodeIconSlotMap;
 }
 
@@ -286,11 +284,10 @@ function compactMetaText(
   return `${sym} ${statusLabel}`;
 }
 
-/** Slot ikon 42x42 px berbasis ID node; bawaan memakai placeholder persegi netral seragam. */
-function NodeIconSlot({ nodeId, customIcon }: { nodeId: GraphNodeId; customIcon?: ReactNode }) {
+function NodeIconSlot({ nodeId, customIcon, ...props }: PipelineNodeIconProps & { customIcon?: ReactNode }) {
   return (
     <span className="pgraph-icon-slot" data-icon-slot={nodeId} aria-hidden="true">
-      {customIcon ?? <span className="pgraph-placeholder" />}
+      {customIcon ?? <PipelineNodeIcon nodeId={nodeId} {...props} />}
     </span>
   );
 }
@@ -338,6 +335,10 @@ export function PipelineStageIndicator({
   const canvasRef = useRef<HTMLDivElement | null>(null);
   const tileRefs = useRef<Partial<Record<GraphNodeId, HTMLSpanElement | null>>>({});
   const nodeRefs = useRef<Partial<Record<GraphNodeId, HTMLButtonElement | null>>>({});
+
+  const [iconRefs] = useState(() =>
+    Object.fromEntries(GRAPH_NODE_ORDER.map((id) => [id, createRef<IconHandle>()])),
+  );
 
   const [layoutMode, setLayoutMode] = useState<GraphLayoutMode>("wide");
   const [svgSize, setSvgSize] = useState({ width: 0, height: 0 });
@@ -482,6 +483,11 @@ export function PipelineStageIndicator({
   const renderNode = (id: GraphNodeId) => {
     const node = model.nodes[id];
     const isSelected = selectedId === id;
+    const iconRef = iconRefs[id];
+    const startIcon = () => {
+      if (!motionPaused) iconRef.current?.startAnimation();
+    };
+    const stopIcon = () => iconRef.current?.stopAnimation();
     const ports = wireGeom.activePorts[id] ?? [];
     const title = nodeTitle(id, t);
     const statusLabel = translateStatusCode(node, t);
@@ -506,6 +512,10 @@ export function PipelineStageIndicator({
         aria-current={node.state === "active" ? "step" : undefined}
         aria-controls="pgraph-detail-title"
         aria-label={ariaParts.join(", ")}
+        onPointerEnter={startIcon}
+        onPointerLeave={stopIcon}
+        onFocus={startIcon}
+        onBlur={stopIcon}
         onClick={() => setSelectedState({ jobId: job.id, nodeId: id })}
       >
         <span
@@ -515,7 +525,13 @@ export function PipelineStageIndicator({
           className="pgraph-tile"
           aria-hidden="true"
         >
-          <NodeIconSlot nodeId={id} customIcon={nodeIcons?.[id]} />
+          <NodeIconSlot
+            nodeId={id}
+            customIcon={nodeIcons?.[id]}
+            state={node.state}
+            motionPaused={motionPaused}
+            iconRef={iconRef}
+          />
           {(["l", "r", "t", "b"] as PortSide[]).map((side) =>
             ports.includes(side) ? (
               <span key={side} className="pgraph-port" data-port={side} />

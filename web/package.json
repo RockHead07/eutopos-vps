@@ -12,6 +12,7 @@
     "typescript": "5.9.3"
   },
   "dependencies": {
+    "@animateicons/react": "^0.13.1",
     "@recast-navigation/core": "0.44.0",
     "@tailwindcss/postcss": "^4.3.3",
     "@uppy/core": "6.2.0",
