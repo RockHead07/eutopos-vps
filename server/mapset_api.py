@@ -16,6 +16,7 @@ from server import (
     area_api,
     candidate_map,
     mapset,
+    mapset_content,
     mapset_nav,
     mapset_registration,
     mapset_serving,
@@ -192,13 +193,18 @@ def _entries(s, group_id):
 
 
 def _detail(s, group):
+    managed = mapset_content.is_managed(s, group.id)
     return {
+        **({"managed": True} if managed else {}),
         "id": group.id,
         "slug": group.slug,
         "name": group.name,
         "building_id": group.building_id,
         "origin_area_id": group.origin_area_id,
-        "entries": [_entry_out(s, entry) for entry in _entries(s, group.id)],
+        "entries": [
+            dict(_entry_out(s, entry), floor_id=entry.floor_id) if managed else _entry_out(s, entry)
+            for entry in _entries(s, group.id)
+        ],
     }
 
 
@@ -284,7 +290,7 @@ def create_map_set(
 def get_map_set_nav(group_id: int, user: uploads.User, s: uploads.DB) -> dict:
     plan = mapset_serving.plan_group(s, _get(s, MapSet, group_id, "map set"))
     revision = mapset_serving.plans_revision(plan.slug, plan.members)
-    payload = mapset_nav.nav_payload(s, plan.slug, revision, plan.members)
+    payload = mapset_nav.nav_payload(s, plan.slug, revision, plan.members, group_id=group_id)
     return {**payload, "skipped": [asdict(item) for item in plan.skipped]}
 
 
@@ -306,6 +312,11 @@ def get_area_map_set(area_id: str, user: uploads.User, s: uploads.DB) -> dict | 
         "name": group.name,
         "entry_id": entry.id,
         "is_origin": area_id == group.origin_area_id,
+        **(
+            {"managed": True, "floor_id": entry.floor_id}
+            if mapset_content.is_managed(s, group.id)
+            else {}
+        ),
     }
 
 
@@ -319,6 +330,7 @@ def _remove_entries(s, ids):
 @router.delete("/api/map-sets/{group_id}", status_code=204, dependencies=WRITE)
 def delete_map_set(group_id: int, s: uploads.DB) -> None:
     group = _get(s, MapSet, group_id, "map set")
+    mapset_content.clear_content(s, group_id)
     s.execute(delete(NavLink).where(NavLink.map_set_id == group_id))
     _remove_entries(s, [entry.id for entry in _entries(s, group_id)])
     s.delete(group)

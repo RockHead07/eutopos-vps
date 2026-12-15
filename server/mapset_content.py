@@ -410,6 +410,12 @@ def setup_content(s, group, body, user):
                 raise ValueError("duplicate entry")
             assigned[key] = floor
     reports = {}
+    s.exec(
+        select(MapSetEntry.id)
+        .where(MapSetEntry.map_set_id == group.id)
+        .order_by(MapSetEntry.id)
+        .with_for_update()
+    ).all()
     for member in members_for(s, group):
         key = member["entry_id"]
         floor = assigned.pop(key, None)
@@ -434,6 +440,7 @@ def _owned(s, cls, key, group_id, *, optional=False):
 
 def _assign(s, group, op, user):
     entry = _owned(s, MapSetEntry, _id(op.get("entry_id")), group.id)
+    s.refresh(entry, with_for_update=True)
     if "floor_id" not in op or type(op.get("import_content", False)) is not bool:
         raise ValueError("invalid assignment")
     if op["floor_id"] is None:
@@ -679,3 +686,11 @@ def clear_content(s, group_id):
     s.execute(update(MapSetEntry).where(MapSetEntry.map_set_id == group_id).values(floor_id=None))
     for cls in (MapSetPublication, MapSetPoi, MapSetObject, MapSetFloor):
         s.execute(delete(cls).where(cls.map_set_id == group_id))
+
+
+def require_unmanaged(s: Session, area_id: str) -> None:
+    entry = s.exec(
+        select(MapSetEntry).where(MapSetEntry.area_id == area_id).with_for_update()
+    ).first()
+    if entry and entry.floor_id is not None:
+        raise HTTPException(409, "content is managed by the map set")

@@ -250,7 +250,7 @@ def list_nav_objects(area_id: str, request: Request, user: uploads.User, s: uplo
 def create_nav_object(
     area_id: str, body: NavObjectIn, request: Request, user: uploads.User, s: uploads.DB
 ) -> dict:
-    area_api._write(request, user)
+    area_api._write_content(request, user, s, area_id)
     area_api._aligned(request, s, area_id)
     rev = _check_revision_int(body.revision)
     fields = _validate_object_fields(body.model_dump())
@@ -271,7 +271,7 @@ def patch_nav_object(
     user: uploads.User,
     s: uploads.DB,
 ) -> dict:
-    area_api._write(request, user)
+    area_api._write_content(request, user, s, area_id)
     area_api._aligned(request, s, area_id)
     rev = _check_revision_int(body.revision)
     obj = _get_object(s, area_id, oid)
@@ -300,6 +300,9 @@ def delete_nav_object(
 ) -> dict:
     if not auth.is_admin(user):
         raise HTTPException(403, "only admins can change navigation objects")
+    from server.mapset_content import require_unmanaged
+
+    require_unmanaged(s, area_id)
     area_api._aligned(request, s, area_id)
     rev = _check_revision_int(revision)
     obj = _get_object(s, area_id, oid)
@@ -322,7 +325,7 @@ def get_nav_settings(area_id: str, request: Request, user: uploads.User, s: uplo
 def patch_nav_settings(
     area_id: str, body: NavSettingsPatch, request: Request, user: uploads.User, s: uploads.DB
 ) -> dict:
-    area_api._write(request, user)
+    area_api._write_content(request, user, s, area_id)
     loc = area_api._aligned(request, s, area_id)
     rev = _check_revision_int(body.revision)
     fields_set = body.model_fields_set
@@ -495,7 +498,7 @@ def get_nav_published(area_id: str, request: Request, user: uploads.User, s: upl
 def put_bake(
     area_id: str, body: BakeIn, request: Request, user: uploads.User, s: uploads.DB
 ) -> dict:
-    area_api._write(request, user)
+    area_api._write_content(request, user, s, area_id)
     loc = area_api._aligned(request, s, area_id)
 
     mesh_file = area_api.active_mesh(request, s, area_id, version_id=loc.version_id)

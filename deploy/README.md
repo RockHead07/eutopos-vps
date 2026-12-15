@@ -153,6 +153,21 @@ dirutekan. Untuk `peta_berubah` (revisi berbeda) atau `peta_tidak_dikenal` (angg
 versi tidak cocok), akhiri AR dan muat ulang halaman. Entri `mode: "lantai"` menandai
 pergantian lantai oleh pengguna. Penjaga direset dan jawaban lama diabaikan tanpa menutup AR.
 
+#### Isi navigasi terkelola
+
+Admin dapat menyiapkan lantai melalui `POST /api/map-sets/{id}/content/setup`. Penyiapan
+menyalin isi lama ke draf MapSet. Anggota yang sudah ditempatkan di lantai menolak
+suntingan per area dengan 409. Pengunjung tetap menerima navigasi lama sampai terbit
+pertama melalui `POST /api/map-sets/{id}/content/publish`. Endpoint v1 tetap memakai data area.
+
+Untuk memulihkan terbitan lama tanpa mengubah draf, kirim `revision` dan `publication_id`
+ke `POST /api/map-sets/{id}/content/revert`. Untuk kembali sepenuhnya ke cara per peta,
+ambil `revision` terbaru lewat `GET /api/map-sets/{id}/content`, lalu sebagai admin kirim
+`DELETE /api/map-sets/{id}/content` dengan `Content-Type: application/json` dan badan
+`{"revision": N}` (ganti N dengan angka tersebut). Tindakan ini menghapus seluruh draf dan
+riwayat publikasi MapSet. Isi asli per peta tetap tersedia dan bisa disunting lagi.
+Bila respons 409 menyatakan revisi basi, periksa ulang draf sebelum mengulang.
+
 ## 3. Jebakan saat pertama menjalankan layanan (PC lab, 2026-09-30)
 
 Semua sudah diperbaiki di kode atau konfigurasi. Dicatat supaya tidak diulang saat memindah server.
