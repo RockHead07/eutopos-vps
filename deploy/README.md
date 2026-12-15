@@ -106,6 +106,27 @@ docker compose -f compose.yaml -f compose.gpu.yaml up -d --build
 Bobot model (MegaLoc 915 MB, ALIKED, LightGlue) diunduh saat pertama menyala dan disimpan di volume
 `cache`, jadi tidak diunduh ulang saat container dibuat ulang.
 
+### Lokalisasi MapSet (opsional)
+
+1. Siapkan MapSet dengan slug unik di antara semua gedung dan anggota dengan peta terbit,
+   penyelarasan serta pose yang berlaku. Di `deploy/.env`, isi `EUTOPOS_MAPSET` dengan slug.
+   Tetapkan `EUTOPOS_AREA` ke ID area induk untuk klien v1. V1 tetap mengikuti variabel ini.
+2. Dari direktori `deploy/`, buat ulang layanan API agar membaca lingkungan terbaru dengan
+   `docker compose up -d --no-deps --force-recreate api`. Gunakan berkas Compose yang sama
+   seperti saat menyalakan layanan, termasuk varian GPU bila dipakai.
+3. Periksa `GET /health`. Tunggu `map_set.revision` terisi. Pastikan `slug` sesuai,
+   `error` bernilai `null`, semua anggota muncul di `members` dengan versi yang diharapkan,
+   dan `skipped` kosong. Status utama tetap untuk v1. Bila belum siap, v2 menjawab 503.
+
+API menyegarkan daftar setiap 10 detik. Maksimal delapan anggota dalam urutan induk lalu
+ID entri dilayani. Hanya `ok` dan `reference_changed` yang diterima. Periksa alasan pada
+`skipped` untuk pose atau kalibrasi kedaluwarsa, folder hilang (`map_unavailable`),
+kegagalan memuat (`load_failed`, dicoba lagi saat rencana berubah atau setelah 300 detik),
+atau batas anggota (`member_limit`). Bila slug hilang atau ganda, lihat `map_set.error`.
+
+Untuk mematikan, kosongkan `EUTOPOS_MAPSET` dan ulangi langkah 2. Pastikan `map_set`
+bernilai `null` dan kedua endpoint lokalisasi v2 menjawab 404.
+
 ## 3. Jebakan saat pertama menjalankan layanan (PC lab, 2026-09-30)
 
 Semua sudah diperbaiki di kode atau konfigurasi. Dicatat supaya tidak diulang saat memindah server.
