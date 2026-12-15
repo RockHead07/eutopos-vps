@@ -3,6 +3,15 @@
  * All keys defined here are the single source of truth for TranslationKey.
  */
 export const en = {
+  "editor3d.mapset.issueUnknown": "Unrecognized navigation issue ({kind}).",
+  "editor3d.mapset.issueSkipped": "Skipped {label} ({reason}).",
+  "editor3d.mapset.issueIsland": "Isolated region of {area} m² in {label}.",
+  "editor3d.mapset.issueDisconnected": "Destination {name} is disconnected.",
+  "editor3d.mapset.issueFar": "Destination {name} is {distance} m from the walkable area.",
+  "editor3d.mapset.issueNoGrid": "{label} has no published walkable area.",
+  "editor3d.mapset.issueInvalid": "Invalid published grid for {label}.",
+  "editor3d.mapset.issueNoFloor": "Floor height unavailable for {label}.",
+  "editor3d.mapset.issueLarge": "The merged grid for {label} is too large.",
   // Status MapSet
   "editor3d.mapset.freshness.no_published_version": "No published version",
   "editor3d.mapset.freshness.no_alignment": "Missing alignment",

@@ -7,6 +7,15 @@ import type { TranslationKey } from "./en";
  * Em dashes are strictly prohibited per project rules.
  */
 export const id: Record<TranslationKey, string> = {
+  "editor3d.mapset.issueUnknown": "Masalah navigasi belum dikenali ({kind}).",
+  "editor3d.mapset.issueSkipped": "{label} dilewati ({reason}).",
+  "editor3d.mapset.issueIsland": "Pulau {area} m² di {label}.",
+  "editor3d.mapset.issueDisconnected": "Tujuan {name} terputus.",
+  "editor3d.mapset.issueFar": "Tujuan {name} berjarak {distance} m dari area jalan.",
+  "editor3d.mapset.issueNoGrid": "{label} belum punya area jalan terbit.",
+  "editor3d.mapset.issueInvalid": "Grid terbit {label} rusak.",
+  "editor3d.mapset.issueNoFloor": "Tinggi lantai {label} belum tersedia.",
+  "editor3d.mapset.issueLarge": "Grid gabungan {label} terlalu besar.",
   // Status MapSet
   "editor3d.mapset.freshness.no_published_version": "Belum ada versi terbit",
   "editor3d.mapset.freshness.no_alignment": "Belum ada alignment",
