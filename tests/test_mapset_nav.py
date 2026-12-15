@@ -369,3 +369,74 @@ def test_occluder_without_mesh_is_404(nav_env):
     assert r.json()["detail"] == "occluder not available"
     members = {m["area_id"]: m for m in nav_client.get("/v2/nav").json()["members"]}
     assert members["member"]["occluder"] is False
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("origin", []),
+        ("origin", [1.0]),
+        ("origin", [10**400, 0]),
+        ("cell_m", 10**400),
+        ("width", 10**400),
+    ],
+)
+def test_unreadable_grid_metadata_is_reported(nav_env, key, value):
+    nav_client, _, client, _ = nav_env
+    with Session(client.engine) as s:
+        graph = s.get(PublishedGraph, "member")
+        graph.walkable = {**graph.walkable, key: value}
+        s.commit()
+    response = nav_client.get("/v2/nav")
+    assert response.status_code == 200
+    body = response.json()
+    assert {"kind": "invalid_walkable", "area_id": "member"} in body["issues"]
+    assert body["floors"][0]["area_ids"] == ["origin"]
+    assert body["floors"][0]["walkable"]
+
+
+def test_preview_matches_served_nav(nav_env):
+    nav_client, _, client, _ = nav_env
+    preview = client.get("/api/map-sets/1/nav")
+    assert preview.status_code == 200
+    assert preview.json() == {**nav_client.get("/v2/nav").json(), "skipped": []}
+
+
+def test_preview_works_when_mapset_mode_is_off(nav_env, monkeypatch):
+    nav_client, app, client, _ = nav_env
+    expected = nav_client.get("/v2/nav").json()
+    monkeypatch.delenv("EUTOPOS_MAPSET")
+    app.state.map_set = None
+    assert nav_client.get("/v2/nav").status_code == 404
+    preview = client.get("/api/map-sets/1/nav")
+    assert preview.status_code == 200
+    assert preview.json() == {**expected, "skipped": []}
+
+
+def test_preview_uses_saved_pose_immediately(nav_env):
+    nav_client, _, client, maps = nav_env
+    before = nav_client.get("/v2/nav").json()
+    _set_pose(client, maps.entry, revision=2, tx=5.0, yaw_deg=90)
+    preview = client.get("/api/map-sets/1/nav")
+    assert preview.status_code == 200
+    targets = preview.json()["floors"][0]["walkable"]["targets"]
+    assert next(t for t in targets if t["id"] == "R2")["x"] == 4.55
+    assert nav_client.get("/v2/nav").json() == before
+
+
+def test_preview_lists_skipped_member(nav_env, tmp_path):
+    from tests.test_mapset_api import add_version
+
+    _, _, client, _ = nav_env
+    with Session(client.engine) as s:
+        v = add_version(s, "member", 2, "candidate")
+        v.path = str(tmp_path)
+        vid = v.id
+        s.commit()
+        db.publish(s, vid)
+    preview = client.get("/api/map-sets/1/nav")
+    assert preview.status_code == 200
+    assert preview.json()["skipped"] == [
+        {"area_id": "member", "label": "Member", "reason": "version_changed"}
+    ]
+    assert preview.json()["floors"][0]["area_ids"] == ["origin"]

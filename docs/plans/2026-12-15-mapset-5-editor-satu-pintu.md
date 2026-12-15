@@ -46,10 +46,14 @@
 
 ```python
 # mapset_serving.py
-def plan_group(s: Session, group: MapSet) -> SetPlan: ...        # isi plan_set setelah MapSet ditemukan
-def plans_revision(slug: str, plans: Iterable[MemberPlan]) -> str: ...  # rumus _revision yang sekarang, menggantikannya
+def plan_group(s: Session, group: MapSet) -> SetPlan: ...  # isi plan_set setelah MapSet ditemukan
+def plans_revision(
+    slug: str, plans: Iterable[MemberPlan]
+) -> str: ...  # rumus _revision yang sekarang, menggantikannya
 # mapset_nav.py
-def nav_payload(s: Session, slug: str, set_revision: str, plans: Sequence[MemberPlan]) -> dict: ...  # termasuk "revision"
+def nav_payload(
+    s: Session, slug: str, set_revision: str, plans: Sequence[MemberPlan]
+) -> dict: ...  # termasuk "revision"
 def load_members(s: Session, plans: Sequence[MemberPlan]) -> tuple[list[NavMember], list[dict]]: ...
 ```
 

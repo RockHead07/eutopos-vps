@@ -1,5 +1,6 @@
 """API admin untuk MapSet, anggota, dan riwayat pose."""
 
+from dataclasses import asdict
 from datetime import UTC, datetime
 from math import isfinite
 from typing import Annotated, Literal
@@ -15,7 +16,9 @@ from server import (
     area_api,
     candidate_map,
     mapset,
+    mapset_nav,
     mapset_registration,
+    mapset_serving,
     nav_api,
     uploads,
 )
@@ -275,6 +278,14 @@ def create_map_set(
         s.rollback()
         raise HTTPException(409, "slug or membership already exists") from exc
     return _detail(s, group)
+
+
+@router.get("/api/map-sets/{group_id}/nav")
+def get_map_set_nav(group_id: int, user: uploads.User, s: uploads.DB) -> dict:
+    plan = mapset_serving.plan_group(s, _get(s, MapSet, group_id, "map set"))
+    revision = mapset_serving.plans_revision(plan.slug, plan.members)
+    payload = mapset_nav.nav_payload(s, plan.slug, revision, plan.members)
+    return {**payload, "skipped": [asdict(item) for item in plan.skipped]}
 
 
 @router.get("/api/map-sets/{group_id}")

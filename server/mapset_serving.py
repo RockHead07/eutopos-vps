@@ -7,6 +7,7 @@ import math
 import os
 import threading
 import time
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -104,7 +105,10 @@ def plan_set(s: Session, slug: str) -> SetPlan:
         raise MapSetUnavailable("map set not found")
     if len(groups) > 1:
         raise MapSetUnavailable("map set slug is not unique")
-    group = groups[0]
+    return plan_group(s, groups[0])
+
+
+def plan_group(s: Session, group: MapSet) -> SetPlan:
     entries = s.exec(
         select(MapSetEntry)
         .where(MapSetEntry.map_set_id == group.id)
@@ -123,7 +127,7 @@ def plan_set(s: Session, slug: str) -> SetPlan:
             skipped.append(Skipped(entry.area_id, entry.label, "member_limit"))
         else:
             members.append(item)
-    return SetPlan(slug, group.name, group.origin_area_id, tuple(members), tuple(skipped))
+    return SetPlan(group.slug, group.name, group.origin_area_id, tuple(members), tuple(skipped))
 
 
 @dataclass(frozen=True)
@@ -156,8 +160,8 @@ def snapshot(state) -> tuple[ServedSet | None, str | None]:
         return state.map_set, state.map_set_error
 
 
-def _revision(slug, members):
-    keys = [(m.plan.area_id, m.plan.version_id, m.plan.pose_id, m.plan.align_hash) for m in members]
+def plans_revision(slug: str, plans: Iterable[MemberPlan]) -> str:
+    keys = [(p.area_id, p.version_id, p.pose_id, p.align_hash) for p in plans]
     return hashlib.sha256(json.dumps([slug, keys]).encode()).hexdigest()[:12]
 
 
@@ -192,7 +196,9 @@ def refresh(
         except Exception:
             log.exception("Gagal memuat anggota %s", item.area_id)
             skipped.append(Skipped(item.area_id, item.label, "load_failed"))
-    result = ServedSet(plan, tuple(members), tuple(skipped), _revision(slug, members))
+    result = ServedSet(
+        plan, tuple(members), tuple(skipped), plans_revision(slug, (m.plan for m in members))
+    )
     retry = clock() + RETRY_FAILED_S if len(members) < len(plan.members) else math.inf
     with state.lock, _snapshot_lock:
         state.map_set = result

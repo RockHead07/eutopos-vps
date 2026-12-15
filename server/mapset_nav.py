@@ -4,6 +4,7 @@ import hashlib
 import json
 import logging
 import math
+from collections.abc import Sequence
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
@@ -14,7 +15,7 @@ from server import area_api, mapset_grid, mapset_localize, nav_api, navgraph, oc
 from server.contract import MAPSET_CONTRACT_VERSION
 from server.db import DB, MapVersion, NavBake, PublishedGraph
 from server.mapset_grid import NavMember
-from server.mapset_serving import ServedSet
+from server.mapset_serving import MemberPlan, ServedSet
 
 log = logging.getLogger("eutopos")
 router = APIRouter(prefix="/v2")
@@ -25,7 +26,12 @@ def _clean_zero(value: float) -> float:
 
 
 def _finite_number(value) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+    try:
+        return (
+            isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+        )
+    except OverflowError:
+        return False
 
 
 def _decode_targets(raw) -> tuple[dict, ...]:
@@ -61,12 +67,11 @@ def _decode_walkable(payload) -> tuple[walkable.Grid, tuple[dict, ...]]:
     return grid, _decode_targets(payload.get("targets"))
 
 
-def load_members(s: Session, served: ServedSet) -> tuple[list[NavMember], list[dict]]:
+def load_members(s: Session, plans: Sequence[MemberPlan]) -> tuple[list[NavMember], list[dict]]:
     """Muat grid terbit dan floor_z tiap anggota yang dilayani, plus alasan yang dilewati."""
     routable: list[NavMember] = []
     issues: list[dict] = []
-    for member in served.members:
-        plan = member.plan
+    for plan in plans:
         area_id = plan.area_id
         pub = s.get(PublishedGraph, area_id)
         if pub is None or pub.walkable is None:
@@ -74,7 +79,7 @@ def load_members(s: Session, served: ServedSet) -> tuple[list[NavMember], list[d
             continue
         try:
             grid, targets = _decode_walkable(pub.walkable)
-        except (KeyError, TypeError, ValueError):
+        except (LookupError, TypeError, ValueError, OverflowError):
             issues.append({"kind": "invalid_walkable", "area_id": area_id})
             continue
         if not grid.cells.any():
@@ -103,17 +108,12 @@ def _member_floor_z_m(s: Session, plan) -> float | None:
     return _clean_zero(round(plan.pose.tz + float(bake.floor_z), 6))
 
 
-@router.get("/nav")
-def get_nav(
-    request: Request,
-    served: Annotated[ServedSet, Depends(mapset_localize._ready)],
-    s: DB,
-) -> Response:
+def nav_payload(s: Session, slug: str, set_revision: str, plans: Sequence[MemberPlan]) -> dict:
     """Grid gabungan per lantai, daftar anggota, dan isu navigasi dalam kerangka M."""
     # ponytail: tanpa cache hasil; dua grid nyata (281 x 269 sel) digabung dan diperiksa dalam
     # kurang dari 0,1 detik. Tambah cache hanya jika jumlah anggota atau ukuran grid membesar.
-    routable, top_issues = load_members(s, served)
-    plans_by_area = {m.plan.area_id: m.plan for m in served.members}
+    routable, top_issues = load_members(s, plans)
+    plans_by_area = {p.area_id: p for p in plans}
     floor_id_by_area: dict[str, str] = {}
     floors: list[dict] = []
 
@@ -144,8 +144,7 @@ def get_nav(
         )
 
     members_out: list[dict] = []
-    for member in served.members:
-        plan = member.plan
+    for plan in plans:
         floor_z = _member_floor_z_m(s, plan)
         has_occluder = (
             floor_z is not None
@@ -172,23 +171,32 @@ def get_nav(
 
     body = {
         "contract_version": MAPSET_CONTRACT_VERSION,
-        "map_set": served.plan.slug,
-        "map_set_revision": served.revision,
+        "map_set": slug,
+        "map_set_revision": set_revision,
         "floors": floors,
         "members": members_out,
         "issues": top_issues,
     }
     revision = hashlib.sha256(json.dumps(body, sort_keys=True).encode("utf-8")).hexdigest()[:12]
-    payload = {
+    return {
         "contract_version": MAPSET_CONTRACT_VERSION,
-        "map_set": served.plan.slug,
-        "map_set_revision": served.revision,
+        "map_set": slug,
+        "map_set_revision": set_revision,
         "revision": revision,
         "floors": floors,
         "members": members_out,
         "issues": top_issues,
     }
-    etag = f'"{revision}"'
+
+
+@router.get("/nav")
+def get_nav(
+    request: Request,
+    served: Annotated[ServedSet, Depends(mapset_localize._ready)],
+    s: DB,
+) -> Response:
+    payload = nav_payload(s, served.plan.slug, served.revision, [m.plan for m in served.members])
+    etag = f'"{payload["revision"]}"'
     headers = {"ETag": etag, "Cache-Control": "no-cache"}
     if nav_api._etag_matches(request.headers.get("if-none-match"), etag):
         return Response(status_code=304, headers=headers)
