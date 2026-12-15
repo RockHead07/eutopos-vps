@@ -17,7 +17,7 @@ from sqlmodel import Session, select
 from server import alignment, jobs, mapset, navgraph
 from server.alignment import DbAlign
 from server.db import MapJob, MapVersion, lock_area, publish, set_status
-from server.localizer import MIN_INLIERS, Localizer
+from server.localizer import MIN_INLIERS, Localizer, ModelPool
 
 log = logging.getLogger("eutopos")
 
@@ -30,7 +30,7 @@ def serving_area() -> str:
     return os.environ.get("EUTOPOS_AREA", "demo")
 
 
-def load_localizer(map_dir: Path, align_source=None) -> Localizer:
+def load_localizer(map_dir: Path, align_source=None, models: ModelPool | None = None) -> Localizer:
     return Localizer(
         map_dir,
         max_kp=_env_int("EUTOPOS_MAX_KP", 1024),
@@ -40,6 +40,7 @@ def load_localizer(map_dir: Path, align_source=None) -> Localizer:
         device=os.environ.get("EUTOPOS_DEVICE", "cpu"),
         min_inliers=_env_int("EUTOPOS_MIN_INLIERS", MIN_INLIERS),
         align_source=align_source,
+        models=models,
     )
 
 
@@ -53,8 +54,7 @@ def reload_in_background(
 ) -> threading.Thread:
     """Muat versi peta, terbitkan atas nama `by`, lalu tukar peta yang dilayani.
 
-    ponytail: memuat ulang seluruh model untuk peta baru (beberapa detik, memori sementara dua
-    kali lipat). Pakai ulang model yang sudah dimuat kalau penukaran jadi sering."""
+    Mode MapSet memakai model bersama juga saat peta aktif diganti."""
     state.reloading, state.reload_error = True, None
 
     def run():
@@ -64,7 +64,12 @@ def reload_in_background(
                 v = s.get(MapVersion, version_id)
                 area_id, label, path = v.area_id, f"version {v.version}", Path(v.path)
             # tanpa sesi database terbuka selama memuat
-            localizer = load_localizer(path, align_source=DbAlign(engine, version_id).get)
+            models = getattr(state, "models", None)
+            localizer = load_localizer(
+                path,
+                align_source=DbAlign(engine, version_id).get,
+                **({"models": models} if models is not None else {}),
+            )
             with Session(engine) as s:
                 lock_area(s, area_id)
                 if install is None:
