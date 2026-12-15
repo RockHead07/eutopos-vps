@@ -214,7 +214,7 @@ uji.
   dipilih dengan aturan yang sama, memakai jumlah inlier frame yang sepakat.
 - **Jawaban:** pose di M, `area_id` dan `map_version` anggota yang cocok, ditambah `map_set` (slug). Log
   `localize_request` mencatat anggota yang dicoba dan yang cocok.
-- **Lompatan antarlantai:** server tidak menolak, karena itu tugas JumpGuard di klien (bagian 12).
+- **Lompatan antarlantai:** server tidak menolak, karena itu tugas saringan lantai di klien (bagian 12).
 
 ## 11. Rute: satu grid per lantai (revisi 15 Des, menggantikan portal antar-grid)
 
@@ -236,17 +236,31 @@ uji.
   ulang mesh.
 - Tabel `nav_link` dan alat Penghubung di editor tetap ada tetapi tidak dibaca perutean.
 
-## 12. Klien web `/nav/`
+## 12. Klien web `/nav/` (dirinci 15 Des untuk Rencana 4)
 
-- Memakai endpoint v2 bila halaman dibuka dengan MapSet (cara memilihnya, misalnya parameter URL, diserahkan ke
-  builder). Tanpa MapSet, perilaku tidak berubah.
-- Kirim `hint_area_id` = `area_id` terakhir yang diterima, atau anggota lantai yang dipilih lewat tombol.
-- Tampilkan label lantai dari jawaban.
-- Rute memakai grid lantai yang sedang aktif (bagian 11), jadi tetap satu `floor_z` per lantai.
-- Tombol pindah lantai mengganti grid, tujuan, dan petunjuk anggota, lalu memulai lokalisasi ulang.
-- JumpGuard: perpindahan `area_id` yang disertai lompatan vertikal lebih dari 1,5 m, tanpa gerak vertikal ARCore
-  yang sepadan sejak koreksi terakhir, diperlakukan sebagai lompatan yang perlu bukti tambahan, bukan langsung
-  diterima. Angka 1,5 m disetel builder dengan bangku replay.
+- **Memilih mode:** halaman meminta `/v2/nav` lebih dulu. 200 berarti mode MapSet. 404 berarti mode mati, lalu halaman
+  memakai `/navgraph` dan perilakunya tidak berubah. Jawaban lain (503 saat peta dimuat, galat jaringan) tampil sebagai
+  galat dengan tombol "Coba lagi", TIDAK diam-diam jatuh ke v1, supaya mode yang salah tidak luput saat uji lapangan.
+  `?mapset=off` memaksa v1 untuk perbandingan.
+- **Lantai dinyatakan pengguna.** Bila MapSet punya lebih dari satu lantai, pengguna memilih lantai tempatnya berdiri
+  sebelum memulai AR. Tidak ada lantai bawaan. Bila hanya satu lantai, pertanyaan itu tidak tampil.
+- **Saringan lantai (menggantikan rencana JumpGuard vertikal 1,5 m):** jawaban lokalisasi dari anggota di lantai lain
+  ditolak sebelum masuk JumpGuard. Alasannya: lantai yang bertumpuk sering serupa, dan bagian 19 menunjukkan peta yang
+  salah sering menjawab `ok`. JumpGuard yang ada juga hanya mengukur jarak horizontal, jadi dua jawaban dari lantai
+  berbeda di titik yang sama akan dianggap sepakat lalu dirata-rata. Dengan saringan ini fix dari dua lantai tidak
+  pernah tercampur, dan JumpGuard tidak perlu diubah.
+- Setelah 2 jawaban bermutu berturut-turut dari lantai lain yang sama, HUD menyarankan pengguna memeriksa pilihan
+  lantainya. Lantai tidak pernah berpindah sendiri.
+- **Tujuan di lantai lain:** rute, pin, dan pengiriman foto berhenti. HUD meminta pengguna pindah lantai tanpa melihat
+  HP, lalu menekan "Saya sudah di <lantai>". Tidak ada panduan AR di tangga (arahan pembimbing 9 Des, keselamatan).
+- **Tombol lantai** mengganti grid, minimap, mesh penghalang, dan petunjuk anggota, mengosongkan JumpGuard, lalu
+  memulai lokalisasi ulang tanpa menutup sesi AR.
+- `hint_area_id` = `area_id` fix terakhir yang diterima di lantai itu, atau anggota pertama lantai itu. Petunjuk hanya
+  memastikan anggota ikut dicocokkan, bukan membatasi pilihan server.
+- Tinggi kamera diperiksa terhadap `floor_z` anggota yang menjawab, bukan lantai gabungan.
+- Bila `map_set_revision` jawaban berbeda dari yang dimuat halaman, fix ditolak dan HUD meminta halaman dimuat ulang:
+  pose anggota mungkin sudah berubah.
+- Mesh penghalang dimuat per anggota lantai aktif dan dipasang dengan pose anggotanya.
 
 ## 13. Rujukan riset vendor (tingkat desain)
 
@@ -284,7 +298,7 @@ Empat rencana berurutan. Masing-masing bisa diuji sendiri.
 3. **Layanan multi-peta** (revisi 15 Des, dipecah dua):
    - **3A:** mode `EUTOPOS_MAPSET`, model bersama, pemilihan anggota, `/v2/localize`, `/v2/localize-multi`, `/health`.
    - **3B:** `/v2/nav` dengan grid gabungan per lantai dan `/v2/occluder.bin` per anggota.
-4. **Klien `/nav/`:** endpoint v2, petunjuk anggota, tombol pindah lantai, JumpGuard lintas anggota.
+4. **Klien `/nav/`:** endpoint v2, petunjuk anggota, tombol pindah lantai, saringan lantai (bagian 12).
 5. **Editor satu pintu:** uji rute lintas anggota, dan menyunting POI dan area jalan semua anggota dari editor MapSet (membalik bagian 9, yang
    menampilkan konten area hanya baca). Penyimpanan tetap per area.
 
