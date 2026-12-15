@@ -6,7 +6,7 @@ from uuid import UUID, uuid4
 
 import numpy as np
 from fastapi import HTTPException
-from sqlalchemy import update
+from sqlalchemy import delete, update
 from sqlmodel import Session, select
 
 from server import area_api, mapset_grid, mapset_serving, nav_api, walkable
@@ -24,6 +24,7 @@ from server.db import (
     PublishedGraph,
     Room,
     iso_utc,
+    lock_area,
 )
 from server.mapset_math import Pose4
 
@@ -61,6 +62,14 @@ def _number(value) -> float:
     raise ValueError("expected finite number")
 
 
+def _coordinate(value):
+    # anchor menghitung kuadrat selisih dua koordinat untuk sel terdekat.
+    v = _number(value)
+    if not math.isfinite((4 * v) * (4 * v)):
+        raise ValueError("coordinate too large")
+    return v
+
+
 def _name(value) -> str:
     if not isinstance(value, str) or not 1 <= len(value.strip()) <= 80 or "\x00" in value:
         raise ValueError("name must be 1 to 80 characters")
@@ -95,8 +104,8 @@ def clean_poi(value: dict) -> dict:
         name=_name(value.get("name")),
         category=category,
         aliases=list(aliases.values()),
-        x=_number(value.get("x")),
-        y=_number(value.get("y")),
+        x=_coordinate(value.get("x")),
+        y=_coordinate(value.get("y")),
     )
 
 
@@ -128,7 +137,7 @@ def decode_floor_grid(payload) -> walkable.Grid:
     if (
         not isinstance(origin, list)
         or len(origin) != 2
-        or not all(math.isfinite(_number(v) / cell) for v in origin)
+        or not all(math.isfinite(_coordinate(v) / cell) for v in origin)
     ):
         raise ValueError("invalid grid origin")
     bits = payload.get("bits")
@@ -174,10 +183,17 @@ def is_managed(s: Session, map_set_id: int) -> bool:
     )
 
 
-def lock_revision(s, group_id, body, *, bump=True, setup=False):
+def lock_revision(s, group_id, body, *, bump=True, setup=False, check=False):
     revision = body.get("revision")
     if type(revision) is not int or not 0 <= revision < 2**31:
         raise ValueError("invalid revision")
+    if check:
+        group = group_for(s, group_id)
+        if group.content_revision != revision:
+            raise Conflict("stale revision")
+        if not is_managed(s, group_id):
+            raise Conflict("content not set up")
+        return group
     col = MapSet.content_revision
     changed = s.execute(
         update(MapSet)
@@ -486,3 +502,180 @@ def apply_ops(s, group, body, user):
             raise Conflict("duplicate poi name on floor")
         names.add(key)
     return {"revision": group.content_revision}
+
+
+@dataclass
+class _FloorInput:
+    floor: MapSetFloor
+    floor_z: float | None
+    grid: walkable.Grid | None
+    heights: dict[int, float]
+    issues: list[dict]
+
+
+def _read_floor(floor, raw, members):
+    key = floor.id
+    expected = {m["entry_id"]: m for m in members if m["floor_id"] == key and m["usable"]}
+    supplied = raw.get("members")
+    if not isinstance(supplied, list):
+        raise ValueError("expected members")
+    heights = {}
+    for member in supplied:
+        eid = _id(_dict(member).get("entry_id"))
+        ref = expected.get(eid)
+        if ref is None or eid in heights:
+            raise Conflict("map inputs changed")
+        for field in ("version_id", "pose_id", "mesh_sha256"):
+            if type(member.get(field)) is not type(ref[field]) or member[field] != ref[field]:
+                raise Conflict("map inputs changed")
+        z = _coordinate(member.get("floor_z"))
+        if ref["floor_z"] is not None and z != ref["floor_z"]:
+            raise Conflict("map inputs changed")
+        heights[eid] = z
+    if heights.keys() != expected.keys():
+        raise Conflict("map inputs changed")
+
+    z = raw.get("floor_z")
+    if z is not None:
+        z = _coordinate(z)
+    if expected and z != heights[next(iter(expected))]:
+        raise Conflict("map inputs changed")
+    grid = decode_floor_grid(raw["grid"]) if raw.get("grid") is not None else None
+    return _FloorInput(floor, z, grid, heights, [])
+
+
+def _targets(pois, key):
+    return [
+        dict(
+            id=p.id, name=p.name, category=p.category, aliases=p.aliases, x=p.x, y=p.y, area_id=None
+        )
+        for p in pois
+        if p.floor_id == key
+    ]
+
+
+def content_issues(floors, pois, members) -> tuple[list[dict], list[dict]]:
+    blocking, warnings = [], []
+    for m in members:
+        item = dict(entry_id=m["entry_id"], area_id=m["area_id"], floor_id=m["floor_id"])
+        if m["floor_id"] is None:
+            warnings.append(dict(kind="member_unplaced", **item))
+        if not m["usable"]:
+            warnings.append(dict(kind="member_skipped", reason=m["reason"], **item))
+    for f in floors:
+        key = f.floor.id
+        if not any(m["floor_id"] == key for m in members):
+            warnings.append(dict(kind="empty_floor", floor_id=key))
+        elif f.grid is None or not f.grid.cells.any():
+            blocking.append(dict(kind="no_walkable", floor_id=key))
+            continue
+        # Grid gabungan dari browser tidak menyertakan masker per peta.
+        if f.grid is not None:
+            f.issues = mapset_grid.floor_issues(f.grid, [], [], _targets(pois, key))
+            warnings.extend(dict(issue, floor_id=key) for issue in f.issues)
+    return blocking, warnings
+
+
+def publication_payload(floors, pois, objects) -> dict:
+    snapshots = []
+    members = {}
+    for f in floors:
+        key = f.floor.id
+        grid = (
+            None if f.grid is None else dict(walkable.encode(f.grid), targets=_targets(pois, key))
+        )
+        ignores = [
+            nav_api._obj_dict(o)
+            for o in objects
+            if o.floor_id == key and o.shape == "box" and o.role == "ignore"
+        ]
+        snapshots.append(
+            dict(
+                id=key,
+                name=f.floor.name,
+                order_index=f.floor.order_index,
+                floor_z=f.floor_z,
+                walkable=grid,
+                issues=f.issues,
+                ignores=ignores,
+            )
+        )
+        for entry_id, z in f.heights.items():
+            members[str(entry_id)] = dict(floor_id=key, floor_z=z)
+    return dict(floors=snapshots, members=members)
+
+
+def evaluate(s, group, body, *, publish=False):
+    if publish:
+        # Kunci area sebelum baris pose, seperti jalur pergantian versi anggota.
+        for area in sorted(e.area_id for e in _entries(s, group)):
+            lock_area(s, area)
+        s.exec(
+            select(MapSetEntry.id)
+            .where(MapSetEntry.map_set_id == group.id)
+            .order_by(MapSetEntry.id)
+            .with_for_update()
+        ).all()
+    members = members_for(s, group)
+    rows = _rows(s, MapSetFloor, group.id, MapSetFloor.order_index)
+    raw = body.get("floors")
+    if not isinstance(raw, list):
+        raise ValueError("expected floors")
+    by_id = {clean_id(_dict(f).get("floor_id")): f for f in raw}
+    if len(raw) != len(rows) or by_id.keys() != {f.id for f in rows}:
+        raise Conflict("map inputs changed")
+    floors = [_read_floor(f, by_id[f.id], members) for f in rows]
+    pois = _rows(s, MapSetPoi, group.id)
+    blocking, warnings = content_issues(floors, pois, members)
+    if not publish or blocking:
+        return blocking, warnings, None
+    return blocking, warnings, publication_payload(floors, pois, _rows(s, MapSetObject, group.id))
+
+
+def _deactivate(s, group_id):
+    s.execute(
+        update(MapSetPublication)
+        .where(MapSetPublication.map_set_id == group_id, MapSetPublication.active)
+        .values(active=False)
+    )
+
+
+def publish_content(s, group, payload, user):
+    _deactivate(s, group.id)
+    row = MapSetPublication(
+        map_set_id=group.id,
+        content_revision=group.content_revision,
+        payload=payload,
+        published_by=user,
+        active=True,
+    )
+    s.add(row)
+    s.flush()
+    old = s.exec(
+        select(MapSetPublication.id)
+        .where(MapSetPublication.map_set_id == group.id)
+        .order_by(MapSetPublication.id.desc())
+        .offset(KEEP_PUBLICATIONS)
+    ).all()
+    if old:
+        s.execute(
+            delete(MapSetPublication).where(
+                MapSetPublication.id.in_(old), ~MapSetPublication.active
+            )
+        )
+    return publication_info(row)
+
+
+def revert(s, group, body):
+    row = _owned(s, MapSetPublication, _id(body.get("publication_id")), group.id)
+    if not row.active:
+        _deactivate(s, group.id)
+        row.active = True
+    return publication_info(row)
+
+
+def clear_content(s, group_id):
+    """Hapus eksplisit juga pada SQLite yang tidak menegakkan foreign key."""
+    s.execute(update(MapSetEntry).where(MapSetEntry.map_set_id == group_id).values(floor_id=None))
+    for cls in (MapSetPublication, MapSetPoi, MapSetObject, MapSetFloor):
+        s.execute(delete(cls).where(cls.map_set_id == group_id))

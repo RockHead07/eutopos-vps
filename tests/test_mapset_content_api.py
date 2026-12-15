@@ -299,3 +299,169 @@ def test_ops_other_set_hidden(building):
         dict(op="put", kind="floor", id=E, value={"name": "X", "order_index": 0}),
     ]:
         assert ops(c, op).status_code == 404
+
+
+def draft(c):
+    from server import walkable
+
+    data = c.get(URL).json()
+    floors = []
+    for f in data["floors"]:
+        members = [
+            {k: m[k] for k in ("entry_id", "version_id", "pose_id", "mesh_sha256", "floor_z")}
+            for m in data["members"]
+            if m["floor_id"] == f["id"] and m["usable"]
+        ]
+        floors.append(
+            dict(
+                floor_id=f["id"],
+                floor_z=members[0]["floor_z"] if members else None,
+                grid=walkable.encode(rect(1, 1)) if members else None,
+                members=members,
+            )
+        )
+    return dict(revision=data["revision"], floors=floors)
+
+
+def publish(c, data=None):
+    r = c.post(URL + "/publish", json=data or draft(c))
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def test_publish_history(building):
+    c = building
+    setup(c)
+    data = draft(c)
+    for i in range(1, 22):
+        info = publish(c, data)["publication"]
+        assert info["id"] == i and info["active"]
+        if i in (1, 2, 21):
+            rows = c.get(URL).json()["publications"]
+            assert [p["id"] for p in rows] == list(range(i, max(0, i - 20), -1))
+            assert [p["id"] for p in rows if p["active"]] == [i]
+
+
+def test_publish_changed_inputs_keeps_active(building, tmp_path):
+    c = building
+    setup(c)
+    first = publish(c)["publication"]
+    for key, value in [
+        ("version_id", 99),
+        ("pose_id", 99),
+        ("mesh_sha256", "wrong"),
+        ("floor_z", 1),
+    ]:
+        data = draft(c)
+        data["floors"][1]["members"][0][key] = value
+        r = c.post(URL + "/publish", json=data)
+        assert r.status_code == 409 and r.json()["detail"] == "map inputs changed"
+    data = draft(c)
+    data["floors"][1]["members"].pop()
+    assert c.post(URL + "/publish", json=data).status_code == 409
+    data = draft(c)
+    assert c.post(URL + "/check", json=data).status_code == 200
+    write_occluder_mesh(tmp_path / "member", offset=1)
+    assert c.post(URL + "/publish", json=data).status_code == 409
+    data = draft(c)
+    _set_pose(c, {"id": 2}, revision=2, tx=8)
+    assert c.post(URL + "/publish", json=data).status_code == 409
+    assert c.get(URL).json()["publications"] == [first]
+
+
+def test_publish_grid_and_blockers(building):
+    from server import walkable
+
+    c = building
+    setup(c)
+    data = draft(c)
+    for origin in [[0], [10**400, 0], [1e200, 0]]:
+        data["floors"][0]["grid"]["origin"] = origin
+        assert c.post(URL + "/publish", json=data).status_code == 422
+    grid = rect(2, 1)
+    grid.cells[:] = False
+    data["floors"][0]["grid"] = walkable.encode(grid)
+    check = c.post(URL + "/check", json=data).json()
+    assert check["blocking"] == [dict(kind="no_walkable", floor_id=B)]
+    r = c.post(URL + "/publish", json=data)
+    assert r.status_code == 409 and r.json() == dict(
+        detail="content cannot be published", blocking=check["blocking"]
+    )
+    assert not c.get(URL).json()["publications"]
+
+
+def test_publish_warnings_and_check_read_only(building):
+    from server import walkable
+
+    c = building
+    setup(c)
+    change_alignment(c.engine)
+    poi = put()
+    poi["value"]["x"] = 10
+    assert ops(c, assign(3, None), poi).status_code == 200
+    before = c.get(URL).json()
+    data = draft(c)
+    assert not data["floors"][0]["grid"]
+    grid = rect(4, 1)
+    grid.cells[:, 20:30] = False
+    data["floors"][1]["grid"] = walkable.encode(grid)
+    check = c.post(URL + "/check", json=data).json()
+    assert c.get(URL).json() == before
+    assert not check["blocking"]
+    assert {v["kind"] for v in check["warnings"]} == {
+        "empty_floor",
+        "island",
+        "target_far",
+        "target_disconnected",
+        "member_skipped",
+        "member_unplaced",
+    }
+    assert next(v for v in check["warnings"] if v["kind"] == "member_skipped")["reason"]
+    assert publish(c, data)["warnings"] == check["warnings"]
+
+
+def test_publish_revert_isolated(building):
+    c = building
+    setup(c)
+    first = publish(c)["publication"]
+    assert ops(c, put()).status_code == 200
+    publish(c)
+    key = other_group(c)
+    with Session(c.engine) as s:
+        s.add(
+            db.MapSetPublication(
+                map_set_id=s.get(db.MapSetEntry, key).map_set_id,
+                content_revision=1,
+                payload={},
+                published_by=ADMIN,
+                active=True,
+            )
+        )
+        s.commit()
+    for rev, pid, status in [(1, 1, 409), (2, 3, 404), (2, 1, 200)]:
+        assert (
+            c.post(URL + "/revert", json=dict(revision=rev, publication_id=pid)).status_code
+            == status
+        )
+    data = c.get(URL).json()
+    assert data["revision"] == 2 and data["pois"][0]["id"] == C
+    assert [p for p in data["publications"] if p["active"]] == [first]
+
+
+def test_publish_delete_content(building):
+    c = building
+    with Session(c.engine) as s:
+        s.add_all([room("member", "Lab", 0, 1), old_object()])
+        s.commit()
+    before = old_rows(c)
+    setup(c)
+    publish(c)
+    c.app.dependency_overrides[auth.current_user] = lambda: "reader"
+    assert c.request("DELETE", URL, json={"revision": 1}).status_code == 403
+    c.app.dependency_overrides[auth.current_user] = lambda: ADMIN
+    assert c.request("DELETE", URL, json={"revision": 1}).status_code == 204
+    after = c.get(URL).json()
+    assert not after["managed"] and after["revision"] == 2
+    assert not any(after[k] for k in ("floors", "pois", "objects", "publications"))
+    assert all(m["floor_id"] is None for m in after["members"])
+    assert old_rows(c) == before

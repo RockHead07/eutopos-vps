@@ -3,6 +3,7 @@
 from contextlib import contextmanager
 
 from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import JSONResponse
 from sqlalchemy.exc import IntegrityError
 
 from server import mapset_content as content
@@ -46,3 +47,33 @@ def setup_content(group_id: int, body: dict, user: uploads.User, s: uploads.DB) 
 def change_content(group_id: int, body: dict, user: uploads.User, s: uploads.DB) -> dict:
     with _transaction(s, group_id, body) as group:
         return content.apply_ops(s, group, body, user)
+
+
+@router.post("/check", dependencies=WRITE)
+def check_content(group_id: int, body: dict, s: uploads.DB) -> dict:
+    with _transaction(s, group_id, body, check=True) as group:
+        blocking, warnings, _ = content.evaluate(s, group, body)
+        return dict(blocking=blocking, warnings=warnings)
+
+
+@router.post("/publish", dependencies=WRITE)
+def publish_content(group_id: int, body: dict, user: uploads.User, s: uploads.DB):
+    with _transaction(s, group_id, body, bump=False) as group:
+        blocking, warnings, payload = content.evaluate(s, group, body, publish=True)
+        if blocking:
+            return JSONResponse(
+                dict(detail="content cannot be published", blocking=blocking), status_code=409
+            )
+        return dict(publication=content.publish_content(s, group, payload, user), warnings=warnings)
+
+
+@router.post("/revert", dependencies=WRITE)
+def revert_content(group_id: int, body: dict, s: uploads.DB) -> dict:
+    with _transaction(s, group_id, body, bump=False) as group:
+        return {"publication": content.revert(s, group, body)}
+
+
+@router.delete("", status_code=204, dependencies=WRITE)
+def delete_content(group_id: int, body: dict, s: uploads.DB) -> None:
+    with _transaction(s, group_id, body):
+        content.clear_content(s, group_id)
