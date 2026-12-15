@@ -39,6 +39,10 @@ const poseTools = [
   { tool: "link", icon: Milestone, label: "editor3d.mapset.addLink", key: undefined },
 ] as const;
 
+function newRoomHistory() {
+  return { stack: new CommandStack(), refs: new Map<string, RoomRef>(), owners: new Set<number>() };
+}
+
 export function MapSetEditor({ id, onBack }: { id: number; onBack(): void }) {
   const t = useT();
   const number = useFormatNumber();
@@ -93,8 +97,7 @@ export function MapSetEditor({ id, onBack }: { id: number; onBack(): void }) {
   const [isolated, setIsolated] = useState<number | null>(null);
   const [tint, setTint] = useState(false);
   const [batch, setBatch] = useState<RoomBatch | null>(null);
-  const stack = useRef(new CommandStack());
-  const refs = useRef(new Map<string, RoomRef>());
+  const [{ stack, refs, owners }, setHistory] = useState(newRoomHistory);
   const [pending, setPending] = useState<{ entryId: number; point: XY } | null>(null);
   const [failedEdit, setFailedEdit] = useState(0);
   const { assets, updateRooms, reload } = useMemberAssets(detail?.entries.map(e => ({ id: e.id, versionId: e.published_version?.id ?? null })) ?? []);
@@ -129,6 +132,13 @@ export function MapSetEditor({ id, onBack }: { id: number; onBack(): void }) {
     snapshot.refresh();
   }, [originPending, service.data, snapshot.refresh, t]);
 
+  // Riwayat lintas anggota tidak boleh mengubah peta yang sudah keluar dari susunan.
+  useEffect(() => {
+    if (detail && [...owners].some(id => !detail.entries.some(entry => entry.id === id))) {
+      setHistory(newRoomHistory());
+    }
+  }, [detail, owners]);
+
   function select(next: MapSetSelection | null) {
     setPending(null);
     if (tool === "room" || (next?.kind === "room" && (tool === "link" || tool === "route"))) chooseTool("select");
@@ -137,7 +147,7 @@ export function MapSetEditor({ id, onBack }: { id: number; onBack(): void }) {
 
   function chooseTool(next: MapSetTool) {
     setPending(null);
-    if (next === "room" || (next === "link" && selection?.kind === "room")) setSelection({ kind: "set" });
+    if (next === "room" || ((next === "link" || next === "route") && selection?.kind === "room")) setSelection({ kind: "set" });
     setFirstEnd(null);
     setSameArea(false);
     setStart(undefined);
@@ -213,6 +223,7 @@ export function MapSetEditor({ id, onBack }: { id: number; onBack(): void }) {
       const warning = ready.length ? `\n\n${t("mapsets.readyAfterRemoval", { versions: ready.map((v) => `v${number(v)}`).join(", ") })}` : "";
       if (!window.confirm(t("editor3d.mapset.removeConfirm", { name: entry.label }) + warning)) return false;
       await mapsetApi.removeEntry(entry.id);
+      if (owners.has(entry.id)) setHistory(newRoomHistory());
       reset(entry.id);
       select({ kind: "set" });
     });
@@ -297,8 +308,8 @@ export function MapSetEditor({ id, onBack }: { id: number; onBack(): void }) {
       const key = event.key.toLowerCase();
       if (event.ctrlKey || event.metaKey) {
         if (event.shiftKey) return;
-        if (key === "z" && stack.current.canUndo) void runRoom(() => stack.current.undo());
-        else if (key === "y" && stack.current.canRedo) void runRoom(() => stack.current.redo());
+        if (key === "z" && stack.canUndo) void runRoom(() => stack.undo());
+        else if (key === "y" && stack.canRedo) void runRoom(() => stack.redo());
         else if ((key === "c" || key === "x") && (activeLink || selected)) copySelection(key === "x");
         else if (key === "v") pasteSelection();
         else return;
@@ -307,7 +318,7 @@ export function MapSetEditor({ id, onBack }: { id: number; onBack(): void }) {
         if (selection?.kind === "link" && selection.end) select({ ...selection, end: null });
       } else if (key === "w") chooseTool("move");
       else if (key === "e") chooseTool("rotate");
-      else if (key === "delete" && activeRoom) deleteRoom();
+      else if (key === "delete" && tool !== "route" && activeRoom) deleteRoom();
       else if (key === "delete" && activeLink) void removeLink(activeLink);
       else return;
       event.preventDefault();
@@ -380,22 +391,23 @@ export function MapSetEditor({ id, onBack }: { id: number; onBack(): void }) {
   // Perintah lama ikut memakai id baru ketika undo membuat ulang POI.
   function roomRef(entryId: number, id: number): RoomRef {
     const key = `${entryId}:${id}`;
-    const ref = refs.current.get(key) ?? { id };
-    refs.current.set(key, ref);
+    const ref = refs.get(key) ?? { id };
+    refs.set(key, ref);
     return ref;
   }
 
   function roomSink(entryId: number): RoomSink {
+    owners.add(entryId);
     return {
       upsert(room, ref) {
-        refs.current.set(`${entryId}:${room.id}`, ref);
+        refs.set(`${entryId}:${room.id}`, ref);
         updateRooms(entryId, old => old.some(r => r.id === room.id)
           ? old.map(r => r.id === room.id ? room : r) : [...old, room]);
         setPending(null);
         setSelection({ kind: "room", entryId, roomId: room.id });
       },
       remove(roomId) {
-        refs.current.delete(`${entryId}:${roomId}`);
+        refs.delete(`${entryId}:${roomId}`);
         updateRooms(entryId, old => old.filter(r => r.id !== roomId));
         setPending(null);
         setSelection({ kind: "set" });
@@ -429,9 +441,9 @@ export function MapSetEditor({ id, onBack }: { id: number; onBack(): void }) {
     const { entryId, areaId, pose } = owner;
     if (pending) {
       const [x, y] = roomToG(pending.point, pose);
-      void runRoom(() => stack.current.do(addRoomCmd(areaApi, areaId, { id: -1 }, { name, x, y }, roomSink(entryId))));
+      void runRoom(() => stack.do(addRoomCmd(areaApi, areaId, { id: -1 }, { name, x, y }, roomSink(entryId))));
     } else if (activeRoom && name !== activeRoom.name) {
-      void runRoom(() => stack.current.do(renameRoomCmd(areaApi, areaId,
+      void runRoom(() => stack.do(renameRoomCmd(areaApi, areaId,
         roomRef(entryId, activeRoom.id), activeRoom.name, name, roomSink(entryId))));
     }
     return null;
@@ -443,14 +455,14 @@ export function MapSetEditor({ id, onBack }: { id: number; onBack(): void }) {
     if (!member || !room) return;
     const after = roomToG(point, member.pose);
     if (after[0] === room.x && after[1] === room.y) return;
-    void runRoom(() => stack.current.do(moveRoomCmd(areaApi, member.areaId,
+    void runRoom(() => stack.do(moveRoomCmd(areaApi, member.areaId,
       roomRef(entryId, roomId), room, after, roomSink(entryId))));
   }
 
   function deleteRoom() {
     if (!activeRoom || !owner) return;
     const { entryId, areaId } = owner;
-    void runRoom(() => stack.current.do(deleteRoomCmd(areaApi, areaId,
+    void runRoom(() => stack.do(deleteRoomCmd(areaApi, areaId,
       roomRef(entryId, activeRoom.id), activeRoom, roomSink(entryId))));
   }
 
@@ -585,10 +597,10 @@ export function MapSetEditor({ id, onBack }: { id: number; onBack(): void }) {
         <div className="flex gap-1">
           <IconButton icon={MapPinPlus} label={t("editor3d.addRoom")} text={t("editor3d.addRoom")}
             primary={tool === "room"} aria-pressed={tool === "room"} disabled={busy} onClick={() => chooseTool("room")} />
-          <IconButton icon={Undo2} label={t("editor3d.ui.undo")} disabled={busy || !stack.current.canUndo}
-            onClick={() => void runRoom(() => stack.current.undo())} />
-          <IconButton icon={Redo2} label={t("editor3d.ui.redo")} disabled={busy || !stack.current.canRedo}
-            onClick={() => void runRoom(() => stack.current.redo())} />
+          <IconButton icon={Undo2} label={t("editor3d.ui.undo")} disabled={busy || !stack.canUndo}
+            onClick={() => void runRoom(() => stack.undo())} />
+          <IconButton icon={Redo2} label={t("editor3d.ui.redo")} disabled={busy || !stack.canRedo}
+            onClick={() => void runRoom(() => stack.redo())} />
           <IconButton icon={Copy} label={t("editor3d.clipboard.copy")} aria-keyshortcuts="Control+C Meta+C"
             disabled={busy || !(activeLink || selected)} onClick={() => copySelection()} />
           <IconButton icon={Scissors} label={t("editor3d.clipboard.cut")} aria-keyshortcuts="Control+X Meta+X"
