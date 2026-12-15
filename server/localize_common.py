@@ -4,13 +4,14 @@ import json
 import math
 import time
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Literal
 
 import numpy as np
 from fastapi import HTTPException, UploadFile
 from pydantic import BaseModel
 
-from server import localize_log
+from server import align4dof, localize_log
 from server.contract import CONTRACT_VERSION
 from server.photo import decode_upright, exif_camera, pinhole
 
@@ -178,19 +179,27 @@ def _logged_localize_multi(
         localize_log.record(entry)
 
 
-def _parse_multi_frames(raw_frames: str, expected_count: int) -> list[dict]:
+def _parse_multi_frames(raw_frames: str, expected_count: int, *, v2=False) -> list[dict]:
     try:
         parsed = json.loads(raw_frames)
     except ValueError as e:
-        raise HTTPException(422, f"frames harus JSON valid: {e}") from e
+        raise HTTPException(
+            422, "frames must be valid JSON" if v2 else f"frames harus JSON valid: {e}"
+        ) from e
     if not isinstance(parsed, list) or len(parsed) != expected_count:
         raise HTTPException(
-            422, f"frames harus daftar JSON berisi {expected_count} objek sesuai jumlah gambar"
+            422,
+            f"frames must contain {expected_count} objects matching the images"
+            if v2
+            else f"frames harus daftar JSON berisi {expected_count} objek sesuai jumlah gambar",
         )
     validated = []
     for idx, item in enumerate(parsed):
         if not isinstance(item, dict):
-            raise HTTPException(422, f"frames[{idx}] harus objek JSON")
+            raise HTTPException(
+                422,
+                f"frames[{idx}] must be a JSON object" if v2 else f"frames[{idx}] harus objek JSON",
+            )
         pos = item.get("ar_position")
         rot = item.get("ar_rotation")
         if not (
@@ -201,7 +210,12 @@ def _parse_multi_frames(raw_frames: str, expected_count: int) -> list[dict]:
                 for v in pos
             )
         ):
-            raise HTTPException(422, f"frames[{idx}].ar_position harus 3 angka berhingga")
+            raise HTTPException(
+                422,
+                f"frames[{idx}].ar_position must contain 3 finite numbers"
+                if v2
+                else f"frames[{idx}].ar_position harus 3 angka berhingga",
+            )
         if not (
             isinstance(rot, list)
             and len(rot) == 4
@@ -211,7 +225,12 @@ def _parse_multi_frames(raw_frames: str, expected_count: int) -> list[dict]:
             )
             and math.hypot(*rot) > 1e-6
         ):
-            raise HTTPException(422, f"frames[{idx}].ar_rotation harus 4 angka tak nol")
+            raise HTTPException(
+                422,
+                f"frames[{idx}].ar_rotation must be a finite nonzero quaternion"
+                if v2
+                else f"frames[{idx}].ar_rotation harus 4 angka tak nol",
+            )
         intr = [item.get(k) for k in ("fx", "fy", "cx", "cy")]
         given = [v is not None for v in intr]
         if any(given) and not all(given):
@@ -224,7 +243,12 @@ def _parse_multi_frames(raw_frames: str, expected_count: int) -> list[dict]:
                 and v > 0
                 for v in intr
             ):
-                raise HTTPException(422, f"frames[{idx}]: fx, fy, cx, cy harus positif berhingga")
+                raise HTTPException(
+                    422,
+                    f"frames[{idx}]: fx, fy, cx, cy must be positive finite numbers"
+                    if v2
+                    else f"frames[{idx}]: fx, fy, cx, cy harus positif berhingga",
+                )
         validated.append(
             {
                 "fx": float(intr[0]) if all(given) else None,
@@ -302,3 +326,170 @@ def single_response(r, source, to_pose, area_id, map_version) -> LocalizeRespons
         map_version=map_version,
         t_s={k: round(v, 3) for k, v in r.t.items()},
     )
+
+
+def read_multi(uploads_list, raw_frames, entry, *, v2=False):
+    # Gambar harus berurutan mulai image_0 tanpa celah, 2 sampai 6 gambar
+    images: list[UploadFile] = []
+    seen_none = False
+    for idx, up in enumerate(uploads_list):
+        if up is None:
+            seen_none = True
+        else:
+            if seen_none:
+                raise HTTPException(
+                    422,
+                    f"images must be consecutive up to image_{idx}"
+                    if v2
+                    else f"image_{idx} tidak boleh melompati nomor gambar sebelumnya",
+                )
+            images.append(up)
+    if not (MULTI_MIN_FRAMES <= len(images) <= MULTI_MAX_FRAMES):
+        raise HTTPException(
+            422,
+            f"send {MULTI_MIN_FRAMES} to {MULTI_MAX_FRAMES} images (image_0..image_5)"
+            if v2
+            else f"kirim {MULTI_MIN_FRAMES} sampai {MULTI_MAX_FRAMES} gambar (image_0..image_5)",
+        )
+
+    meta = _parse_multi_frames(raw_frames, len(images), v2=v2)
+
+    rgbs: list[np.ndarray] = []
+    raw_bytes: list[bytes] = []
+    for idx, up in enumerate(images):
+        m = meta[idx]
+        rgb, data, _ = _read_photo(up, m["fx"], m["fy"], m["cx"], m["cy"], entry)
+        rgbs.append(rgb)
+        raw_bytes.append(data)
+
+    return rgbs, raw_bytes, meta
+
+
+def multi_cameras(loc, rgbs, raw_bytes, meta):
+    cameras = []
+    sources: list[Literal["client", "map", "exif"]] = []
+    for idx, rgb in enumerate(rgbs):
+        m = meta[idx]
+        cam, src = camera_for(
+            loc, rgb, raw_bytes[idx], m["fx"], m["fy"], m["cx"], m["cy"], m["given"]
+        )
+        cameras.append(cam)
+        sources.append(src)
+
+    return cameras, sources
+
+
+@dataclass(frozen=True)
+class MultiOutcome:
+    response: MultiLocalizeResponse
+    agreeing_inliers: int
+    position_m: tuple[float, float, float] | None
+
+
+def multi_outcome(results, meta, sources, to_pose, area_id, map_version, total_s) -> MultiOutcome:
+    """Hitung konsensus satu peta dalam kerangka tujuan sebelum membandingkan anggota."""
+    per_frame: list[MultiFrameResult] = []
+    poses_model: list[Pose | None] = []
+    poses_building: list[Pose | None] = []
+    candidates: list[align4dof.FrameAlignment] = []
+    for idx, r in enumerate(results):
+        p_model = p_building = None
+        if r.ok and r.cam_from_world is not None:
+            wfc = r.cam_from_world.inverse()
+            p_model = _model_pose(r.center_model, wfc)
+            if building := to_pose(r.cam_from_world):
+                p_building = Pose(position=building[0], rotation_xyzw=building[1])
+                solved = align4dof.solve_from_poses(
+                    meta[idx]["ar_position"],
+                    meta[idx]["ar_rotation"],
+                    building[0],
+                    building[1],
+                )
+                if solved is not None:
+                    candidates.append(align4dof.FrameAlignment(idx, solved, r.inliers))
+        poses_model.append(p_model)
+        poses_building.append(p_building)
+        per_frame.append(
+            MultiFrameResult(
+                status="ok" if r.ok else "failed",
+                inliers=r.inliers,
+                inlier_ratio=round(r.inlier_ratio, 4) if r.inlier_ratio is not None else None,
+                pose_building=p_building,
+            )
+        )
+
+    cons = align4dof.consensus(candidates)
+
+    if cons is not None:
+        best_idx = max(cons.agreeing_indices, key=lambda i: results[i].inliers)
+        best = results[best_idx]
+        headings = [align4dof.ar_heading_deg(meta[i]["ar_rotation"]) for i in cons.agreeing_indices]
+        spread = align4dof.view_spread_deg(headings)
+        resp = MultiLocalizeResponse(
+            status="ok",
+            reason=None,
+            alignment=Alignment4DofResponse(
+                yaw_deg=round(cons.alignment.yaw_deg, 4),
+                translation=[round(float(v), 4) for v in cons.alignment.translation],
+            ),
+            frames_agreeing=len(cons.agreeing_indices),
+            frames_total=len(results),
+            view_spread_deg=round(spread, 2) if spread is not None else None,
+            view_diverse=align4dof.is_view_diverse(spread),
+            frames=per_frame,
+            inliers=best.inliers,
+            correspondences=best.correspondences,
+            inlier_ratio=round(best.inlier_ratio, 4) if best.inlier_ratio is not None else None,
+            reprojection_error_px_median=(
+                round(best.reprojection_error_px_median, 3)
+                if best.reprojection_error_px_median is not None
+                else None
+            ),
+            retrieval_top1=(
+                round(best.retrieval_top1, 4) if best.retrieval_top1 is not None else None
+            ),
+            ambiguous=bool(best.ambiguous),
+            intrinsics_source=sources[best_idx],
+            pose_model=poses_model[best_idx],
+            pose_building=poses_building[best_idx],
+            area_id=area_id,
+            map_version=map_version,
+            t_s={"total": round(total_s, 3)},
+        )
+    else:
+        best_idx = max(range(len(results)), key=lambda i: results[i].inliers)
+        best = results[best_idx]
+        resp = MultiLocalizeResponse(
+            status="not_found",
+            reason="no_consensus",
+            alignment=None,
+            frames_agreeing=0,
+            frames_total=len(results),
+            view_spread_deg=None,
+            view_diverse=False,
+            frames=per_frame,
+            inliers=best.inliers,
+            correspondences=best.correspondences,
+            inlier_ratio=round(best.inlier_ratio, 4) if best.inlier_ratio is not None else None,
+            reprojection_error_px_median=(
+                round(best.reprojection_error_px_median, 3)
+                if best.reprojection_error_px_median is not None
+                else None
+            ),
+            retrieval_top1=(
+                round(best.retrieval_top1, 4) if best.retrieval_top1 is not None else None
+            ),
+            ambiguous=bool(best.ambiguous),
+            intrinsics_source=sources[best_idx],
+            pose_model=None,
+            pose_building=None,
+            area_id=area_id,
+            map_version=map_version,
+            t_s={"total": round(total_s, 3)},
+        )
+
+    if cons is None:
+        return MultiOutcome(resp, 0, None)
+    # Pusat yang sama untuk semua kandidat, termasuk frame di luar konsensus.
+    positions = [align4dof.b_to_g(cons.alignment.u_to_b(f["ar_position"])) for f in meta]
+    return MultiOutcome(resp, cons.total_inliers, tuple(np.mean(positions, axis=0).tolist()))

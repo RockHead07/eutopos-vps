@@ -13,13 +13,13 @@ from fastapi.testclient import TestClient
 from sqlmodel import Session, SQLModel, select
 from starlette.datastructures import State
 
-from server import localize_log
+from server import align4dof, localize_log
 from server.app import app
 from server.db import LocalizeRequest
 from server.localizer import QueryFeatures, Result
 from server.mapset_math import IDENTITY, Pose4
 from server.mapset_serving import Member, MemberPlan, ServedSet, SetPlan, Skipped
-from tests.test_multi_localize_r5 import _png_bytes
+from tests.test_multi_localize_r5 import _png_bytes, _quat_axis_angle_xyzw
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -305,3 +305,105 @@ def test_v2_per_member_intrinsics_and_bad_input(client):
     assert post(client, fx=100, fy=100, cx=32, cy=24).json()["intrinsics_source"] == "client"
     assert post(client, fx=100).status_code == 422
     assert post(client, prior_x=2).status_code == 422
+
+
+def multi_meta(n):
+    return [
+        {
+            "ar_position": (
+                align4dof.rot_y(35, align4dof.g_to_b([i, 0, 1.3])) + np.array([1.0, 2.0, 3.0])
+            ).tolist(),
+            "ar_rotation": _quat_axis_angle_xyzw([0, 1, 0], 35),
+        }
+        for i in range(n)
+    ]
+
+
+def synthetic_results(member, nums, offset):
+    # Arah kamera di M sama di kedua peta. Kerangka G anggota diputar balik.
+    inverse = member.plan.pose.inverse()
+    yaw = pycolmap.Rotation3d(np.array([0.0, 0.0, np.radians(inverse.yaw_deg)]))
+    rotation = yaw * pycolmap.Rotation3d(np.array([-np.pi / 2, 0.0, 0.0]))
+    results = []
+    for i, n in enumerate(nums):
+        p = inverse.apply(np.array([i + offset, 0, 1.3]))
+        cam = pycolmap.Rigid3d(rotation, p).inverse()
+        ok = n >= 50
+        results.append(
+            Result(ok, n, 500, cam if ok else None, p.tolist() if ok else None, {"match": 0.004})
+        )
+    return results
+
+
+def post_multi(client, a, b):
+    for member, nums, offset in zip(app.state.map_set.members, [a, b], [6, 0], strict=True):
+        results = iter(synthetic_results(member, nums, offset))
+        member.localizer.localize_query = lambda q, camera, results=results: next(results)
+    files = {f"image_{i}": ("test.png", _png_bytes(), "image/png") for i in range(len(a))}
+    return client.post(
+        "/v2/localize-multi",
+        files=files,
+        data={"frames": json.dumps(multi_meta(len(a))), "hint_area_id": "gone"},
+    )
+
+
+def test_outcome_position_is_in_set_frame(client):
+    from server.localize_common import multi_outcome
+
+    m = app.state.map_set.members[1]
+    outcome = multi_outcome(
+        synthetic_results(m, [300, 300, 0], 0),
+        multi_meta(3),
+        ["map"] * 3,
+        m.to_set,
+        "member",
+        1,
+        0.0,
+    )
+    assert outcome.position_m == pytest.approx([1.0, 0.0, 1.3], abs=1e-6)
+    assert outcome.agreeing_inliers == 600
+
+
+def test_v2_multi_picks_member_by_agreeing_inliers(client):
+    r = post_multi(client, [100, 80, 70], [300] * 3)
+    assert r.status_code == 200
+    data = r.json()
+    assert data["status"] == "ok" and data["area_id"] == "member"
+    assert [c["inliers"] for c in data["candidates"]] == [250, 900]
+    meta = multi_meta(1)[0]
+    expected = align4dof.solve_from_poses(
+        meta["ar_position"], meta["ar_rotation"], [0, 0, 1.3], _quat_axis_angle_xyzw([1, 0, 0], -90)
+    )
+    assert data["alignment"]["yaw_deg"] == pytest.approx(expected.yaw_deg, abs=0.01)
+    assert data["alignment"]["translation"] == pytest.approx(expected.translation, abs=0.01)
+    assert data["frames"][2]["pose_building"]["position"] == pytest.approx([2, 0, 1.3])
+    assert data["t_s"]["match"] == 0.024
+
+
+def test_v2_multi_ambiguous_member(client):
+    data = post_multi(client, [100, 80, 70], [70, 70, 60]).json()
+    assert data["status"] == "not_found" and data["reason"] == "ambiguous_member"
+    assert (
+        data["alignment"] is data["area_id"] is data["pose_building"] is data["pose_model"] is None
+    )
+    assert all(f["pose_building"] is None for f in data["frames"])
+
+
+def test_v2_multi_does_not_mix_members(client):
+    data = post_multi(client, [99, 0], [0, 80]).json()
+    assert data["status"] == "not_found" and data["reason"] == "no_consensus"
+    assert data["alignment"] is None
+    assert [c["inliers"] for c in data["candidates"]] == [99, 80]
+
+
+def test_v2_multi_fixture_matches_server_response(client):
+    r = post_multi(client, [100, 80, 70], [300] * 3)
+    assert r.status_code == 200
+    assert r.json() == json.loads((FIXTURES / "localize_v2_multi_ok.json").read_text())
+
+
+def test_v2_multi_mode_and_invalid_frames(client, monkeypatch):
+    r = client.post("/v2/localize-multi", data={"frames": "[]"})
+    assert r.status_code == 422 and "images" in r.json()["detail"]
+    monkeypatch.delenv("EUTOPOS_MAPSET")
+    assert post_multi(client, [99, 0], [0, 80]).status_code == 404

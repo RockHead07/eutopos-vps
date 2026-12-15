@@ -11,10 +11,15 @@ from pydantic import BaseModel
 from server.contract import MAPSET_CONTRACT_VERSION
 from server.localize_common import (
     LocalizeResponse,
+    MultiLocalizeResponse,
     _logged_localize,
+    _logged_localize_multi,
     _parse_prior,
     _read_photo,
     camera_for,
+    multi_cameras,
+    multi_outcome,
+    read_multi,
     single_response,
 )
 from server.localizer import QueryFeatures
@@ -172,4 +177,78 @@ def localize(
             hint_area_id,
             entry,
         ),
+    )
+
+
+class MultiLocalizeV2Response(MultiLocalizeResponse):
+    contract_version: int = MAPSET_CONTRACT_VERSION
+    map_set: str
+    map_set_revision: str
+    reason: Literal["no_consensus", "ambiguous_member"] | None
+    candidates: list[MapSetCandidate]
+
+
+def _multi(state, served, uploads, frames, hint, entry):
+    rgbs, raw_bytes, meta = read_multi(uploads, frames, entry, v2=True)
+    timings = {"match": 0.0}
+    answers, outcomes, totals = [], [], []
+    with state.lock:
+        start = time.perf_counter()
+        for member, queries in set_candidates(served, rgbs, hint, timings=timings):
+            plan, loc = member.plan, member.localizer
+            cameras, sources = multi_cameras(loc, rgbs, raw_bytes, meta)
+            results = [loc.localize_query(q, cam) for q, cam in zip(queries, cameras, strict=True)]
+            timings["match"] += sum(r.t.get("match", 0.0) for r in results)
+            outcome = multi_outcome(
+                results,
+                meta,
+                sources,
+                member.to_set,
+                plan.area_id,
+                plan.map_version,
+                time.perf_counter() - start,
+            )
+            outcomes.append(outcome)
+            total = sum(r.inliers for r in results)
+            totals.append((total, sum(r.correspondences for r in results)))
+            ok = outcome.response.status == "ok"
+            votes = outcome.agreeing_inliers if ok else total
+            answers.append(Answer(plan.area_id, ok, votes, outcome.position_m))
+
+    choice = choose(answers)
+    reason = "no_consensus" if choice.reason == "low_inliers" else choice.reason
+    best = outcomes[choice.index].response.model_dump()
+    if reason:
+        best.update(
+            status="not_found",
+            alignment=None,
+            pose_model=None,
+            pose_building=None,
+            area_id=None,
+            map_version=None,
+        )
+        for frame in best["frames"]:
+            frame["pose_building"] = None
+    entry.update(area_id=best["area_id"], map_version=best["map_version"])
+    best.update(_v2_fields(served, answers, hint, reason, entry, timings, start))
+    return MultiLocalizeV2Response(**best), *totals[choice.index]
+
+
+@router.post("/localize-multi")
+def localize_multi(
+    request: Request,
+    served: Annotated[ServedSet, Depends(_ready)],
+    frames: Annotated[str, Form()],
+    image_0: Annotated[UploadFile | None, File()] = None,
+    image_1: Annotated[UploadFile | None, File()] = None,
+    image_2: Annotated[UploadFile | None, File()] = None,
+    image_3: Annotated[UploadFile | None, File()] = None,
+    image_4: Annotated[UploadFile | None, File()] = None,
+    image_5: Annotated[UploadFile | None, File()] = None,
+    hint_area_id: Annotated[str | None, Form()] = None,
+) -> MultiLocalizeV2Response:
+    entry = {}
+    uploads = [image_0, image_1, image_2, image_3, image_4, image_5]
+    return _logged_localize_multi(
+        entry, lambda: _multi(request.app.state, served, uploads, frames, hint_area_id, entry)
     )

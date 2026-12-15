@@ -31,7 +31,6 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated, Literal
 
-import numpy as np
 import torch
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.staticfiles import StaticFiles
@@ -40,7 +39,6 @@ from sqlmodel import Session
 
 from server import (
     active_map,
-    align4dof,
     app_tokens,
     area_api,
     buildings_api,
@@ -59,20 +57,16 @@ from server import (
 from server.alignment import DbAlign
 from server.db import DB, active_version, engine_from_env
 from server.localize_common import (
-    MULTI_MAX_FRAMES,
-    MULTI_MIN_FRAMES,
-    Alignment4DofResponse,
     LocalizeResponse,
-    MultiFrameResult,
     MultiLocalizeResponse,
-    Pose,
     _logged_localize,
     _logged_localize_multi,
-    _model_pose,
-    _parse_multi_frames,
     _parse_prior,
     _read_photo,
     camera_for,
+    multi_cameras,
+    multi_outcome,
+    read_multi,
     single_response,
 )
 from server.localizer import Localizer, ModelPool
@@ -279,33 +273,7 @@ def _localize_multi(
     raw_frames: str,
     entry: dict,
 ) -> tuple[MultiLocalizeResponse, int, int]:
-    # Gambar harus berurutan mulai image_0 tanpa celah, 2 sampai 6 gambar
-    images: list[UploadFile] = []
-    seen_none = False
-    for idx, up in enumerate(uploads_list):
-        if up is None:
-            seen_none = True
-        else:
-            if seen_none:
-                raise HTTPException(
-                    422, f"image_{idx} tidak boleh melompati nomor gambar sebelumnya"
-                )
-            images.append(up)
-    if not (MULTI_MIN_FRAMES <= len(images) <= MULTI_MAX_FRAMES):
-        raise HTTPException(
-            422, f"kirim {MULTI_MIN_FRAMES} sampai {MULTI_MAX_FRAMES} gambar (image_0..image_5)"
-        )
-
-    meta = _parse_multi_frames(raw_frames, len(images))
-
-    rgbs: list[np.ndarray] = []
-    raw_bytes: list[bytes] = []
-    for idx, up in enumerate(images):
-        m = meta[idx]
-        rgb, data, _ = _read_photo(up, m["fx"], m["fy"], m["cx"], m["cy"], entry)
-        rgbs.append(rgb)
-        raw_bytes.append(data)
-
+    rgbs, raw_bytes, meta = read_multi(uploads_list, raw_frames, entry)
     st = request.app.state
     with st.lock:
         loc, area_id, map_version = st.localizer, st.area_id, st.map_version
@@ -315,16 +283,7 @@ def _localize_multi(
             raise HTTPException(409, "multi-frame localization requires an aligned map")
         entry.update(area_id=area_id, map_version=map_version)
 
-        cameras = []
-        sources: list[Literal["client", "map", "exif"]] = []
-        for idx, rgb in enumerate(rgbs):
-            m = meta[idx]
-            cam, src = camera_for(
-                loc, rgb, raw_bytes[idx], m["fx"], m["fy"], m["cx"], m["cy"], m["given"]
-            )
-            cameras.append(cam)
-            sources.append(src)
-
+        cameras, sources = multi_cameras(loc, rgbs, raw_bytes, meta)
         t_batch = time.perf_counter()
         if hasattr(loc, "localize_batch"):
             results = loc.localize_batch(rgbs, cameras)
@@ -332,108 +291,12 @@ def _localize_multi(
             results = [loc.localize(rgb, cam) for rgb, cam in zip(rgbs, cameras, strict=True)]
         batch_s = time.perf_counter() - t_batch
 
-    per_frame: list[MultiFrameResult] = []
-    poses_model: list[Pose | None] = []
-    poses_building: list[Pose | None] = []
-    candidates: list[align4dof.FrameAlignment] = []
-    for idx, r in enumerate(results):
-        p_model = p_building = None
-        if r.ok and r.cam_from_world is not None:
-            wfc = r.cam_from_world.inverse()
-            p_model = _model_pose(r.center_model, wfc)
-            if building := loc.to_building(r.cam_from_world):
-                p_building = Pose(position=building[0], rotation_xyzw=building[1])
-                solved = align4dof.solve_from_poses(
-                    meta[idx]["ar_position"],
-                    meta[idx]["ar_rotation"],
-                    building[0],
-                    building[1],
-                )
-                if solved is not None:
-                    candidates.append(align4dof.FrameAlignment(idx, solved, r.inliers))
-        poses_model.append(p_model)
-        poses_building.append(p_building)
-        per_frame.append(
-            MultiFrameResult(
-                status="ok" if r.ok else "failed",
-                inliers=r.inliers,
-                inlier_ratio=round(r.inlier_ratio, 4) if r.inlier_ratio is not None else None,
-                pose_building=p_building,
-            )
-        )
-
-    cons = align4dof.consensus(candidates)
-    total_inliers = sum(r.inliers for r in results)
-    total_correspondences = sum(r.correspondences for r in results)
-
-    if cons is not None:
-        best_idx = max(cons.agreeing_indices, key=lambda i: results[i].inliers)
-        best = results[best_idx]
-        headings = [align4dof.ar_heading_deg(meta[i]["ar_rotation"]) for i in cons.agreeing_indices]
-        spread = align4dof.view_spread_deg(headings)
-        resp = MultiLocalizeResponse(
-            status="ok",
-            reason=None,
-            alignment=Alignment4DofResponse(
-                yaw_deg=round(cons.alignment.yaw_deg, 4),
-                translation=[round(float(v), 4) for v in cons.alignment.translation],
-            ),
-            frames_agreeing=len(cons.agreeing_indices),
-            frames_total=len(results),
-            view_spread_deg=round(spread, 2) if spread is not None else None,
-            view_diverse=align4dof.is_view_diverse(spread),
-            frames=per_frame,
-            inliers=best.inliers,
-            correspondences=best.correspondences,
-            inlier_ratio=round(best.inlier_ratio, 4) if best.inlier_ratio is not None else None,
-            reprojection_error_px_median=(
-                round(best.reprojection_error_px_median, 3)
-                if best.reprojection_error_px_median is not None
-                else None
-            ),
-            retrieval_top1=(
-                round(best.retrieval_top1, 4) if best.retrieval_top1 is not None else None
-            ),
-            ambiguous=bool(best.ambiguous),
-            intrinsics_source=sources[best_idx],
-            pose_model=poses_model[best_idx],
-            pose_building=poses_building[best_idx],
-            area_id=area_id,
-            map_version=map_version,
-            t_s={"total": round(batch_s, 3)},
-        )
-    else:
-        best_idx = max(range(len(results)), key=lambda i: results[i].inliers)
-        best = results[best_idx]
-        resp = MultiLocalizeResponse(
-            status="not_found",
-            reason="no_consensus",
-            alignment=None,
-            frames_agreeing=0,
-            frames_total=len(results),
-            view_spread_deg=None,
-            view_diverse=False,
-            frames=per_frame,
-            inliers=best.inliers,
-            correspondences=best.correspondences,
-            inlier_ratio=round(best.inlier_ratio, 4) if best.inlier_ratio is not None else None,
-            reprojection_error_px_median=(
-                round(best.reprojection_error_px_median, 3)
-                if best.reprojection_error_px_median is not None
-                else None
-            ),
-            retrieval_top1=(
-                round(best.retrieval_top1, 4) if best.retrieval_top1 is not None else None
-            ),
-            ambiguous=bool(best.ambiguous),
-            intrinsics_source=sources[best_idx],
-            pose_model=None,
-            pose_building=None,
-            area_id=area_id,
-            map_version=map_version,
-            t_s={"total": round(batch_s, 3)},
-        )
-    return resp, total_inliers, total_correspondences
+    outcome = multi_outcome(results, meta, sources, loc.to_building, area_id, map_version, batch_s)
+    return (
+        outcome.response,
+        sum(r.inliers for r in results),
+        sum(r.correspondences for r in results),
+    )
 
 
 def _localize(
