@@ -48,7 +48,7 @@ export function MapSetMemberEditor({ mapSetId, entryId, onBack }: {
       : [],
     [detail, activeUsable, entryId],
   );
-  const otherAssets = useMemberAssets(otherSpecs);
+  const { assets: otherAssets } = useMemberAssets(otherSpecs);
 
   const toActive = useMemo(() => {
     const map = new Map<string, Pose4>();

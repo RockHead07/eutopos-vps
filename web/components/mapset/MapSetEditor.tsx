@@ -2,12 +2,17 @@
 
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ClipboardPaste, Copy, Crosshair, Milestone, Move, MousePointer2, RotateCw, Scissors } from "lucide-react";
+import { ClipboardPaste, Copy, Crosshair, Milestone, Move, MousePointer2, RotateCw, Scissors, Undo2, Redo2, MapPinPlus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { EditorFrame, EditorWorkspace } from "@/components/editor3d/EditorWorkspace";
 import { Chip } from "@/components/editor3d/ui/Chip";
 import { IconButton } from "@/components/editor3d/ui/IconButton";
-import { api, ApiError, mapsetApi, type LinkEndpoint, type MapSetEntry, type MapSetPose, type NavLinkData, type Room } from "@/lib/api";
+import { Inspector, type RoomNameError } from "@/components/editor3d/Inspector";
+import { PublishRoomsDialog, type RoomBatch } from "./PublishRoomsDialog";
+import { roomToG, roomToM, roomChange, hasChange } from "@/lib/mapset/rooms";
+import { CommandStack, addRoomCmd, deleteRoomCmd, moveRoomCmd, renameRoomCmd, type RoomRef, type RoomSink } from "@/lib/navbake/commands";
+import { roomNameTaken, validRoomName } from "@/lib/navbake/editorLogic";
+import { api, areaApi, type XY, ApiError, mapsetApi, type LinkEndpoint, type MapSetEntry, type MapSetPose, type NavLinkData, type Room } from "@/lib/api";
 import { afterPaste, clipboardStorage, pasteLink, readClipboard, replaceClipboard, withRecentLink, writeClipboard, type ClipboardItem } from "@/lib/editorClipboard";
 import { useFormatNumber, useT, type TranslationKey } from "@/lib/i18n";
 import { IDENTITY, samePose, stagePoseDraft, type Pose4, type PoseDraft, type Vec3 } from "@/lib/mapset/pose";
@@ -33,6 +38,10 @@ const poseTools = [
   { tool: "rotate", icon: RotateCw, label: "editor3d.mapset.rotate", key: "E" },
   { tool: "link", icon: Milestone, label: "editor3d.mapset.addLink", key: undefined },
 ] as const;
+
+function newRoomHistory() {
+  return { stack: new CommandStack(), refs: new Map<string, RoomRef>(), owners: new Set<number>() };
+}
 
 export function MapSetEditor({ id, onBack }: { id: number; onBack(): void }) {
   const t = useT();
@@ -87,7 +96,11 @@ export function MapSetEditor({ id, onBack }: { id: number; onBack(): void }) {
   const [hidden, setHidden] = useState<ReadonlySet<number>>(new Set());
   const [isolated, setIsolated] = useState<number | null>(null);
   const [tint, setTint] = useState(false);
-  const assets = useMemberAssets(detail?.entries.map(e => ({ id: e.id, versionId: e.published_version?.id ?? null })) ?? []);
+  const [batch, setBatch] = useState<RoomBatch | null>(null);
+  const [{ stack, refs, owners }, setHistory] = useState(newRoomHistory);
+  const [pending, setPending] = useState<{ entryId: number; point: XY } | null>(null);
+  const [failedEdit, setFailedEdit] = useState(0);
+  const { assets, updateRooms, reload } = useMemberAssets(detail?.entries.map(e => ({ id: e.id, versionId: e.published_version?.id ?? null })) ?? []);
   const selected = selection?.kind === "entry" ? detail?.entries.find((e) => e.id === selection.entryId) : undefined;
   const watching = detail?.entries.filter((entry) => entry.registration &&
     (entry.id === selected?.id || ["queued", "running"].includes(entry.registration.status))) ?? [];
@@ -119,18 +132,29 @@ export function MapSetEditor({ id, onBack }: { id: number; onBack(): void }) {
     snapshot.refresh();
   }, [originPending, service.data, snapshot.refresh, t]);
 
+  // Riwayat lintas anggota tidak boleh mengubah peta yang sudah keluar dari susunan.
+  useEffect(() => {
+    if (detail && [...owners].some(id => !detail.entries.some(entry => entry.id === id))) {
+      setHistory(newRoomHistory());
+    }
+  }, [detail, owners]);
+
   function select(next: MapSetSelection | null) {
+    setPending(null);
+    if (tool === "room" || (next?.kind === "room" && (tool === "link" || tool === "route"))) chooseTool("select");
     setSelection(next ?? { kind: "set" });
   }
 
   function chooseTool(next: MapSetTool) {
+    setPending(null);
+    if (next === "room" || ((next === "link" || next === "route") && selection?.kind === "room")) setSelection({ kind: "set" });
     setFirstEnd(null);
     setSameArea(false);
     setStart(undefined);
     setTarget("");
     setTested(false);
     if (next === "route" && tool !== "route") preview.refresh();
-    setTool(tool === next && (tool === "link" || tool === "route") ? "select" : next);
+    setTool(tool === next && (tool === "link" || tool === "route" || tool === "room") ? "select" : next);
   }
 
   function reset(entryId: number) {
@@ -199,6 +223,7 @@ export function MapSetEditor({ id, onBack }: { id: number; onBack(): void }) {
       const warning = ready.length ? `\n\n${t("mapsets.readyAfterRemoval", { versions: ready.map((v) => `v${number(v)}`).join(", ") })}` : "";
       if (!window.confirm(t("editor3d.mapset.removeConfirm", { name: entry.label }) + warning)) return false;
       await mapsetApi.removeEntry(entry.id);
+      if (owners.has(entry.id)) setHistory(newRoomHistory());
       reset(entry.id);
       select({ kind: "set" });
     });
@@ -272,7 +297,7 @@ export function MapSetEditor({ id, onBack }: { id: number; onBack(): void }) {
   }, [recentLink, snapshot.data]);
 
   useEffect(() => {
-    if (!detail) return;
+    if (!detail || batch) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape" && tool === "route") {
         chooseTool("select");
@@ -283,7 +308,9 @@ export function MapSetEditor({ id, onBack }: { id: number; onBack(): void }) {
       const key = event.key.toLowerCase();
       if (event.ctrlKey || event.metaKey) {
         if (event.shiftKey) return;
-        if ((key === "c" || key === "x") && (activeLink || selected)) copySelection(key === "x");
+        if (key === "z" && stack.canUndo) void runRoom(() => stack.undo());
+        else if (key === "y" && stack.canRedo) void runRoom(() => stack.redo());
+        else if ((key === "c" || key === "x") && (activeLink || selected)) copySelection(key === "x");
         else if (key === "v") pasteSelection();
         else return;
       } else if (key === "q" || key === "escape") {
@@ -291,6 +318,7 @@ export function MapSetEditor({ id, onBack }: { id: number; onBack(): void }) {
         if (selection?.kind === "link" && selection.end) select({ ...selection, end: null });
       } else if (key === "w") chooseTool("move");
       else if (key === "e") chooseTool("rotate");
+      else if (key === "delete" && tool !== "route" && activeRoom) deleteRoom();
       else if (key === "delete" && activeLink) void removeLink(activeLink);
       else return;
       event.preventDefault();
@@ -312,8 +340,14 @@ export function MapSetEditor({ id, onBack }: { id: number; onBack(): void }) {
       entryId: entry.id, areaId: entry.area_id, mesh: asset?.mesh ?? null, pose: drafts[entry.id]?.pose ?? entry.applied ?? IDENTITY,
       color: memberColor(index), visible: isolated === null ? !hidden.has(entry.id) : isolated === entry.id,
       locked: entry.is_origin, revision: entry.revision, rooms: asset?.rooms ?? EMPTY_ROOMS, objects: asset?.objects,
-      walkable: asset?.walkable, floorZ: asset?.floorZ, pivotG: asset?.pivotG ?? ORIGIN,
+      walkable: asset?.walkable, floorZ: asset?.floorZ, cutFloorZ: asset?.metadata?.floor_z, pivotG: asset?.pivotG ?? ORIGIN,
     };
+  });
+  const changes: RoomBatch = detail.entries.flatMap(entry => {
+    const asset = assets[entry.id];
+    if (!asset?.metadata) return [];
+    const change = roomChange(asset.rooms, asset.metadata.walkable);
+    return hasChange(change) ? [{ entryId: entry.id, areaId: entry.area_id, label: entry.label, change }] : [];
   });
   const missing = new Set(detail.entries.filter((entry) => {
     const asset = assets[entry.id];
@@ -350,7 +384,93 @@ export function MapSetEditor({ id, onBack }: { id: number; onBack(): void }) {
     return t(text, values);
   }
 
+  const owner = members.find(m => m.entryId === (pending?.entryId ?? (selection?.kind === "room" ? selection.entryId : null)));
+  const activeRoom = selection?.kind === "room" ? owner?.rooms.find(r => r.id === selection.roomId) : undefined;
+  const pointM = owner && activeRoom ? roomToM(activeRoom, owner.pose) : null;
+
+  // Perintah lama ikut memakai id baru ketika undo membuat ulang POI.
+  function roomRef(entryId: number, id: number): RoomRef {
+    const key = `${entryId}:${id}`;
+    const ref = refs.get(key) ?? { id };
+    refs.set(key, ref);
+    return ref;
+  }
+
+  function roomSink(entryId: number): RoomSink {
+    owners.add(entryId);
+    return {
+      upsert(room, ref) {
+        refs.set(`${entryId}:${room.id}`, ref);
+        updateRooms(entryId, old => old.some(r => r.id === room.id)
+          ? old.map(r => r.id === room.id ? room : r) : [...old, room]);
+        setPending(null);
+        setSelection({ kind: "room", entryId, roomId: room.id });
+      },
+      remove(roomId) {
+        refs.delete(`${entryId}:${roomId}`);
+        updateRooms(entryId, old => old.filter(r => r.id !== roomId));
+        setPending(null);
+        setSelection({ kind: "set" });
+      },
+    };
+  }
+
+  async function runRoom(action: () => Promise<unknown>) {
+    if (!canEdit || writing.current) return;
+    writing.current = true;
+    setBusy(true);
+    setError(null);
+    try {
+      await action();
+      setTool(old => old === "room" ? "select" : old);
+    } catch {
+      setError(t("editor3d.failure.save"));
+      setFailedEdit(n => n + 1);
+      reload();
+    } finally {
+      writing.current = false;
+      setBusy(false);
+    }
+  }
+
+  function saveName(raw: string): RoomNameError | null {
+    if (!owner) return null;
+    const name = raw.trim();
+    if (!validRoomName(name)) return { key: "editor3d.roomNameInvalid", name };
+    if (roomNameTaken(owner.rooms, name, activeRoom?.id)) return { key: "editor3d.roomNameTaken", name };
+    const { entryId, areaId, pose } = owner;
+    if (pending) {
+      const [x, y] = roomToG(pending.point, pose);
+      void runRoom(() => stack.do(addRoomCmd(areaApi, areaId, { id: -1 }, { name, x, y }, roomSink(entryId))));
+    } else if (activeRoom && name !== activeRoom.name) {
+      void runRoom(() => stack.do(renameRoomCmd(areaApi, areaId,
+        roomRef(entryId, activeRoom.id), activeRoom.name, name, roomSink(entryId))));
+    }
+    return null;
+  }
+
+  function moveRoom(entryId: number, roomId: number, point: XY) {
+    const member = members.find(m => m.entryId === entryId);
+    const room = member?.rooms.find(r => r.id === roomId);
+    if (!member || !room) return;
+    const after = roomToG(point, member.pose);
+    if (after[0] === room.x && after[1] === room.y) return;
+    void runRoom(() => stack.do(moveRoomCmd(areaApi, member.areaId,
+      roomRef(entryId, roomId), room, after, roomSink(entryId))));
+  }
+
+  function deleteRoom() {
+    if (!activeRoom || !owner) return;
+    const { entryId, areaId } = owner;
+    void runRoom(() => stack.do(deleteRoomCmd(areaApi, areaId,
+      roomRef(entryId, activeRoom.id), activeRoom, roomSink(entryId))));
+  }
+
   function pickPoint(entryId: number, pointM: Vec3) {
+    if (tool === "room" && canEdit && !writing.current) {
+      setPending({ entryId, point: [pointM[0], pointM[1]] });
+      return;
+    }
     if (tool === "route") {
       const member = members.find(m => m.entryId === entryId);
       if (!member || hasDrafts) return;
@@ -475,6 +595,12 @@ export function MapSetEditor({ id, onBack }: { id: number; onBack(): void }) {
           <IconButton key={mode} icon={icon} label={t(label)} primary={tool === mode} aria-pressed={tool === mode}
             aria-keyshortcuts={key} disabled={busy} onClick={() => chooseTool(mode)} />)}</div>
         <div className="flex gap-1">
+          <IconButton icon={MapPinPlus} label={t("editor3d.addRoom")} text={t("editor3d.addRoom")}
+            primary={tool === "room"} aria-pressed={tool === "room"} disabled={busy} onClick={() => chooseTool("room")} />
+          <IconButton icon={Undo2} label={t("editor3d.ui.undo")} disabled={busy || !stack.canUndo}
+            onClick={() => void runRoom(() => stack.undo())} />
+          <IconButton icon={Redo2} label={t("editor3d.ui.redo")} disabled={busy || !stack.canRedo}
+            onClick={() => void runRoom(() => stack.redo())} />
           <IconButton icon={Copy} label={t("editor3d.clipboard.copy")} aria-keyshortcuts="Control+C Meta+C"
             disabled={busy || !(activeLink || selected)} onClick={() => copySelection()} />
           <IconButton icon={Scissors} label={t("editor3d.clipboard.cut")} aria-keyshortcuts="Control+X Meta+X"
@@ -487,18 +613,32 @@ export function MapSetEditor({ id, onBack }: { id: number; onBack(): void }) {
         onClick={() => chooseTool("route")}>{t("editor3d.ui.route")}</Button>
       <Button variant={tint ? "default" : "ghost"} size="sm" aria-pressed={tint}
         onClick={() => setTint(!tint)}>{t("editor3d.mapset.tint")}</Button>
+      {canEdit && <Button size="sm" disabled={busy || !changes.length} onClick={() => setBatch(changes)}>
+        {t("editor3d.mapset.publishRooms", { count: number(changes.length) })}
+      </Button>}
+      {batch && canEdit && <PublishRoomsDialog batch={batch} onClose={() => setBatch(null)}
+        onFinish={() => { reload(); preview.refresh(); setTested(false); }}
+        onEdit={editMember} />}
       {!canEdit && <Chip tone="idle">{t("editor3d.mapset.readOnly")}</Chip>}
     </>}
-    left={<MapSetHierarchy detail={detail} links={links} selection={selection} hidden={hidden}
+    left={<MapSetHierarchy detail={detail} members={members} links={links} selection={selection} hidden={hidden}
       isolated={isolated} missingMeshes={missing} onSelect={select} onToggle={toggle}
       onIsolate={(entryId) => setIsolated((old) => old === entryId ? null : entryId)} />}
     viewport={<MapSetViewport members={members} focus={focus}
       route={tool === "route" && start && !hasDrafts && floor?.floorZ != null
         ? { start: start.point, points: result?.status === "ok" ? result.points : [], floorZ: floor.floorZ } : undefined} links={links} frames={registration?.summary.frames ?? null} selected={selection} tint={tint}
-      tool={tool} canEdit={canEdit && !busy} onSelect={select} onFlyingChange={(value) => { flying.current = value; }} onPoseChange={(entryId, pose, _done, revision) => changePose(entryId, pose, revision)} onLinkEndMove={moveEnd} onPick={pickPoint} />}
+      tool={tool} canEdit={canEdit && !busy} onSelect={select} onFlyingChange={(value) => { flying.current = value; }} onPoseChange={(entryId, pose, _done, revision) => changePose(entryId, pose, revision)} onLinkEndMove={moveEnd}
+      onRoomMove={(entryId, roomId, [x, y]) => moveRoom(entryId, roomId, [x, y])} onPick={pickPoint} />}
     right={tool === "route" ? <MapSetRoutePanel error={preview.error} loading={preview.loading}
       start={start?.point} floor={floor} target={target} result={result}
-      onChange={key => { setTarget(key); setTested(false); }} onTest={() => setTested(true)} /> : activeLink ? <LinkInspector key={activeLink.id} link={activeLink} canEdit={canEdit} busy={busy}
+      onChange={key => { setTarget(key); setTested(false); }} onTest={() => setTested(true)} /> :
+      owner && (pending || activeRoom) ? <div>
+        <h2 className="editor-panel-heading">{detail.entries.find(e => e.id === owner.entryId)?.label}</h2>
+        <Inspector key={`${owner.entryId}:${activeRoom?.id}:${failedEdit}`} room={activeRoom && pointM ? { ...activeRoom, x: pointM[0], y: pointM[1] } : undefined}
+          pendingRoom={pending?.point ?? null} canEdit={canEdit && !busy} hidden={false} onToggleVisibility={() => {}} onEdit={() => {}}
+          onMoveRoom={point => { if (activeRoom) moveRoom(owner.entryId, activeRoom.id, point); }}
+          onDelete={deleteRoom} onCreateRoom={saveName} onCancelRoom={() => chooseTool("select")} onRenameRoom={saveName} />
+      </div> : activeLink ? <LinkInspector key={activeLink.id} link={activeLink} canEdit={canEdit} busy={busy}
       selectedEnd={selection?.kind === "link" ? selection.end : null}
       onFocus={(end) => select({ kind: "link", linkId: activeLink.id, end })}
       onEdit={(fields) => void write(() => mapsetApi.editLink(activeLink.id, fields))}
@@ -557,6 +697,7 @@ export function MapSetEditor({ id, onBack }: { id: number; onBack(): void }) {
         </li>)}
       </ul> : <p className="text-muted-foreground">{t("editor3d.ui.noProblems")}</p>} />}
     status={<>
+      {changes.length > 0 && <Chip tone="warn">{t("editor3d.mapset.roomsPending", { labels: changes.map(c => c.label).join(", ") })}</Chip>}
       {clipboardStatus && <span role="status">{t(clipboardStatus)}</span>}
       {(error || snapshot.error || service.error) && <p role="alert" className="error whitespace-pre-line">{error || snapshot.error || service.error}</p>}
       {originPending && <Chip tone="warn">{t("editor3d.mapset.originLoading")}</Chip>}

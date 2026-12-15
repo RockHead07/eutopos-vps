@@ -1,17 +1,21 @@
 import { useEffect, useRef, useState } from "react";
 import * as pc from "playcanvas";
 import { Button } from "@/components/ui/button";
+import { ceilingMeshes, cutCeiling, type CutMesh } from "@/components/editor3d/ceilingCut";
+import { Slider } from "@/components/editor3d/ui/Slider";
 import { EditorCameraControls } from "@/components/editor3d/EditorCameraControls";
-import type { XY, MapSetGrid, NavLinkData, RegistrationFrame } from "@/lib/api";
-import { useT, type TranslationKey } from "@/lib/i18n";
+import type { Room, XY, MapSetGrid, NavLinkData, RegistrationFrame } from "@/lib/api";
+import { useFormatNumber, useT, type TranslationKey } from "@/lib/i18n";
 import { applyPose, dragReleased, poseFromPlayCanvas, poseToPlayCanvas, rotateAboutPivot, type Pose4, type Vec3 } from "@/lib/mapset/pose";
 import { endpointToM } from "@/lib/mapset/links";
+import { roomToM } from "@/lib/mapset/rooms";
 import { residualClass } from "@/lib/mapset/status";
 import type { NavObjectData } from "@/lib/navbake/types";
 import { buildingToPlayCanvas, playCanvasToBuilding } from "@/lib/splatAxes";
 import { cellOn } from "@/lib/walkable";
 
-export type MapSetSelection = { kind: "set" } | { kind: "entry"; entryId: number }
+type RoomSelection = { kind: "room"; entryId: number; roomId: number };
+export type MapSetSelection = RoomSelection | { kind: "set" } | { kind: "entry"; entryId: number }
   | { kind: "link"; linkId: number; end: "a" | "b" | null };
 export type MemberView = {
   entryId: number;
@@ -23,12 +27,13 @@ export type MemberView = {
   visible: boolean;
   locked: boolean;
   revision: number;
-  rooms: { name: string; x: number; y: number }[];
+  rooms: Room[];
   objects?: NavObjectData[];
   walkable?: { grid: MapSetGrid; bits: Uint8Array } | null;
   floorZ?: number | null;
+  cutFloorZ?: number | null;
 };
-export type MapSetTool = "select" | "move" | "rotate" | "link" | "route";
+export type MapSetTool = "select" | "move" | "rotate" | "link" | "route" | "room";
 type Props = {
   route?: { points: XY[]; start: Vec3; floorZ: number };
   focus?: Vec3;
@@ -43,6 +48,7 @@ type Props = {
   onFlyingChange(flying: boolean): void;
   onPoseChange(entryId: number, pose: Pose4, done: boolean, revision: number): void;
   onLinkEndMove(linkId: number, end: "a" | "b", pointM: Vec3): void;
+  onRoomMove(entryId: number, roomId: number, pointM: Vec3): void;
   onPick(entryId: number, pointM: Vec3): void;
 };
 
@@ -52,6 +58,9 @@ type Rendered = {
   view?: MemberView;
   instances: Map<pc.MeshInstance, pc.Material | null>;
   colored?: pc.StandardMaterial;
+  cuts?: CutMesh[];
+  top?: number;
+  limit?: number;
   releaseMesh?(): void;
   releaseOverlays?(): void;
 };
@@ -80,7 +89,7 @@ function flatMaterial(color: pc.Color, opacity = 1) {
   return material;
 }
 
-function addOverlays(app: pc.Application, root: pc.Entity, view: MemberView, pins: pc.StandardMaterial) {
+function addOverlays(app: pc.Application, root: pc.Entity, view: MemberView) {
   const layer = new pc.Entity("Area overlays");
   root.addChild(layer);
   const volume = flatMaterial(new pc.Color(0.43, 0.74, 1), 0.28);
@@ -99,14 +108,6 @@ function addOverlays(app: pc.Application, root: pc.Entity, view: MemberView, pin
   let paint: pc.StandardMaterial | undefined;
   let gridMesh: pc.Mesh | undefined;
   if (floorZ !== undefined && floorZ !== null) {
-    for (const room of view.rooms) {
-      const pin = new pc.Entity(room.name);
-      pin.addComponent("render", { type: "sphere", material: pins });
-      pin.setLocalScale(0.25, 0.25, 0.25);
-      position(pin, [room.x, room.y, floorZ + 0.16]);
-      pin.render!.meshInstances[0].pick = false;
-      layer.addChild(pin);
-    }
     if (view.walkable) {
       const { grid: { origin: [x, y], width, height, cell_m }, bits } = view.walkable;
       texture = new pc.Texture(app.graphicsDevice, {
@@ -148,6 +149,11 @@ function addOverlays(app: pc.Application, root: pc.Entity, view: MemberView, pin
 
 export function MapSetViewport(props: Props) {
   const t = useT();
+  const format = useFormatNumber();
+  const [offset, setOffset] = useState(2.3);
+  const [maxHeight, setMaxHeight] = useState(0.5);
+  const height = Math.min(maxHeight, offset);
+  const cutHeight = useRef(2.3);
   const canvas = useRef<HTMLCanvasElement>(null);
   const holder = useRef<HTMLDivElement>(null);
   const scene = useRef<{ sync(): void; fit(): void; focus(point: Vec3): void }>(null);
@@ -156,6 +162,13 @@ export function MapSetViewport(props: Props) {
   const [error, setError] = useState<TranslationKey | null>(null);
 
   useEffect(() => { scene.current?.sync(); }, [props]);
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      cutHeight.current = offset;
+      scene.current?.sync();
+    }, 150);
+    return () => window.clearTimeout(timer);
+  }, [offset]);
   useEffect(() => { if (props.focus) scene.current?.focus(props.focus); }, [props.focus]);
 
   useEffect(() => {
@@ -174,6 +187,8 @@ export function MapSetViewport(props: Props) {
     let disposed = false;
     const records = new Map<number, Rendered>();
     const hits = new Map<pc.MeshInstance, number>();
+    const roomHits = new Map<pc.MeshInstance, RoomSelection>();
+    const roomNodes = new Map<string, pc.Entity>();
     const linkHits = new Map<pc.MeshInstance, { kind: "link"; linkId: number; end: "a" | "b" }>();
     const linkNodes = new Map<number, Record<"a" | "b", pc.Entity>>();
     function clear(record: Rendered) {
@@ -222,7 +237,7 @@ export function MapSetViewport(props: Props) {
       for (const axis of ["x", "z", "xyz", "f"] as const) rotate.enableShape(axis, false);
       gizmos = { move, rotate };
       type Attachment = {
-        selection: { kind: "entry"; entryId: number } | { kind: "link"; linkId: number; end: "a" | "b" };
+        selection: RoomSelection | { kind: "entry"; entryId: number } | { kind: "link"; linkId: number; end: "a" | "b" };
         entity: pc.Entity;
         mode: "move" | "rotate";
       };
@@ -268,7 +283,11 @@ export function MapSetViewport(props: Props) {
           }
           const { entity, selection, member } = gesture;
           const point = entity.getPosition();
-          if (selection.kind === "link") {
+          if (selection.kind === "room") {
+            const g = playCanvasToBuilding(point);
+            sync();
+            current.current.onRoomMove(selection.entryId, selection.roomId, [g.x, g.y, g.z]);
+          } else if (selection.kind === "link") {
             const g = playCanvasToBuilding(point);
             current.current.onLinkEndMove(selection.linkId, selection.end, [g.x, g.y, g.z]);
           } else if (member) {
@@ -305,6 +324,49 @@ export function MapSetViewport(props: Props) {
         controls.reset(center, center.clone().add(new pc.Vec3(0.6, 1, 0.8).normalize().mulScalar(size)));
       }
 
+      function syncRooms(members: MemberView[], tool: MapSetTool) {
+        const active = new Set<string>();
+        for (const member of members) {
+          const { entryId, pose, floorZ } = member;
+          if (floorZ == null) continue;
+          for (const room of member.rooms) {
+            const key = `${entryId}:${room.id}`;
+            active.add(key);
+            let pin = roomNodes.get(key);
+            if (pin && pin === dragging?.entity) continue;
+            if (!pin) {
+              pin = new pc.Entity(room.name);
+              for (const [type, h, w, y] of [["cylinder", 0.55, 0.09, 0.275], ["sphere", 0.32, 0.32, 0.61]] as const) {
+                const part = new pc.Entity(type);
+                part.addComponent("render", { type, material: roomMaterial });
+                part.setLocalScale(w, h, w);
+                part.setLocalPosition(0, y, 0);
+                pin.addChild(part);
+                for (const inst of part.render!.meshInstances) roomHits.set(inst, { kind: "room", entryId, roomId: room.id });
+              }
+              engine.root.addChild(pin);
+              roomNodes.set(key, pin);
+            }
+            pin.enabled = member.visible;
+            pin.name = room.name;
+            position(pin, [...roomToM(room, pose), floorZ + pose.tz]);
+          }
+        }
+        for (const [key, pin] of roomNodes) {
+          if (active.has(key) || pin === dragging?.entity) continue;
+          if (attached?.entity === pin) {
+            move.detach();
+            attached = null;
+          }
+          for (const render of pin.findComponents("render") as pc.RenderComponent[]) {
+            for (const inst of render.meshInstances) roomHits.delete(inst);
+          }
+          pin.destroy();
+          roomNodes.delete(key);
+        }
+        for (const inst of roomHits.keys()) inst.pick = tool !== "link" && tool !== "route" && tool !== "room";
+      }
+
       function addLinkEnd(link: NavLinkData, end: "a" | "b") {
         const marker = new pc.Entity(link.name);
         marker.addComponent("render", { type: "sphere", material: connectorMaterial });
@@ -335,7 +397,7 @@ export function MapSetViewport(props: Props) {
             const member = areaViews.get(link[end].area_id);
             const node = nodes[end];
             node.enabled = !!member?.visible;
-            node.render!.meshInstances[0].pick = tool !== "link" && tool !== "route";
+            node.render!.meshInstances[0].pick = tool !== "link" && tool !== "route" && tool !== "room";
             if (member && dragging?.entity !== node) position(node, endpointToM(link[end], member.pose));
           }
         }
@@ -374,6 +436,7 @@ export function MapSetViewport(props: Props) {
           URL.revokeObjectURL(url);
           for (const inst of record.instances.keys()) hits.delete(inst);
           record.instances.clear();
+          record.cuts = record.top = record.limit = undefined;
           entity?.destroy();
           if (asset) unload(asset);
         };
@@ -390,6 +453,12 @@ export function MapSetViewport(props: Props) {
           }
           try {
             entity = (loaded.resource as pc.ContainerResource).instantiateRenderEntity();
+            // Tinggi dalam G, sebelum transformasi pose dan poros anggota diterapkan.
+            record.cuts = ceilingMeshes(entity);
+            record.top = -Infinity;
+            for (const cut of record.cuts) for (const instance of cut.instances) {
+              record.top = Math.max(record.top, instance.aabb.getMax().y);
+            }
             record.content.addChild(entity);
             for (const render of entity.findComponents("render") as pc.RenderComponent[]) {
               for (const inst of render.meshInstances) {
@@ -432,6 +501,7 @@ export function MapSetViewport(props: Props) {
           clear(record);
           records.delete(id);
         }
+        let max = 0.5;
         for (const view of members) {
           let record = records.get(view.entryId);
           if (!record) {
@@ -456,10 +526,19 @@ export function MapSetViewport(props: Props) {
             record.releaseMesh = undefined;
             if (view.mesh) loadMesh(record, view.mesh, view.entryId);
           }
-          if (!before || before.rooms !== view.rooms || before.objects !== view.objects ||
+          if (record.cuts && record.top !== undefined) {
+            const z = view.cutFloorZ;
+            if (z != null) max = Math.max(max, record.top - z);
+            const limit = z == null ? Infinity : z + cutHeight.current;
+            if (record.limit !== limit) {
+              cutCeiling(record.cuts, limit);
+              record.limit = limit;
+            }
+          }
+          if (!before || before.objects !== view.objects ||
               before.walkable !== view.walkable || before.floorZ !== view.floorZ) {
             record.releaseOverlays?.();
-            record.releaseOverlays = addOverlays(engine, record.content, view, roomMaterial);
+            record.releaseOverlays = addOverlays(engine, record.content, view);
           }
           if (tint && (!record.colored || before?.color !== view.color)) {
             const prior = record.colored;
@@ -472,6 +551,8 @@ export function MapSetViewport(props: Props) {
             if (inst.material !== material) inst.material = material;
           }
         }
+        setMaxHeight(max);
+        syncRooms(members, tool);
         syncLinks(members, links, tool);
         if (!dragging && gizmos) {
           let next: Attachment | null = null;
@@ -480,12 +561,16 @@ export function MapSetViewport(props: Props) {
             if (record?.root.enabled && !record.view?.locked && record.instances.size > 0) {
               next = { entity: record.root, mode: tool, selection: selected };
             }
-          } else if (canEdit && tool !== "link" && tool !== "route" && selected?.kind === "link" && selected.end) {
+          } else if (canEdit && tool === "move" && selected?.kind === "room") {
+            const entity = roomNodes.get(`${selected.entryId}:${selected.roomId}`);
+            if (entity?.enabled) next = { entity, mode: "move", selection: selected };
+          } else if (canEdit && tool !== "link" && tool !== "route" && tool !== "room" && selected?.kind === "link" && selected.end) {
             const entity = linkNodes.get(selected.linkId)?.[selected.end];
             if (entity?.enabled) next = { entity, mode: "move", selection: { ...selected, end: selected.end } };
           }
           if (attached?.entity !== next?.entity || attached?.mode !== next?.mode) {
             if (attached) gizmos[attached.mode].detach();
+            for (const axis of ["y", "xy", "yz", "xyz"] as const) move.enableShape(axis, next?.selection.kind !== "room");
             if (next) gizmos[next.mode].attach(next.entity);
             attached = next;
           }
@@ -518,14 +603,15 @@ export function MapSetViewport(props: Props) {
           const id = hit instanceof pc.MeshInstance ? hits.get(hit) : undefined;
           const end = hit instanceof pc.MeshInstance ? linkHits.get(hit) : undefined;
           const tool = current.current.tool;
-          if (tool === "route" || tool === "link") {
-            if ((tool === "link" && !current.current.canEdit) || id === undefined) return;
+          const room = hit instanceof pc.MeshInstance ? roomHits.get(hit) : undefined;
+          if (tool === "route" || tool === "link" || tool === "room") {
+            if ((tool !== "route" && !current.current.canEdit) || id === undefined) return;
             const point = await reader.getWorldPointAsync(x, y);
             if (disposed || !point || current.current.tool !== tool) return;
             const g = playCanvasToBuilding(point);
             current.current.onPick(id, [g.x, g.y, g.z]);
           } else {
-            current.current.onSelect(end ?? (id === undefined ? null : { kind: "entry", entryId: id }));
+            current.current.onSelect(room ?? end ?? (id === undefined ? null : { kind: "entry", entryId: id }));
           }
         } catch {
           if (!disposed) setError("editor3d.mapset.pickError");
@@ -561,6 +647,21 @@ export function MapSetViewport(props: Props) {
         sync();
       }
 
+      function cancelRoomDrag(event: KeyboardEvent | PointerEvent) {
+        if (dragging?.selection.kind !== "room") return;
+        if (event instanceof KeyboardEvent) {
+          if (event.key !== "Escape") return;
+          event.preventDefault();
+        } else {
+          const rect = node!.getBoundingClientRect();
+          if (event.clientX >= rect.left && event.clientX < rect.right &&
+              event.clientY >= rect.top && event.clientY < rect.bottom) return;
+        }
+        cancelDrag(event);
+      }
+
+      window.addEventListener("keydown", cancelRoomDrag, true);
+      window.addEventListener("pointerup", cancelRoomDrag, true);
       node.addEventListener("pointerdown", onDown, true);
       node.addEventListener("pointerup", captureRelease, true);
       node.addEventListener("pointerup", onUp);
@@ -568,6 +669,8 @@ export function MapSetViewport(props: Props) {
       node.addEventListener("lostpointercapture", cancelDrag);
       window.addEventListener("blur", cancelDrag);
       detach = () => {
+        window.removeEventListener("keydown", cancelRoomDrag, true);
+        window.removeEventListener("pointerup", cancelRoomDrag, true);
         node.removeEventListener("pointerdown", onDown, true);
         node.removeEventListener("pointerup", captureRelease, true);
         node.removeEventListener("pointerup", onUp);
@@ -610,6 +713,9 @@ export function MapSetViewport(props: Props) {
       <canvas ref={canvas} className="block h-full w-full touch-none" aria-label={t("editor3d.ui.viewport")} />
       <div className="editor-scene-top">
         <div className="editor-scene-tools">
+          <Slider label={t("editor3d.ui.ceiling")} min={0.5} max={maxHeight} value={height}
+            displayValue={t("editor3d.ui.ceilingMeters", { height: format(height, 2) })}
+            disabled={maxHeight <= 0.5} onChange={setOffset} />
           <Button size="sm" variant="outline" onClick={() => scene.current?.fit()}>{t("editor3d.mapset.fit")}</Button>
         </div>
         {error && <p role="alert" className="editor-panel-error">{t(error)}</p>}

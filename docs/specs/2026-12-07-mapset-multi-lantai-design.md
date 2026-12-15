@@ -216,6 +216,25 @@ uji.
 - **Salin dan tempel** objek atau ruangan antar-anggota satu MapSet memindahkan posisi dan arah lewat pose, jadi benda
   yang sama jatuh di tempat yang sama secara fisik.
 
+### 9.2 POI langsung di susunan peta (permintaan Bagus 15 Des malam, Rencana 6)
+
+POI hanya titik, jadi tidak perlu dibatasi per peta di antarmuka. Objek navigasi (tambalan, penghalang) tetap
+disunting per anggota, karena area jalan dihitung dari mesh masing-masing.
+
+- Di susunan peta, admin menambah, menggeser, mengganti nama, dan menghapus POI semua anggota. Semua pengguna bisa
+  memilih dan melihatnya. Mode sunting anggota tetap bisa menyunting POI seperti sebelumnya.
+- **Kepemilikan:** POI baru disimpan di anggota yang mesh-nya diklik, dalam G anggota itu. Menggeser POI tidak pernah
+  memindahkannya ke anggota lain. Model data dan API tidak berubah.
+- Angka posisi yang tampil di susunan peta adalah M. Konversi ke G memakai pose yang sedang TAMPIL, termasuk draf pose,
+  karena pengguna menunjuk titik di mesh yang terlihat.
+- **Nama** unik per anggota (aturan server). Nama yang sama di anggota berbeda boleh, dan `/nav/` sudah membedakannya
+  dengan label anggota.
+- **Terbitkan POI:** satu tombol menerbitkan semua anggota yang POI-nya berbeda dari yang terbit, satu per satu lewat
+  `publish-graph` yang ada. Anggota dengan bake basi atau sumber `scan` dilewati dengan alasan dan tombol ke mode
+  sunting. Kegagalan satu anggota tidak menghentikan yang lain, dan hasil tiap anggota ditampilkan.
+- **Undo dan redo** berlaku untuk POI saja, memakai perintah yang sama dengan editor area.
+- **Potong plafon** ada di susunan peta, dihitung dari lantai masing-masing anggota, dengan bawaan 2,3 m.
+
 ## 10. Layanan multi-peta dan kontrak v2
 
 - Server memilih target layanan dari konfigurasi. `EUTOPOS_MAPSET` (slug) didahulukan dari `EUTOPOS_AREA`. Tanpa
@@ -331,6 +350,7 @@ Empat rencana berurutan. Masing-masing bisa diuji sendiri.
 4. **Klien `/nav/`:** endpoint v2, petunjuk anggota, tombol pindah lantai, saringan lantai (bagian 12).
 5. **Editor satu pintu:** uji rute lintas anggota, dan menyunting POI dan area jalan semua anggota dari editor MapSet
    (bagian 9.1). Penyimpanan tetap per area.
+6. **POI di susunan peta:** sunting POI semua anggota, satu tombol terbit, dan potong plafon (bagian 9.2).
 
 **Bukti penerimaan:**
 

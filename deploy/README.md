@@ -108,7 +108,7 @@ Bobot model (MegaLoc 915 MB, ALIKED, LightGlue) diunduh saat pertama menyala dan
 
 ### Lokalisasi MapSet (opsional)
 
-Area jalan dan objek tiap anggota bisa disunting langsung dari editor MapSet. Masalah gabungan serta uji rute lintas peta dapat diperiksa di sana sebelum mode MapSet dinyalakan.
+Admin bisa menyunting dan menerbitkan POI semua anggota dari susunan peta. Gunakan mode sunting anggota untuk tambalan dan penghalang. Masalah gabungan serta uji rute lintas peta dapat diperiksa di sana sebelum mode MapSet dinyalakan.
 
 1. Siapkan MapSet dengan slug unik di antara semua gedung dan anggota dengan peta terbit,
    penyelarasan serta pose yang berlaku. Di `deploy/.env`, isi `EUTOPOS_MAPSET` dengan slug.
