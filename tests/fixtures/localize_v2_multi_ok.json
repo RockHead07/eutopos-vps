@@ -1,0 +1,129 @@
+{
+  "contract_version": 2,
+  "status": "ok",
+  "reason": null,
+  "alignment": {
+    "yaw_deg": 35.0,
+    "translation": [
+      1.0,
+      2.0,
+      3.0
+    ]
+  },
+  "frames_agreeing": 3,
+  "frames_total": 3,
+  "view_spread_deg": 0.0,
+  "view_diverse": false,
+  "frames": [
+    {
+      "status": "ok",
+      "inliers": 300,
+      "inlier_ratio": 0.6,
+      "pose_building": {
+        "position": [
+          0.0,
+          0.0,
+          1.3
+        ],
+        "rotation_xyzw": [
+          -0.707107,
+          0.0,
+          0.0,
+          0.707107
+        ]
+      }
+    },
+    {
+      "status": "ok",
+      "inliers": 300,
+      "inlier_ratio": 0.6,
+      "pose_building": {
+        "position": [
+          1.0,
+          -0.0,
+          1.3
+        ],
+        "rotation_xyzw": [
+          -0.707107,
+          0.0,
+          0.0,
+          0.707107
+        ]
+      }
+    },
+    {
+      "status": "ok",
+      "inliers": 300,
+      "inlier_ratio": 0.6,
+      "pose_building": {
+        "position": [
+          2.0,
+          -0.0,
+          1.3
+        ],
+        "rotation_xyzw": [
+          -0.707107,
+          0.0,
+          0.0,
+          0.707107
+        ]
+      }
+    }
+  ],
+  "inliers": 300,
+  "correspondences": 500,
+  "inlier_ratio": 0.6,
+  "reprojection_error_px_median": null,
+  "retrieval_top1": null,
+  "ambiguous": false,
+  "intrinsics_source": "map",
+  "pose_model": {
+    "position": [
+      -1.0,
+      2.0,
+      -1.7
+    ],
+    "rotation_xyzw": [
+      -0.5,
+      0.5,
+      -0.5,
+      0.5
+    ]
+  },
+  "pose_building": {
+    "position": [
+      0.0,
+      0.0,
+      1.3
+    ],
+    "rotation_xyzw": [
+      -0.707107,
+      0.0,
+      0.0,
+      0.707107
+    ]
+  },
+  "area_id": "member",
+  "map_version": 1,
+  "t_s": {
+    "match": 0.024,
+    "prep": 0.003,
+    "global": 0.006,
+    "local": 0.009,
+    "total": 0.0
+  },
+  "map_set": "test-set",
+  "map_set_revision": "abcdef123456",
+  "candidates": [
+    {
+      "area_id": "origin",
+      "status": "ok",
+      "inliers": 250
+    },
+    {
+      "area_id": "member",
+      "status": "ok",
+      "inliers": 900
+    }
+  ]
+}

@@ -31,6 +31,7 @@ services:
     environment:
       DATABASE_URL: postgresql+psycopg://eutopos:${POSTGRES_PASSWORD}@db:5432/eutopos
       EUTOPOS_AREA: ${EUTOPOS_AREA:-demo}
+      EUTOPOS_MAPSET: ${EUTOPOS_MAPSET:-}
       EUTOPOS_DEVICE: cpu
       EUTOPOS_THREADS: ${EUTOPOS_THREADS:-0}
       EUTOPOS_GLOBAL_RESIZE: ${EUTOPOS_GLOBAL_RESIZE:-512}

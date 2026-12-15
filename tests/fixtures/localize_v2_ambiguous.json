@@ -1,0 +1,40 @@
+{
+  "contract_version": 2,
+  "status": "failed",
+  "inliers": 99,
+  "correspondences": 500,
+  "inlier_ratio": 0.198,
+  "reprojection_error_px_median": null,
+  "retrieval_top1": null,
+  "ambiguous": false,
+  "prior_used": false,
+  "outside_prior": false,
+  "deep_search": false,
+  "intrinsics_source": "map",
+  "pose_model": null,
+  "pose_building": null,
+  "area_id": null,
+  "map_version": null,
+  "t_s": {
+    "match": 0.008,
+    "prep": 0.001,
+    "global": 0.002,
+    "local": 0.003,
+    "total": 0.0
+  },
+  "map_set": "test-set",
+  "map_set_revision": "abcdef123456",
+  "reason": "ambiguous_member",
+  "candidates": [
+    {
+      "area_id": "origin",
+      "status": "ok",
+      "inliers": 99
+    },
+    {
+      "area_id": "member",
+      "status": "ok",
+      "inliers": 50
+    }
+  ]
+}

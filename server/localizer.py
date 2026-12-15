@@ -10,8 +10,10 @@ hloc.localize_sfm.main(): saat PnP gagal, fungsi itu menulis pose foto peta tera
 melaporkan gagal (docs/multi-map-localization-research.md).
 """
 
+import copy
 import json
 import math
+import threading
 import time
 from collections import defaultdict
 from dataclasses import dataclass, field
@@ -203,6 +205,56 @@ class Result:
             self.inlier_ratio = compute_inlier_ratio(self.inliers, self.correspondences)
 
 
+@dataclass(frozen=True)
+class QueryFeatures:
+    global_desc: np.ndarray
+    keypoints: np.ndarray
+    descriptors: np.ndarray
+    size: np.ndarray
+    t: dict[str, float]
+
+
+def _load_model(pkg, conf, device):
+    return dynamic_load(pkg, conf["model"]["name"])(conf["model"]).eval().to(device)
+
+
+class ModelPool:
+    """Muat model saat dibutuhkan, termasuk saat dua pemuat peta berjalan bersamaan."""
+
+    def __init__(self, device: str, *, max_kp: int, loader=None):
+        self.dev = torch.device(device)
+        self.max_kp = max_kp
+        self._loader = loader
+        self._models = {}
+        self._lock = threading.Lock()
+
+    def _get(self, key, pkg, conf):
+        with self._lock:
+            if key not in self._models:
+                if key == "megaloc":
+                    trust_megaloc_hub_repo()
+                self._models[key] = (
+                    self._loader(pkg, conf) if self._loader else _load_model(pkg, conf, self.dev)
+                )
+            return self._models[key]
+
+    @property
+    def megaloc(self):
+        return self._get("megaloc", extractors, MEGALOC)
+
+    @property
+    def lightglue(self):
+        return self._get("lightglue", matchers, LIGHTGLUE)
+
+    def aliked(self, detection_threshold: float):
+        model = {
+            **ALIKED["model"],
+            "max_num_keypoints": self.max_kp,
+            "detection_threshold": detection_threshold,
+        }
+        return self._get(detection_threshold, extractors, {**ALIKED, "model": model})
+
+
 class Localizer:
     def __init__(
         self,
@@ -214,6 +266,7 @@ class Localizer:
         k: int = 5,
         device: str = "cpu",
         min_inliers: int = 0,
+        models: ModelPool | None = None,
         align_source=None,  # callable -> dict | None, mis. alignment.DbAlign(...).get
     ):
         self.dev = torch.device(device)
@@ -225,19 +278,15 @@ class Localizer:
 
         run_dir = map_dir / f"kp{max_kp}-r{resize}"
         self.detection_threshold = map_detection_threshold(run_dir)
-        aliked = {
-            **ALIKED,
-            "model": {
-                **ALIKED["model"],
-                "max_num_keypoints": max_kp,
-                "detection_threshold": self.detection_threshold,
-            },
-        }
+        self.feature_key = (max_kp, resize, global_resize, self.detection_threshold)
         t0 = time.perf_counter()
-        trust_megaloc_hub_repo()
-        self.megaloc = self._load(extractors, MEGALOC)
-        self.aliked = self._load(extractors, aliked)
-        self.lightglue = self._load(matchers, LIGHTGLUE)
+        if models is None:
+            models = ModelPool(device, max_kp=max_kp, loader=self._load)
+        if models.max_kp != max_kp or models.dev != self.dev:
+            raise ValueError("model pool and map configuration differ")
+        self.megaloc = models.megaloc
+        self.aliked = models.aliked(self.detection_threshold)
+        self.lightglue = models.lightglue
         self.t_load_models = time.perf_counter() - t0
 
         t0 = time.perf_counter()
@@ -260,7 +309,12 @@ class Localizer:
         return self._align.get()
 
     def _load(self, pkg, conf):
-        return dynamic_load(pkg, conf["model"]["name"])(conf["model"]).eval().to(self.dev)
+        return _load_model(pkg, conf, self.dev)
+
+    def with_align(self, align: dict) -> "Localizer":
+        frozen = copy.copy(self)
+        frozen._align_source = lambda: align
+        return frozen
 
     def _load_db(self, local_h5: Path, global_h5: Path):
         db = {}
@@ -545,6 +599,13 @@ class Localizer:
         """Lokalisasi beberapa frame sekaligus: MegaLoc digabung per ukuran, ALIKED per foto."""
         if len(images) != len(cameras):
             raise ValueError("jumlah gambar dan kamera harus sama")
+        return [
+            self.localize_query(q, camera, prior_xy=prior_xy, prior_radius_m=prior_radius_m)
+            for q, camera in zip(self.extract(images), cameras, strict=True)
+        ]
+
+    @torch.inference_mode()
+    def extract(self, images: list[np.ndarray]) -> list[QueryFeatures]:
         if not images:
             return []
 
@@ -586,21 +647,31 @@ class Localizer:
             q_descs[i] = half(pred["descriptors"][0].cpu().numpy())
         local_per = (time.perf_counter() - t0) / n
 
-        results = []
-        for i in range(n):
-            results.append(
-                self._localize_from_features(
-                    descs[i],
-                    kps[i],
-                    q_descs[i],
-                    sizes[i],
-                    cameras[i],
-                    t_init={"prep": prep_per, "global": global_per, "local": local_per},
-                    prior_xy=prior_xy,
-                    prior_radius_m=prior_radius_m,
-                )
+        return [
+            QueryFeatures(
+                descs[i],
+                kps[i],
+                q_descs[i],
+                sizes[i],
+                {"prep": prep_per, "global": global_per, "local": local_per},
             )
-        return results
+            for i in range(n)
+        ]
+
+    @torch.inference_mode()
+    def localize_query(
+        self, q: QueryFeatures, camera: pycolmap.Camera, *, prior_xy=None, prior_radius_m=None
+    ) -> Result:
+        return self._localize_from_features(
+            q.global_desc,
+            q.keypoints,
+            q.descriptors,
+            q.size,
+            camera,
+            t_init=q.t,
+            prior_xy=prior_xy,
+            prior_radius_m=prior_radius_m,
+        )
 
     @torch.inference_mode()
     def localize_features(self, frame: "MapFrame") -> Result:

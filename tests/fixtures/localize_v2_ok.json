@@ -1,0 +1,64 @@
+{
+  "contract_version": 2,
+  "status": "ok",
+  "inliers": 400,
+  "correspondences": 500,
+  "inlier_ratio": 0.8,
+  "reprojection_error_px_median": null,
+  "retrieval_top1": null,
+  "ambiguous": false,
+  "prior_used": false,
+  "outside_prior": false,
+  "deep_search": false,
+  "intrinsics_source": "map",
+  "pose_model": {
+    "position": [
+      1.0,
+      0.0,
+      0.0
+    ],
+    "rotation_xyzw": [
+      -0.0,
+      -0.0,
+      -0.0,
+      1.0
+    ]
+  },
+  "pose_building": {
+    "position": [
+      2.0,
+      2.0,
+      3.0
+    ],
+    "rotation_xyzw": [
+      0.0,
+      0.0,
+      0.707107,
+      0.707107
+    ]
+  },
+  "area_id": "member",
+  "map_version": 1,
+  "t_s": {
+    "match": 0.008,
+    "prep": 0.001,
+    "global": 0.002,
+    "local": 0.003,
+    "total": 0.0
+  },
+  "map_set": "test-set",
+  "map_set_revision": "abcdef123456",
+  "reason": null,
+  "candidates": [
+    {
+      "area_id": "origin",
+      "status": "ok",
+      "inliers": 92
+    },
+    {
+      "area_id": "member",
+      "status": "ok",
+      "inliers": 400
+    }
+  ]
+}

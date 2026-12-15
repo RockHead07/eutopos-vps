@@ -7,3 +7,4 @@ Berkas contoh bersama di tests/fixtures/ diubah bersamaan, dan eutopos-mobile me
 """
 
 CONTRACT_VERSION = 1
+MAPSET_CONTRACT_VERSION = 2
