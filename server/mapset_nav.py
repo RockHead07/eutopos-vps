@@ -2,19 +2,21 @@
 
 import hashlib
 import json
+import logging
 import math
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
 from sqlmodel import Session
 
-from server import area_api, mapset_grid, mapset_localize, nav_api, walkable
+from server import area_api, mapset_grid, mapset_localize, nav_api, navgraph, occluder, walkable
 from server.contract import MAPSET_CONTRACT_VERSION
 from server.db import DB, MapVersion, NavBake, PublishedGraph
 from server.mapset_grid import NavMember
 from server.mapset_serving import ServedSet
 
+log = logging.getLogger("eutopos")
 router = APIRouter(prefix="/v2")
 
 
@@ -191,3 +193,23 @@ def get_nav(
     if nav_api._etag_matches(request.headers.get("if-none-match"), etag):
         return Response(status_code=304, headers=headers)
     return JSONResponse(payload, headers=headers)
+
+
+@router.get("/occluder.bin")
+def get_occluder(
+    area_id: str,
+    request: Request,
+    served: Annotated[ServedSet, Depends(mapset_localize._ready)],
+    s: DB,
+) -> Response:
+    """EOCC milik satu anggota MapSet dalam kerangka G anggota tersebut."""
+    member = next((m for m in served.members if m.plan.area_id == area_id), None)
+    if member is None:
+        raise HTTPException(404, "area is not a served map set member")
+    path = area_api.version_mesh(s.get(MapVersion, member.plan.version_id), check_root=False)
+    try:
+        payload = occluder.occluder_for_mesh(s, area_id, path)
+    except (OSError, ValueError):
+        log.warning("mesh penghalang anggota %s tidak tersedia", area_id, exc_info=True)
+        payload = None
+    return navgraph.occluder_response(request, payload)

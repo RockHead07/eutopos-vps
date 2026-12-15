@@ -282,3 +282,90 @@ def test_nav_fixture_matches_server_response(nav_env):
     r = nav_client.get("/v2/nav")
     assert r.status_code == 200
     assert r.json() == json.loads((FIXTURES / "nav_v2_response.json").read_text(encoding="utf-8"))
+
+
+def test_occluder_uses_member_version(nav_env, tmp_path):
+    from server import occluder
+    from tests.test_mapset_api import add_version
+    from tests.test_occluder import write_occluder_mesh
+
+    nav_client, api, admin_client, _ = nav_env
+    # Versi v1 pada app.state adalah 1, sedangkan anggota melayani versi 2 dengan mesh berbeda.
+    api.state.map_version = 1
+    v1_dir = tmp_path / "member"
+    v2_dir = tmp_path / "member-v2"
+    v2_dir.mkdir()
+    write_occluder_mesh(v1_dir, offset=0.0)
+    write_occluder_mesh(v2_dir, offset=5.0)
+    with Session(admin_client.engine) as s:
+        v2 = add_version(s, "member", version=2, status="candidate")
+        v2.path = str(v2_dir)
+        s.add(v2)
+        s.commit()
+        v2_id = v2.id
+
+    updated = tuple(
+        replace(m, plan=replace(m.plan, version_id=v2_id, map_version=2, path=v2_dir))
+        if m.plan.area_id == "member"
+        else m
+        for m in api.state.map_set.members
+    )
+    api.state.map_set = replace(api.state.map_set, members=updated)
+
+    r = nav_client.get(
+        "/v2/occluder.bin", params={"area_id": "member"}, headers={"Accept-Encoding": "identity"}
+    )
+    assert r.status_code == 200
+    assert r.headers["content-type"] == "application/octet-stream"
+    decoded = occluder.decode_eocc(r.content)
+    assert decoded.positions[:, 0].min() == pytest.approx(5.0, abs=0.05)
+
+    # Pastikan /v2/nav juga melaporkan occluder=True untuk anggota ini.
+    members = {m["area_id"]: m for m in nav_client.get("/v2/nav").json()["members"]}
+    assert members["member"]["occluder"] is True
+    assert members["member"]["map_version"] == 2
+
+
+def test_occluder_etag_and_gzip(nav_env, tmp_path):
+    import gzip
+    from hashlib import sha256
+
+    from tests.test_occluder import write_occluder_mesh
+
+    nav_client, _, _, _ = nav_env
+    write_occluder_mesh(tmp_path / "member", offset=1.0)
+    with nav_client.stream(
+        "GET", "/v2/occluder.bin", params={"area_id": "member"}, headers={"Accept-Encoding": "gzip"}
+    ) as r:
+        assert r.status_code == 200
+        assert r.headers["content-encoding"] == "gzip"
+        assert r.headers["vary"] == "Accept-Encoding"
+        raw = gzip.decompress(b"".join(r.iter_raw()))
+        etag = r.headers["etag"]
+        assert etag == f'"{sha256(raw).hexdigest()}"'
+    r = nav_client.get(
+        "/v2/occluder.bin", params={"area_id": "member"}, headers={"Accept-Encoding": "gzip;q=0"}
+    )
+    assert r.status_code == 200 and r.content == raw
+    assert "content-encoding" not in r.headers and r.headers["etag"] == etag
+    r = nav_client.get(
+        "/v2/occluder.bin", params={"area_id": "member"}, headers={"If-None-Match": f"W/{etag}"}
+    )
+    assert r.status_code == 304 and r.content == b""
+    assert r.headers["etag"] == etag and r.headers["vary"] == "Accept-Encoding"
+
+
+def test_occluder_rejects_area_outside_set(nav_env):
+    nav_client, _, _, _ = nav_env
+    r = nav_client.get("/v2/occluder.bin", params={"area_id": "outside"})
+    assert r.status_code == 404
+    assert r.json()["detail"] == "area is not a served map set member"
+
+
+def test_occluder_without_mesh_is_404(nav_env):
+    nav_client, _, _, _ = nav_env
+    r = nav_client.get("/v2/occluder.bin", params={"area_id": "member"})
+    assert r.status_code == 404
+    assert r.json()["detail"] == "occluder not available"
+    members = {m["area_id"]: m for m in nav_client.get("/v2/nav").json()["members"]}
+    assert members["member"]["occluder"] is False
