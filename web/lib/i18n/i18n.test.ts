@@ -24,3 +24,29 @@ test("editor catalogs have the same keys and interpolation parameters", () => {
 test("editor labels differ by locale except shared technical labels", () => {
   assert.deepEqual(editorKeys(en).filter((key) => id[key] === en[key]), sharedLabels.toSorted());
 });
+
+const fallbackKeys = [
+  "arNav.fallback.title",
+  "arNav.fallback.body",
+  "arNav.fallback.stepChrome",
+  "arNav.fallback.stepCamera",
+  "arNav.fallback.retry",
+  "arNav.fallback.stillUnsupported",
+  "arNav.fallback.ios",
+];
+
+test("arNav fallback keys exist in both locales with matching interpolation parameters", () => {
+  const placeholders = (text: string) => [...text.matchAll(/\{(\w+)\}/g)].map((match) => match[1]).sort();
+  const idMap = id as Record<string, string>;
+  const enMap = en as Record<string, string>;
+  const idFallback = Object.keys(idMap).filter((key) => key.startsWith("arNav.fallback.")).sort();
+  const enFallback = Object.keys(enMap).filter((key) => key.startsWith("arNav.fallback.")).sort();
+
+  assert.deepEqual(idFallback, fallbackKeys.toSorted());
+  assert.deepEqual(enFallback, fallbackKeys.toSorted());
+  for (const key of fallbackKeys) {
+    assert.ok(idMap[key]?.trim() && enMap[key]?.trim(), key);
+    assert.deepEqual(placeholders(idMap[key]), placeholders(enMap[key]), key);
+    assert.notEqual(idMap[key], enMap[key], key);
+  }
+});

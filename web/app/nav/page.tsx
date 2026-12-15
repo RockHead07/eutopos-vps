@@ -6,8 +6,10 @@
 // untuk memeriksa pin, chevron, dan minimap dengan peta dan rute asli; previewFrom=<nama POI> memilih titik kamera.
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { UnsupportedDeviceScreen } from "@/components/nav/UnsupportedDeviceScreen";
 import { useT } from "@/lib/i18n";
 import type { NavGraph, NavSession, NavState, NavTarget } from "@/lib/navar/session";
+import { type ArSupport, checkWebXrArSupport } from "@/lib/navcore/support";
 import { NavLogPanel } from "./log-panel";
 
 type Loaded = { graph: NavGraph; targets: NavTarget[] } | "error" | null;
@@ -24,6 +26,9 @@ function targetsOf(graph: NavGraph): NavTarget[] {
 
 export default function NavPage() {
   const t = useT();
+  const [arSupport, setArSupport] = useState<ArSupport>("checking");
+  const [retrying, setRetrying] = useState(false);
+  const [retryAttempted, setRetryAttempted] = useState(false);
   const [loaded, setLoaded] = useState<Loaded>(null);
   const [target, setTarget] = useState<NavTarget | null>(null);
   const [nav, setNav] = useState<NavState | null>(null);
@@ -42,15 +47,30 @@ export default function NavPage() {
   const [debugMessage, setDebugMessage] = useState("");
 
   useEffect(() => {
+    let cancelled = false;
     const query = new URLSearchParams(window.location.search);
-    setPreviewEnabled(query.get("preview") === "1");
+    const preview = query.get("preview") === "1";
+    setPreviewEnabled(preview);
     setPreviewFromName(query.get("previewFrom"));
     setShowLog(query.get("log") === "1");
     setDebug((current) => ({ ...current, occluderView: query.get("occluder") === "debug" }));
+
+    if (preview) {
+      setArSupport("supported");
+    } else {
+      const xr = (navigator as Navigator & { xr?: XRSystem }).xr;
+      void checkWebXrArSupport(xr).then((result) => {
+        if (!cancelled) setArSupport(result);
+      });
+    }
+    return () => {
+      cancelled = true;
+    };
   }, []);
   const sessionRef = useRef<NavSession | null>(null);
 
   useEffect(() => {
+    if (arSupport !== "supported") return;
     let cancelled = false;
     fetch("/navgraph")
       .then((response) => (response.ok ? response.json() : Promise.reject(new Error(String(response.status)))))
@@ -63,7 +83,7 @@ export default function NavPage() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [arSupport]);
 
   // Satu sesi PlayCanvas per tujuan. Modul AR dimuat dinamis supaya build statis tidak menyentuh WebGL atau WebXR.
   useEffect(() => {
@@ -120,8 +140,41 @@ export default function NavPage() {
     </Button>
   );
 
+  const recheckSupport = async () => {
+    if (retrying) return;
+    setRetrying(true);
+    const xr = (navigator as Navigator & { xr?: XRSystem }).xr;
+    const result = await checkWebXrArSupport(xr);
+    setRetrying(false);
+    if (result === "supported") {
+      setArSupport("supported");
+    } else {
+      setRetryAttempted(true);
+    }
+  };
+
+  if (arSupport === "checking") {
+    return (
+      <div role="main" className="dark flex min-h-dvh w-full items-center justify-center bg-background p-6 text-foreground">
+        <p className="text-sm text-muted-foreground" role="status">{t("arNav.checking")}</p>
+      </div>
+    );
+  }
+
+  if (arSupport === "unsupported") {
+    return (
+      <div role="main" className="dark min-h-dvh w-full bg-background text-foreground">
+        <UnsupportedDeviceScreen
+          checking={retrying}
+          retryAttempted={retryAttempted}
+          onRetry={() => void recheckSupport()}
+        />
+      </div>
+    );
+  }
+
   return (
-    <>
+    <div role="main" className="dark min-h-dvh w-full bg-background text-foreground">
       {/* Kanvas baru per tujuan: PlayCanvas yang dihancurkan tidak memakai ulang konteks WebGL lamanya. */}
       <canvas key={target?.name ?? "none"} ref={canvasRef} aria-hidden="true"
         className="pointer-events-none fixed inset-0 h-full w-full" />
@@ -223,6 +276,6 @@ export default function NavPage() {
           <NavLogPanel entries={logEntries} version={logVersion} title={t("arNav.logTitle")} className="mt-3 max-h-[60vh]" />
         )}
       </div>
-    </>
+    </div>
   );
 }

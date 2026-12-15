@@ -1245,6 +1245,14 @@ export const en = {
   "arNav.debugOccluderView": "Show occluder",
   "arNav.debugPoint": "Ground truth point",
   "arNav.debugGroundTruth": "I am standing at this point",
+  // Fallback screen for unsupported devices (/nav/)
+  "arNav.fallback.title": "AR navigation is not available in this browser",
+  "arNav.fallback.body": "AR navigation currently runs only in Google Chrome on Android phones that support ARCore.",
+  "arNav.fallback.stepChrome": "Open this link in Google Chrome on an Android phone.",
+  "arNav.fallback.stepCamera": "Allow camera access when asked.",
+  "arNav.fallback.retry": "Check again",
+  "arNav.fallback.stillUnsupported": "This browser still does not support AR.",
+  "arNav.fallback.ios": "iPhone and iPad are not supported yet.",
 } as const;
 
 export type TranslationKey = keyof typeof en;
