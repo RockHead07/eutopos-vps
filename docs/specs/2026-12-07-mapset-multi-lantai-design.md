@@ -1,6 +1,9 @@
 # MapSet: beberapa peta lantai dalam satu kerangka gedung (desain)
 
-Tanggal: 7 Desember 2026. Status: draf, menunggu persetujuan Bagus.
+Tanggal: 7 Desember 2026. Status: Rencana 1 dan 2 selesai dan sudah di `main`.
+**Revisi 15 Des 2026** (pendekatan disetujui Bagus): bagian 10 (cara memilih anggota), bagian 11 (rute memakai grid
+gabungan per lantai, bukan portal), bagian 12, dan bagian 15. Dasar revisi: arahan pembimbing 9 Des (tangga
+dikecualikan demi keselamatan, pindah lantai lewat tombol) dan pengukuran di bagian 19.
 Dasar: `main` `cc9a3f8`. Rujukan riset: `docs/multi-map-localization-research.md` (prinsip 1 sampai 11 dan
 bagian 5), ditambah riset REA atas SDK MultiSet 7 Des (bagian 13).
 
@@ -25,10 +28,10 @@ sesi tumpang tindih, seperti MultiSet. Pendekatan A (MapSet ala MultiSet) dipili
    diputar dengan gizmo. Ada penanda "belum disimpan", Simpan, Reset, dan riwayat yang bisa dikembalikan.
 4. Lokalisasi multi-peta: satu layanan untuk semua anggota. Jawabannya pose di kerangka MapSet plus area yang
    cocok.
-5. Navigasi lintas lantai. Area jalan tiap anggota disambung dengan objek Penghubung (tangga, lift) yang ditaruh
-   di editor MapSet.
-6. Klien web `/nav/` memakai layanan MapSet: mengirim petunjuk area terakhir dan tinggi, merutekan lintas lantai,
-   dan menampilkan label lantai.
+5. Navigasi di seluruh anggota. Area jalan anggota selantai digabung menjadi satu grid. Pindah lantai dilakukan
+   pengguna lewat tombol, rute tidak melewati tangga (revisi 15 Des).
+6. Klien web `/nav/` memakai layanan MapSet: mengirim petunjuk area terakhir, merutekan di grid gabungan lantai aktif,
+   dan menampilkan label lantai beserta tombol pindah lantai.
 
 **Bukan tujuan (putaran ini)**
 
@@ -176,7 +179,8 @@ uji.
 - **Penghubung:** alat "Tambah penghubung", klik ujung A di mesh satu anggota lalu ujung B di anggota lain. Bisa
   dipindah dengan gizmo, diberi nama, jenis, dan arah. Panel Masalah menandai ujung yang tidak berada di sel area
   jalan areanya (toleransi tarik 0,5 m).
-- **Uji rute lintas lantai:** pilih titik awal dan ruangan tujuan di anggota mana pun, tampilkan jalurnya.
+- **Uji rute lintas anggota** (Rencana 3B): pilih titik awal dan ruangan tujuan di anggota mana pun yang selantai,
+  tampilkan jalurnya di grid gabungan.
 - **Editor area:** bila area itu anggota MapSet, tampilkan pita pemberitahuan dengan tautan ke MapSet, dan
   tombol kalibrasi atau terbit yang diblokir aturan bagian 6 menjelaskan alasannya.
 - Pose dan penghubung berlaku untuk layanan setelah diterapkan atau disimpan. Tidak ada langkah terbit terpisah
@@ -190,55 +194,50 @@ uji.
   area. Sesuai aturan kontrak, mode MapSet dilayani endpoint baru `/v2/localize`, `/v2/localize-multi`,
   `/v2/nav`, dan `/v2/occluder.bin`, dengan `CONTRACT_VERSION = 2`. Endpoint v1 tetap ada dan dalam mode MapSet
   melayani area induk saja, sehingga APK lama tetap bekerja di lantai induk.
-- Mode MapSet memuat localizer semua anggota. Cara memuat (sekaligus atau sesuai permintaan dengan cache)
-  ditentukan hasil pengukuran rencana 3. Batas awal 4 anggota.
-- **Petunjuk:** `/v2/localize` dan `/v2/localize-multi` menerima `hint_area_id` dan `prior_z` (opsional).
-  `/v2/localize` juga menerima `prior_x`, `prior_y`, `prior_radius_m` seperti v1, dibaca di M. `/localize-multi`
-  v1 tidak punya prior, dan v2 tidak menambahkan prior XY.
-- **Urutan kandidat:**
-  1. `hint_area_id` kalau ada
-  2. kalau ada prior: anggota yang kotak batasnya (di M, plus margin radius) memuat prior, diurutkan menurut
-     kedekatan `prior_z` dengan `floor_z` anggota
-  3. tanpa petunjuk: urutkan menurut skor retrieval global terbaik per anggota
-- Coba PnP di kandidat pertama. Kalau tidak lolos gerbang mutu yang sudah ada, coba kandidat kedua (maksimal 2).
-  Kalau petunjuk dipakai dan semua gagal, ulangi sekali tanpa petunjuk (gagal terbuka, prinsip 3).
-- **Multi-frame:** semua frame dalam satu permintaan dilokalisasi ke anggota yang sama. Anggota dicoba menurut
-  urutan di atas, dan konsensus 4-DoF dijalankan per anggota. Hasil dari anggota berbeda tidak dicampur.
+- Mode MapSet memuat localizer anggota yang sehat, paling banyak 8. Model fitur (MegaLoc, ALIKED, LightGlue)
+  dimuat sekali dan dipakai bersama. Data peta (titik kunci dan deskriptor) tetap per anggota.
+- **Anggota sehat:** `freshness` bernilai `ok` atau `reference_changed` (peringatan, keputusan K1) dan berkas petanya
+  bisa dimuat. Anggota lain dilewati dengan alasan yang tampil di `/health`, dan tidak menghalangi anggota lain.
+- Penyelarasan dan pose tiap anggota dibekukan bersama saat dimuat, lalu ditukar sekaligus saat berubah, jadi tidak
+  pernah ada kombinasi penyelarasan baru dengan pose lama.
+- **Petunjuk:** `/v2/localize` dan `/v2/localize-multi` menerima `hint_area_id` (opsional). `/v2/localize` juga
+  menerima `prior_x`, `prior_y`, `prior_radius_m` seperti v1, dibaca di M. `prior_z` tidak jadi dipakai: lantai dipilih
+  pengguna lewat tombol.
+- **Memilih anggota (revisi 15 Des):** urutan "coba satu, terima yang pertama lolos" DITOLAK oleh pengukuran
+  (bagian 19): peta yang salah sering menjawab `ok` dengan posisi meleset beberapa meter. Aturannya:
+  1. Ekstrak fitur foto sekali.
+  2. Kandidat: 4 anggota berskor retrieval tertinggi. Anggota `hint_area_id` selalu ikut.
+  3. Cocokkan ke SEMUA kandidat. Pemenang = inlier terbanyak di antara yang lolos gerbang mutu.
+  4. Bila ada kandidat lolos lain yang posisinya di M berbeda lebih dari 1,0 m dari pemenang, pemenang wajib punya
+     inlier minimal 2 kali kandidat itu. Kalau tidak, jawabannya gagal dengan alasan `ambiguous_member`.
+- **Multi-frame:** konsensus 4-DoF dijalankan per anggota dan hasil dari anggota berbeda tidak dicampur. Pemenang
+  dipilih dengan aturan yang sama, memakai jumlah inlier frame yang sepakat.
 - **Jawaban:** pose di M, `area_id` dan `map_version` anggota yang cocok, ditambah `map_set` (slug). Log
   `localize_request` mencatat anggota yang dicoba dan yang cocok.
 - **Lompatan antarlantai:** server tidak menolak, karena itu tugas JumpGuard di klien (bagian 12).
 
-## 11. Rute lintas lantai
+## 11. Rute: satu grid per lantai (revisi 15 Des, menggantikan portal antar-grid)
 
-Rute sekarang tidak memakai graf simpul. `/nav/` dan uji rute editor menjalankan A* di grid area jalan terbit
-(`web/lib/navcore/route.ts`, `server/walkable.py`). Graf simpul hanya dipertahankan untuk APK lama. Desain ini
-mengikuti grid.
-
-- **`/v2/nav`** mengembalikan per anggota: `area_id`, `label`, pose `T_M<-G_a`, `floor_z` (di G area dan di M),
-  grid area jalan terbit apa adanya (di G area), dan ruangan (di G area). Ditambah daftar penghubung dengan ujung di
-  G areanya masing-masing dan di M.
-- **Algoritma** (portal antar-grid):
-  1. Ubah titik awal dan tujuan ke G anggota masing-masing.
-  2. Kalau satu anggota, A* grid biasa.
-  3. Kalau beda anggota, cari jalur terpendek di graf kecil yang simpulnya ujung-ujung penghubung. Biaya sisi
-     dalam satu anggota = panjang A* grid antar dua titik itu. Biaya penghubung = panjang 3D dikali
-     `cost_factor`.
-  4. Jalur akhir = potongan A* tiap anggota yang ditransformasi ke M dengan `z = floor_z` anggota, disambung ruas
-     penghubung yang `z`-nya berinterpolasi antara kedua ujung.
-- Algoritma yang sama di Python (uji rute editor) dan TypeScript (`/nav/`), dengan fixture bersama seperti
-  `tests/fixtures/walkable_cases.json`.
-- Ujung penghubung yang tidak berada di sel area jalan (toleransi tarik 0,5 m) dilewati dan dilaporkan.
-- `/v2/occluder.bin` menggabungkan occluder semua anggota setelah ditransformasi.
+- **Lantai** = anggota yang `floor_z`-nya di M (`pose.tz` + `NavBake.floor_z`) berselisih paling besar 1,0 m.
+- **Grid gabungan:** untuk tiap lantai dibuat satu grid di M. Sel bisa dilalui bila pusatnya, dibawa ke G anggota
+  mana pun di lantai itu, jatuh di sel yang bisa dilalui pada grid terbit anggota tersebut. Penyuntingan tetap per area.
+- A* yang ada (`web/lib/navcore/route.ts`, `server/walkable.py`) dipakai apa adanya di atas grid gabungan.
+- **Syarat tersambung:** area jalan dua anggota selantai harus bertumpang tindih. Kalau komponen grid gabungan
+  terputus, itu ditampilkan sebagai masalah, bukan disambung otomatis.
+- **Pindah lantai:** tidak ada rute lewat tangga. Bila tujuan di lantai lain, klien meminta pengguna pindah lantai
+  sendiri lalu menekan tombol, dan lokalisasi dimulai ulang di lantai itu.
+- **`/v2/nav`** mengembalikan per lantai: `floor_id`, label, `floor_z`, grid gabungan, dan tujuan (di M), ditambah
+  daftar anggota dengan posenya. `/v2/occluder.bin` menggabungkan occluder anggota satu lantai.
+- Tabel `nav_link` dan alat Penghubung di editor tetap ada tetapi tidak dibaca perutean.
 
 ## 12. Klien web `/nav/`
 
 - Memakai endpoint v2 bila halaman dibuka dengan MapSet (cara memilihnya, misalnya parameter URL, diserahkan ke
   builder). Tanpa MapSet, perilaku tidak berubah.
-- Kirim `hint_area_id` = `area_id` terakhir yang diterima, dan `prior_z` = tinggi kamera di M menurut pelacakan
-  ARCore sejak koreksi terakhir.
+- Kirim `hint_area_id` = `area_id` terakhir yang diterima, atau anggota lantai yang dipilih lewat tombol.
 - Tampilkan label lantai dari jawaban.
-- Rute memakai algoritma bagian 11. Pita panah dan chevron mengikuti `z` titik jalur, tidak lagi satu `floor_z`
-  global. Di tangga, jalurnya naik atau turun.
+- Rute memakai grid lantai yang sedang aktif (bagian 11), jadi tetap satu `floor_z` per lantai.
+- Tombol pindah lantai mengganti grid, tujuan, dan petunjuk anggota, lalu memulai lokalisasi ulang.
 - JumpGuard: perpindahan `area_id` yang disertai lompatan vertikal lebih dari 1,5 m, tanpa gerak vertikal ARCore
   yang sepadan sejak koreksi terakhir, diperlakukan sebagai lompatan yang perlu bukti tambahan, bukan langsung
   diterima. Angka 1,5 m disetel builder dengan bangku replay.
@@ -276,21 +275,24 @@ Empat rencana berurutan. Masing-masing bisa diuji sendiri.
    pekerjaan registrasi, uji sintetis.
 2. **Editor MapSet:** halaman, hierarchy, gizmo 4-DoF, Simpan/Reset/riwayat, laporan registrasi, penghubung,
    pemberitahuan di editor area.
-3. **Layanan multi-peta:** dibuka dengan pengukuran memori dan latensi dua localizer di host layanan. Lalu mode
-   `EUTOPOS_MAPSET`, endpoint v2, rute portal (Python) dan uji rute lintas lantai di editor.
-4. **Klien `/nav/`:** endpoint v2, petunjuk, rute portal (TypeScript), jalur ber-`z`, JumpGuard lintas lantai.
+3. **Layanan multi-peta** (revisi 15 Des, dipecah dua):
+   - **3A:** mode `EUTOPOS_MAPSET`, model bersama, pemilihan anggota, `/v2/localize`, `/v2/localize-multi`, `/health`.
+   - **3B:** `/v2/nav` dengan grid gabungan per lantai dan `/v2/occluder.bin`.
+4. **Klien `/nav/`:** endpoint v2, petunjuk anggota, tombol pindah lantai, JumpGuard lintas anggota.
+5. **Editor satu pintu:** menyunting POI dan area jalan semua anggota dari editor MapSet (membalik bagian 9, yang
+   menampilkan konten area hanya baca). Penyimpanan tetap per area.
 
 **Bukti penerimaan:**
 
 - **Uji sintetis:** pose acak dengan transformasi 4-DoF diketahui, derau, dan 30% pencilan harus pulih dalam 2 cm
   dan 0,2 derajat.
-- **Fixture rute portal:** dua grid sintetis dengan satu penghubung memberi jalur yang sama di Python dan
-  TypeScript.
+- **Fixture grid gabungan:** dua grid sintetis dengan pose berputar memberi satu jalur yang melintasi sambungan.
 - **Data lapangan lantai 9 dan 10:**
   - registrasi lolos syarat bagian 8
   - frame di zona tangga yang dilokalisasi di kedua peta berselisih paling besar 0,3 m di M (pemeriksaan
     konsistensi, riset 5.1)
-  - satu rute dari lantai 9 ke ruangan di lantai 10 berhasil di `/nav/`
+  - satu rute dari anggota induk ke tujuan di anggota selantai berhasil di `/nav/` tanpa mengganti area
+  - pindah lantai lewat tombol berhasil di `/nav/`
   - APK lama tetap berlokalisasi di lantai induk lewat endpoint v1
 
 ## 16. Diserahkan ke builder
@@ -303,8 +305,7 @@ Empat rencana berurutan. Masing-masing bisa diuji sendiri.
 
 ## 17. Risiko dan hal yang belum diketahui
 
-- Memori GPU per localizer belum diukur. Kalau dua localizer tidak muat, butuh muat sesuai permintaan dengan cache,
-  dengan latensi pertama yang lebih tinggi.
+- Memori GPU per localizer sudah diukur (bagian 19) dan muat di RTX 3070 8 GB dengan model bersama.
 - Tangga sering miskin tekstur, jadi registrasi bisa gagal. Mitigasinya protokol bagian 14 dan penyelarasan
   manual.
 - Mutu gravitasi tiap peta bergantung pada alignment masing-masing. Peringatan kemiringan di bagian 8 butir 5
@@ -334,3 +335,38 @@ pulih, dihitung sebagai celah. Isi tabel berdasar kode di `main` (`269a56b`).
 | 11 | Peran induk dipindah ke area lain | Tidak ada API | Tidak ada API | Hapus dan buat ulang MapSet. Pose bisa dihitung ulang dengan komposisi tanpa registrasi bila kelak dibutuhkan | Ditunda (YAGNI), panggilan Claude |
 | 12 | Versi pensiun yang punya riwayat pose dihapus | Riwayat pose versi itu ikut terhapus | Sama | Tidak perlu. Versi terbit tidak bisa dihapus | Diterima (Ruling Rencana 1) |
 | 13 | Versi anggota berganti, konten dan penghubung di G | Tetap di G | Tetap di G | Benar selama versi baru diselaraskan ke kerangka gedung yang sama. Panel Masalah menandai ujung penghubung di luar area jalan | Asumsi, tercantum di peringatan `origin-version` |
+
+## 19. Pengukuran 15 Des 2026 (dasar revisi)
+
+Dua anggota selantai yang bertumpang tindih di host layanan (RTX 3070, `cuda`). Anggota 1: 661 foto peta. Anggota 2: 261
+foto peta. Foto uji independen: dua sesi pindai lain di zona yang sama, 568 dan 617 foto, tidak membentuk kedua peta.
+
+**Memori GPU (`torch.cuda.memory_allocated`)**
+
+| | Anggota 1 | Anggota 2 |
+| --- | --- | --- |
+| Localizer utuh sekarang | 1.257 MiB | 1.055 MiB |
+| Di antaranya data peta | 335 MiB | 132 MiB |
+
+Sekitar 920 MiB per localizer adalah model yang sama. Pencocokan dan PnP satu foto ke satu anggota: median 0,15 detik
+(fitur sudah diekstrak). Kedua peta memakai ambang deteksi ALIKED yang sama (0,01), tetapi itu tidak dijamin untuk peta
+lama, jadi fitur foto harus diekstrak per ambang yang berbeda.
+
+**Sambungan.** Di zona tumpang tindih, posisi foto yang sama menurut kedua anggota berselisih median 0,13 sampai 0,25 m.
+
+**Peta yang salah menjawab `ok`.** 304 foto milik anggota 1 dijawab `ok` oleh peta anggota 2. 152 di antaranya meleset
+lebih dari 3 m, dengan inlier median 92 (persentil 90: 273), jauh di atas gerbang 50, dan hanya 30% bertanda
+`ambiguous`.
+
+**Aturan pemilihan** pada 344 foto uji yang punya acuan:
+
+| Aturan | Meleset lebih dari 1 m |
+| --- | --- |
+| Induk dulu, terima yang pertama lolos | 46 |
+| Skor retrieval terbaik dulu, terima yang pertama lolos | 20 |
+| Inlier terbanyak dari semua anggota | 12 |
+
+Syarat unggul 2 kali menahan 47 foto tambahan di kedua sesi, hampir semuanya di luar zona yang terpetakan.
+
+**Batas pengukuran:** acuan posisi berasal dari konsensus lokal jawaban berinlier tinggi pada peta yang sama, bukan
+meteran. Angkanya sah untuk membandingkan aturan, bukan sebagai klaim akurasi.
