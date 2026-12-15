@@ -746,8 +746,8 @@ export const mapsetApi = {
     method: "PUT", body: JSON.stringify({ ...pose, revision }),
   }),
   poses: (entryId: number) => call<MapSetPose[]>(`${mapsetEntry(entryId)}/poses`),
-  assets: (entryId: number, signal: AbortSignal) =>
-    call<MapSetAssets>(`${mapsetEntry(entryId)}/assets`, { signal }),
+  assets: (entryId: number, signal?: AbortSignal) =>
+    call<MapSetAssets>(`${mapsetEntry(entryId)}/assets`, signal ? { signal } : undefined),
   meshUrl: (entryId: number, versionId: number, sha: string) =>
     `${mapsetEntry(entryId)}/mesh.glb?version_id=${versionId}&sha=${encodeURIComponent(sha)}`,
   applyPose: (poseId: number, revision: number) => call<MapSetEntry>(`${mapsetPose(poseId)}/apply`, post({ revision })),

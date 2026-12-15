@@ -1,7 +1,7 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useEffect, useMemo, useState } from "react";
+import { useMemo } from "react";
 import { Editor3D, type EditorMapSetContext } from "@/components/editor3d/Editor3D";
 import { EditorFrame } from "@/components/editor3d/EditorWorkspace";
 import type { Backdrop } from "@/components/editor3d/Viewport";
@@ -28,20 +28,14 @@ export function MapSetMemberEditor({ mapSetId, entryId, onBack }: {
   const activeUsable = !!active && poseUsable(active);
 
   // Lantai anggota aktif diambil dari metadata asetnya tanpa mengunduh mesh ganda.
-  const [activeAssets, setActiveAssets] = useState<{ loaded: boolean; floorZ: number | null }>({
-    loaded: false,
-    floorZ: null,
-  });
-  useEffect(() => {
-    if (!active) return;
-    const controller = new AbortController();
-    setActiveAssets({ loaded: false, floorZ: null });
-    void mapsetApi.assets(entryId, controller.signal).then(
-      (meta) => { if (!controller.signal.aborted) setActiveAssets({ loaded: true, floorZ: meta.floor_z }); },
-      () => { if (!controller.signal.aborted) setActiveAssets({ loaded: true, floorZ: null }); },
-    );
-    return () => controller.abort();
-  }, [entryId, active?.published_version?.id]);
+  const activeVersionId = active?.published_version?.id ?? null;
+  const { data: activeMeta, refresh: refreshActiveMeta } = usePoll(
+    () => mapsetApi.assets(entryId),
+    30000,
+    [entryId, activeVersionId],
+    { enabled: !!active },
+  );
+  const activeFloorZ = activeMeta?.floor_z ?? null;
 
   // useMemberAssets hanya dipanggil untuk anggota LAIN yang posenya berlaku.
   const otherSpecs = useMemo(
@@ -66,13 +60,13 @@ export function MapSetMemberEditor({ mapSetId, entryId, onBack }: {
   }, [detail, activeUsable, active, entryId]);
 
   const backdrop = useMemo<Backdrop[]>(() => {
-    if (!detail || !activeUsable || activeAssets.floorZ === null) return [];
+    if (!detail || !activeUsable || activeFloorZ === null) return [];
     const list: Backdrop[] = [];
     detail.entries.forEach((entry, index) => {
       if (entry.id === entryId) return;
       const rel = toActive.get(entry.area_id);
       const asset = otherAssets[entry.id];
-      if (!rel || !asset || !sameFloor(activeAssets.floorZ, asset.floorZ, rel)) return;
+      if (!rel || !asset || !sameFloor(activeFloorZ, asset.floorZ, rel)) return;
       list.push({
         entryId: entry.id,
         label: entry.label,
@@ -84,14 +78,14 @@ export function MapSetMemberEditor({ mapSetId, entryId, onBack }: {
       });
     });
     return list;
-  }, [detail, activeUsable, activeAssets.floorZ, entryId, toActive, otherAssets]);
+  }, [detail, activeUsable, activeFloorZ, entryId, toActive, otherAssets]);
 
   const othersLoaded = otherSpecs.every(({ id }) => otherAssets[id] !== undefined);
   let emptyReason: TranslationKey | null = null;
   if (active && backdrop.length === 0) {
     if (!activeUsable) emptyReason = "editor3d.mapset.backdropNoPose";
-    else if (activeAssets.loaded && activeAssets.floorZ === null) emptyReason = "editor3d.mapset.backdropNoFloor";
-    else if (activeAssets.loaded && othersLoaded) emptyReason = "editor3d.mapset.backdropNoSameFloor";
+    else if (activeMeta !== null && activeFloorZ === null) emptyReason = "editor3d.mapset.backdropNoFloor";
+    else if (activeMeta !== null && othersLoaded) emptyReason = "editor3d.mapset.backdropNoSameFloor";
   }
 
   if (!detail) {
@@ -147,6 +141,7 @@ export function MapSetMemberEditor({ mapSetId, entryId, onBack }: {
     backdrop,
     notice,
     toActive,
+    onPublished: refreshActiveMeta,
   };
 
   return (

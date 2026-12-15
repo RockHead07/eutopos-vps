@@ -46,6 +46,7 @@ export type EditorMapSetContext = {
   backdrop: Backdrop[];
   notice: ReactNode;
   toActive: ReadonlyMap<string, Pose4>;
+  onPublished?(): void;
 };
 
 type MeshData = ReturnType<typeof glbTriangles> & { mesh: ArrayBuffer; bounds: MeshBounds; sha: string | null };
@@ -558,6 +559,7 @@ export function Editor3D({ areaId, canEdit, servedVersion, calibrationHref, onBa
         } catch {
           setPublishedRefresh((n) => n + 1);
         }
+        context.onPublished?.();
       }
       setSaveState("saved");
     } catch (err) {
@@ -790,8 +792,8 @@ export function Editor3D({ areaId, canEdit, servedVersion, calibrationHref, onBa
   }
 
   const history = stack.current.history;
-  const extraProblems = leaks.length > 0 ? leaks.map((leak) => ({
-    key: `leak-${leak.key}-${leak.label}`,
+  const extraProblems = leaks.length > 0 ? leaks.map((leak, index) => ({
+    key: `leak-${leak.key}-${leak.label}-${index}`,
     text: t("editor3d.mapset.leakyObstacle", {
       name: leak.name, area: formatNumber(leak.areaM2, 1), label: leak.label,
     }),
