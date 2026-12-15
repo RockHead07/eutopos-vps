@@ -167,8 +167,8 @@ uji.
 - Memakai ulang komponen editor 3D (Viewport PlayCanvas, Hierarchy, Inspector, StatusBar, kamera ala Unity).
   Pembagiannya diserahkan ke builder.
 - **Hierarchy:** MapSet di akar, lalu satu node per anggota (label, area, versi). Induk berikon gembok. Di bawah
-  tiap anggota ada daftar Penghubung yang ujungnya ada di area itu. Konten area (ruangan, objek, area jalan) tampil
-  di viewport tapi hanya baca. Penyuntingannya tetap di editor area.
+  tiap anggota ada daftar Penghubung yang ujungnya ada di area itu. Di susunan peta, konten area (ruangan, objek,
+  area jalan) hanya baca. Menyuntingnya lewat mode sunting anggota (bagian 9.1).
 - **Viewport:** mesh tiap anggota dengan transformnya. Ada toggle tampil per anggota dan "isolasi". Warna mesh per
   anggota bisa dibedakan.
 - **Gizmo:** hanya translasi X/Y/Z dan rotasi sumbu Z. Gizmo tidak muncul untuk induk.
@@ -180,11 +180,41 @@ uji.
   dipindah dengan gizmo, diberi nama, jenis, dan arah. Panel Masalah menandai ujung yang tidak berada di sel area
   jalan areanya (toleransi tarik 0,5 m).
 - **Uji rute lintas anggota** (Rencana 5): pilih titik awal dan ruangan tujuan di anggota mana pun yang selantai,
-  tampilkan jalurnya di grid gabungan.
+  tampilkan jalurnya di grid gabungan. Rinciannya di bagian 9.1.
 - **Editor area:** bila area itu anggota MapSet, tampilkan pita pemberitahuan dengan tautan ke MapSet, dan
   tombol kalibrasi atau terbit yang diblokir aturan bagian 6 menjelaskan alasannya.
 - Pose dan penghubung berlaku untuk layanan setelah diterapkan atau disimpan. Tidak ada langkah terbit terpisah
-  untuk MapSet. Area jalan tiap area tetap diterbitkan dari editor area.
+  untuk MapSet. Area jalan tiap area tetap diterbitkan per area.
+
+### 9.1 Satu pintu: sunting anggota dan uji rute (dirinci 15 Des untuk Rencana 5)
+
+**Pendekatan.** Dua cara dipertimbangkan:
+
+- **A, dipilih:** editor area yang ada dipakai ulang di dalam halaman MapSet, dengan anggota lain tampil sebagai latar.
+  Penyuntingan tetap di kerangka G anggota itu, jadi angka yang disimpan tidak pernah dikonversi, dan undo, bake,
+  serta terbit memakai kode yang sudah teruji.
+- **B, ditolak:** menulis ulang alat sunting di viewport MapSet dalam kerangka M. Ini menggandakan sekitar 1.500 baris
+  dan membuat setiap edit melewati konversi pose.
+
+**Aturan:**
+
+- `/mapset/?id=<id>` adalah susunan peta. `/mapset/?id=<id>&edit=<entry_id>` adalah mode sunting satu anggota, dengan
+  pemilih anggota untuk pindah langsung ke anggota lain. `/area/?id=` tetap ada dan tidak berubah.
+- **Latar** hanya berisi anggota selantai (selisih `floor_z` paling besar 1,0 m) yang posenya berlaku (`ok` atau
+  `reference_changed`). Isinya mesh tembus pandang, area jalan terbit, dan titik ruangan. Latar tidak bisa dipilih,
+  diubah, atau diklik, dan bisa disembunyikan.
+- **Pratinjau gabungan** `GET /api/map-sets/{id}/nav` menghitung isi yang sama dengan `/v2/nav` langsung dari database,
+  tanpa memuat model dan tanpa syarat `EUTOPOS_MAPSET`. Dasarnya grid yang SUDAH TERBIT dan pose yang SUDAH DISIMPAN.
+- **Uji rute** memakai pratinjau itu dan `planRoute` milik halaman `/nav/`, jadi hasilnya sama dengan yang dilihat
+  pengunjung. Pose yang belum disimpan memblokir uji rute dengan alasan yang jelas.
+- **Masalah gabungan** (pulau, tujuan terputus, anggota tanpa area jalan, anggota yang dilewati) tampil di panel
+  Masalah susunan peta, dengan tombol Fokus dan tombol untuk menyunting anggota yang terlibat.
+- **Belum terbit:** mode sunting memberi tahu bila area jalan atau ruangan di layar berbeda dari yang terbit, karena uji
+  rute gabungan belum memakainya.
+- **Penghalang bocor:** sel yang terhalang di satu anggota tetap bisa dilalui bila anggota lain menyatakannya bisa
+  dilalui (bagian 11). Mode sunting memperingatkan bila kotak penghalang belum menutup area jalan terbit anggota lain.
+- **Salin dan tempel** objek atau ruangan antar-anggota satu MapSet memindahkan posisi dan arah lewat pose, jadi benda
+  yang sama jatuh di tempat yang sama secara fisik.
 
 ## 10. Layanan multi-peta dan kontrak v2
 
@@ -299,8 +329,8 @@ Empat rencana berurutan. Masing-masing bisa diuji sendiri.
    - **3A:** mode `EUTOPOS_MAPSET`, model bersama, pemilihan anggota, `/v2/localize`, `/v2/localize-multi`, `/health`.
    - **3B:** `/v2/nav` dengan grid gabungan per lantai dan `/v2/occluder.bin` per anggota.
 4. **Klien `/nav/`:** endpoint v2, petunjuk anggota, tombol pindah lantai, saringan lantai (bagian 12).
-5. **Editor satu pintu:** uji rute lintas anggota, dan menyunting POI dan area jalan semua anggota dari editor MapSet (membalik bagian 9, yang
-   menampilkan konten area hanya baca). Penyimpanan tetap per area.
+5. **Editor satu pintu:** uji rute lintas anggota, dan menyunting POI dan area jalan semua anggota dari editor MapSet
+   (bagian 9.1). Penyimpanan tetap per area.
 
 **Bukti penerimaan:**
 
@@ -355,6 +385,9 @@ pulih, dihitung sebagai celah. Isi tabel berdasar kode di `main` (`269a56b`).
 | 11 | Peran induk dipindah ke area lain | Tidak ada API | Tidak ada API | Hapus dan buat ulang MapSet. Pose bisa dihitung ulang dengan komposisi tanpa registrasi bila kelak dibutuhkan | Ditunda (YAGNI), panggilan Claude |
 | 12 | Versi pensiun yang punya riwayat pose dihapus | Riwayat pose versi itu ikut terhapus | Sama | Tidak perlu. Versi terbit tidak bisa dihapus | Diterima (Ruling Rencana 1) |
 | 13 | Versi anggota berganti, konten dan penghubung di G | Tetap di G | Tetap di G | Benar selama versi baru diselaraskan ke kerangka gedung yang sama. Panel Masalah menandai ujung penghubung di luar area jalan | Asumsi, tercantum di peringatan `origin-version` |
+| 14 | Pose anggota basi saat kontennya disunting | Tidak berlaku | Suntingan di G tetap sah. Latar hilang dengan alasan | Pulihkan pose di susunan peta | Rencana 5 |
+| 15 | Pose atau terbitan anggota lain berubah saat satu anggota disunting | Latar diperbarui | Latar diperbarui | Otomatis pada putaran berikutnya (30 detik). Suntingan tidak terganggu | Rencana 5 |
+| 16 | Anggota dikeluarkan saat sedang disunting | Tidak bisa (409) | Mode sunting tidak menemukan entri | Pesan dan tautan ke susunan peta. Draf tetap tersimpan di area | Rencana 5 |
 
 ## 19. Pengukuran 15 Des 2026 (dasar revisi)
 
