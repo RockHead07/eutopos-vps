@@ -37,7 +37,7 @@ function MemberAxisField({ revision, onCommit, ...props }: Omit<ComponentProps<t
 
 export function MapSetInspector({
   detail, entry, pose, pivotG, dirty, availableAreas, canEdit, busy, actions, originLoading,
-  onChange, onSave, onReset, onRename, onRemove, onRevert, onAdd,
+  onChange, onSave, onReset, onRename, onRemove, onRevert, onAdd, onEditContent,
 }: {
   detail: MapSetDetail;
   entry?: MapSetEntry;
@@ -56,6 +56,7 @@ export function MapSetInspector({
   onRemove(): void;
   onRevert(pose: MapSetPose): void;
   onAdd(area: string, label: string): Promise<boolean>;
+  onEditContent?: () => void;
 }) {
   const t = useT();
   const format = useFormatNumber();
@@ -120,6 +121,9 @@ export function MapSetInspector({
       {canEdit && <div><Button size="sm" variant="outline" disabled={busy}>{t("editor3d.mapset.rename")}</Button></div>}
     </form>
     <p>{entry.area_id}{entry.published_version ? ` · v${format(entry.published_version.version)}` : ""}</p>
+    {canEdit && onEditContent && <div>
+      <Button size="sm" disabled={busy} onClick={onEditContent}>{t("editor3d.mapset.editContent")}</Button>
+    </div>}
     <Chip tone={originLoading || status.kind === "stale" || dirty ? "warn" : "ok"}>
       {t(originLoading ? "editor3d.mapset.originLoading" : `editor3d.mapset.poseStatus.${status.kind}`)}
     </Chip>

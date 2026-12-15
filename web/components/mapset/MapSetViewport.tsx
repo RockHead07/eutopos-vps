@@ -342,18 +342,18 @@ export function MapSetViewport(props: Props) {
       }
 
       const pathColor = new pc.Color(0.1, 0.38, 1);
-    const point = (x: number, y: number, z: number) => buildingToPlayCanvas(new pc.Vec3(x, y, z));
-    engine.on("update", () => {
-      const route = current.current.route;
-      if (route) {
-        const { start: [x, y], points } = route;
-        const z = route.floorZ + 0.05;
-        engine.drawLine(point(x - 0.2, y, z), point(x + 0.2, y, z), pathColor, false);
-        engine.drawLine(point(x, y - 0.2, z), point(x, y + 0.2, z), pathColor, false);
-        for (let i = 1; i < points.length; i++) {
-          engine.drawLine(point(...points[i - 1], z), point(...points[i], z), pathColor, false);
+      const point = (x: number, y: number, z: number) => buildingToPlayCanvas(new pc.Vec3(x, y, z));
+      engine.on("update", () => {
+        const route = current.current.route;
+        if (route) {
+          const { start: [x, y], points } = route;
+          const z = route.floorZ + 0.05;
+          engine.drawLine(point(x - 0.2, y, z), point(x + 0.2, y, z), pathColor, false);
+          engine.drawLine(point(x, y - 0.2, z), point(x, y + 0.2, z), pathColor, false);
+          for (let i = 1; i < points.length; i++) {
+            engine.drawLine(point(...points[i - 1], z), point(...points[i], z), pathColor, false);
+          }
         }
-      }
         for (const { a, b } of linkNodes.values()) {
           if (a.enabled && b.enabled) engine.drawLine(a.getPosition(), b.getPosition(), linkColor);
         }
@@ -518,11 +518,11 @@ export function MapSetViewport(props: Props) {
           const id = hit instanceof pc.MeshInstance ? hits.get(hit) : undefined;
           const end = hit instanceof pc.MeshInstance ? linkHits.get(hit) : undefined;
           const tool = current.current.tool;
-        if (tool === "route" || tool === "link") {
-          if ((tool === "link" && !current.current.canEdit) || id === undefined) return;
-          const point = await reader.getWorldPointAsync(x, y);
-          if (disposed || !point || current.current.tool !== tool) return;
-          const g = playCanvasToBuilding(point);
+          if (tool === "route" || tool === "link") {
+            if ((tool === "link" && !current.current.canEdit) || id === undefined) return;
+            const point = await reader.getWorldPointAsync(x, y);
+            if (disposed || !point || current.current.tool !== tool) return;
+            const g = playCanvasToBuilding(point);
             current.current.onPick(id, [g.x, g.y, g.z]);
           } else {
             current.current.onSelect(end ?? (id === undefined ? null : { kind: "entry", entryId: id }));
@@ -575,10 +575,14 @@ export function MapSetViewport(props: Props) {
         node.removeEventListener("lostpointercapture", cancelDrag);
         window.removeEventListener("blur", cancelDrag);
       };
-      scene.current = { sync, fit, focus: ([x, y, z]) => {
-      const target = point(x, y, z);
-      controls.reset(target, target.clone().add(new pc.Vec3(1.8, 5, 2.4)));
-    } };
+      scene.current = {
+        sync,
+        fit,
+        focus: ([x, y, z]) => {
+          const target = point(x, y, z);
+          controls.reset(target, target.clone().add(new pc.Vec3(1.8, 5, 2.4)));
+        },
+      };
       sync();
       engine.start();
     } catch {

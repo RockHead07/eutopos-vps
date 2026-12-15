@@ -15,8 +15,10 @@ import type { NavObjectData, Vec3 } from "@/lib/navbake/types";
 import { buildingToPlayCanvas, playCanvasToBuilding } from "@/lib/splatAxes";
 import { cellOn, decodeBits } from "@/lib/walkable";
 import { gizmoMode, type GizmoMode, type TransformMode } from "@/lib/editorUi";
+import type { PublishedGrid } from "@/lib/mapset/context";
+import { poseToPlayCanvas, samePose, type Pose4 } from "@/lib/mapset/pose";
 import { EditorCameraControls } from "./EditorCameraControls";
-import { editorLayers } from "./Hierarchy";
+import { backdropLayers, editorLayers } from "./Hierarchy";
 import { Slider } from "./ui/Slider";
 
 const CAMERA_HELP_KEY = "eutopos.editor3d.cameraHelp";
@@ -26,9 +28,30 @@ export type View = "top" | "iso";
 export type CameraAction = View | "focus";
 export type CameraRequest = { type: CameraAction; point?: XY };
 export type MeshBounds = { min: Vec3; max: Vec3 };
+export type Backdrop = {
+  entryId: number;
+  label: string;
+  color: string;
+  toActive: Pose4;
+  mesh: ArrayBuffer | null;
+  walkable: PublishedGrid | null;
+  rooms: { name: string; x: number; y: number }[];
+};
 type Entry = { entity: pc.Entity; object: NavObjectData };
 type RoomEntry = { entity: pc.Entity; room: Room };
 type ObjectStyle = NavObjectData["role"] | "occluder";
+type BackdropRecord = {
+  root: pc.Entity;
+  item?: Backdrop;
+  meshMaterial: pc.StandardMaterial;
+  meshEntity?: pc.Entity;
+  cuts: CutMesh[];
+  releaseMesh?(): void;
+  walkableEntity?: pc.Entity;
+  roomsEntity?: pc.Entity;
+  overlayFloorZ?: number;
+  releaseOverlays?(): void;
+};
 
 /** Warna latar viewport dari token CSS `--editor-viewport` (heksadesimal #rrggbb), dengan cadangan gelap. */
 function viewportColor(el: HTMLElement): pc.Color {
@@ -227,12 +250,122 @@ function transformPatch(entity: pc.Entity, before: NavObjectData, mode: GizmoMod
     before.shape === "plane" ? 0 : snap(y, before.size[2], 20)] };
 }
 
+function flatBackdropMaterial(colorHex: string, opacity: number) {
+  const material = new pc.StandardMaterial();
+  material.useLighting = false;
+  material.diffuse.set(0, 0, 0);
+  material.emissive.fromString(colorHex);
+  material.cull = pc.CULLFACE_NONE;
+  if (opacity < 1) {
+    material.blendType = pc.BLEND_NORMAL;
+    material.opacity = opacity;
+    material.depthWrite = false;
+  }
+  material.update();
+  return material;
+}
+
+function buildBackdropOverlays(
+  app: pc.Application,
+  root: pc.Entity,
+  item: Backdrop,
+  activeFloorZ: number,
+) {
+  // Ketinggian lokal di G anggota lain agar mendarat di lantai anggota aktif (+0,01 m untuk grid).
+  const localFloorZ = activeFloorZ - item.toActive.tz;
+  const color = new pc.Color().fromString(item.color);
+  const roomsEntity = new pc.Entity(`Backdrop rooms ${item.entryId}`);
+  const pinMaterial = flatBackdropMaterial(item.color, 1);
+  for (const room of item.rooms) {
+    const pin = new pc.Entity(room.name);
+    pin.addComponent("render", { type: "sphere", material: pinMaterial });
+    pin.setLocalScale(0.25, 0.25, 0.25);
+    pin.setLocalPosition(buildingToPlayCanvas(new pc.Vec3(room.x, room.y, localFloorZ + 0.16)));
+    for (const instance of pin.render!.meshInstances) instance.pick = false;
+    roomsEntity.addChild(pin);
+  }
+  root.addChild(roomsEntity);
+
+  let walkableEntity: pc.Entity | undefined;
+  let texture: pc.Texture | undefined;
+  let gridMesh: pc.Mesh | undefined;
+  let gridMaterial: pc.StandardMaterial | undefined;
+  if (item.walkable) {
+    const { grid: { origin: [x, y], width, height, cell_m }, bits } = item.walkable;
+    texture = new pc.Texture(app.graphicsDevice, {
+      width,
+      height,
+      format: pc.PIXELFORMAT_RGBA8,
+      mipmaps: false,
+      minFilter: pc.FILTER_NEAREST,
+      magFilter: pc.FILTER_NEAREST,
+      addressU: pc.ADDRESS_CLAMP_TO_EDGE,
+      addressV: pc.ADDRESS_CLAMP_TO_EDGE,
+    });
+    const pixels = texture.lock() as Uint8Array;
+    pixels.fill(0);
+    const rgba: [number, number, number, number] = [
+      Math.round(color.r * 255),
+      Math.round(color.g * 255),
+      Math.round(color.b * 255),
+      110,
+    ];
+    for (let i = 0; i < width * height; i++) {
+      if (cellOn(bits, i)) pixels.set(rgba, i * 4);
+    }
+    texture.unlock();
+
+    gridMesh = new pc.Mesh(app.graphicsDevice);
+    const x1 = x + width * cell_m;
+    const y1 = y + height * cell_m;
+    const positions = [[x, y], [x1, y], [x1, y1], [x, y1]].flatMap(([px, py]) => {
+      const v = buildingToPlayCanvas(new pc.Vec3(px, py, localFloorZ + 0.01));
+      return [v.x, v.y, v.z];
+    });
+    gridMesh.setPositions(positions);
+    gridMesh.setUvs(0, [0, 0, 1, 0, 1, 1, 0, 1]);
+    gridMesh.setIndices([0, 1, 2, 0, 2, 3]);
+    gridMesh.update();
+
+    gridMaterial = new pc.StandardMaterial();
+    gridMaterial.useLighting = false;
+    gridMaterial.diffuse = new pc.Color(0, 0, 0);
+    gridMaterial.emissive = new pc.Color(1, 1, 1);
+    gridMaterial.emissiveMap = texture;
+    gridMaterial.opacityMap = texture;
+    gridMaterial.opacityMapChannel = "a";
+    gridMaterial.blendType = pc.BLEND_NORMAL;
+    gridMaterial.depthWrite = false;
+    gridMaterial.update();
+
+    walkableEntity = new pc.Entity(`Backdrop walkable ${item.entryId}`);
+    const instance = new pc.MeshInstance(gridMesh, gridMaterial, walkableEntity);
+    instance.pick = false;
+    walkableEntity.addComponent("render", { meshInstances: [instance] });
+    root.addChild(walkableEntity);
+  }
+
+  return {
+    walkableEntity,
+    roomsEntity,
+    release() {
+      walkableEntity?.destroy();
+      roomsEntity.destroy();
+      gridMesh?.destroy();
+      texture?.destroy();
+      gridMaterial?.destroy();
+      pinMaterial.destroy();
+    },
+  };
+}
+
 type Props = {
   mesh: ArrayBuffer;
   bounds: MeshBounds;
   result?: BakeOutput;
   objects: ReadonlyMap<string, NavObjectData>;
   rooms: Room[];
+  backdrop?: Backdrop[];
   hidden: ReadonlySet<string>;
   selected: string | null;
   mode: TransformMode;
@@ -298,7 +431,7 @@ export function Viewport(props: Props) {
   }, [ceiling]);
 
   useEffect(() => { if (result) scene.current?.draw(result); }, [result]);
-  useEffect(() => { scene.current?.sync(); }, [objects, rooms, floorZ, hidden, selected, mode, canEdit, placing]);
+  useEffect(() => { scene.current?.sync(); }, [objects, rooms, floorZ, hidden, selected, mode, canEdit, placing, props.backdrop]);
   useEffect(() => { scene.current?.frame(cameraAction); }, [cameraAction]);
 
   useEffect(() => {
@@ -321,8 +454,16 @@ export function Viewport(props: Props) {
     let pinMaterial: pc.StandardMaterial | undefined;
     const entries = new Map<string, Entry>();
     const roomEntries = new Map<string, RoomEntry>();
+    const backdropRecords = new Map<number, BackdropRecord>();
     const keys = new Map<pc.MeshInstance, string>();
     const materials = new Map<ObjectStyle, ReturnType<typeof objectMaterial>>();
+
+    function clearBackdrop(record: BackdropRecord) {
+      record.releaseMesh?.();
+      record.releaseOverlays?.();
+      record.meshMaterial.destroy();
+      record.root.destroy();
+    }
 
     async function setup(canvasNode: HTMLCanvasElement, holder: HTMLDivElement) {
       if (destroyed) return;
@@ -528,9 +669,126 @@ export function Viewport(props: Props) {
         }
       }
 
+      function loadBackdropMesh(record: BackdropRecord, data: ArrayBuffer) {
+        const url = URL.createObjectURL(new Blob([data], { type: "model/gltf-binary" }));
+        let cancelled = false;
+        let entity: pc.Entity | undefined;
+        let asset: pc.Asset | undefined;
+        function unload(loaded: pc.Asset) {
+          loaded.unload();
+          engine.assets.remove(loaded);
+        }
+        record.releaseMesh = () => {
+          cancelled = true;
+          URL.revokeObjectURL(url);
+          record.cuts = [];
+          record.meshEntity = undefined;
+          entity?.destroy();
+          if (asset) unload(asset);
+        };
+        engine.assets.loadFromUrlAndFilename(url, "backdrop.glb", "container", (err, loaded) => {
+          URL.revokeObjectURL(url);
+          if (destroyed || cancelled) {
+            if (loaded && !destroyed) unload(loaded);
+            return;
+          }
+          asset = loaded;
+          if (err || !loaded?.resource) return;
+          try {
+            entity = (loaded.resource as pc.ContainerResource).instantiateRenderEntity();
+            record.root.addChild(entity);
+            record.root.getWorldTransform();
+            for (const render of entity.findComponents("render") as pc.RenderComponent[]) {
+              for (const instance of render.meshInstances) {
+                instance.material = record.meshMaterial;
+                instance.pick = false;
+              }
+            }
+            record.meshEntity = entity;
+            record.cuts = ceilingMeshes(entity);
+            cutCeiling(record.cuts, cutHeight.current);
+            entity.enabled = !latest.current.hidden.has("backdrop-mesh");
+          } catch {
+            // Mesh latar yang gagal dimuat tidak mengganggu penyuntingan anggota aktif.
+          }
+        });
+      }
+
+      function syncBackdrop(current: Props) {
+        const items = current.backdrop ?? [];
+        const activeFloorZ = current.result?.floorZ ?? bounds.min[2];
+        const activeIds = new Set(items.map((item) => item.entryId));
+        for (const [entryId, record] of backdropRecords) {
+          if (activeIds.has(entryId)) continue;
+          clearBackdrop(record);
+          backdropRecords.delete(entryId);
+        }
+        for (const item of items) {
+          let record = backdropRecords.get(item.entryId);
+          if (!record) {
+            const root = new pc.Entity(`Backdrop ${item.entryId}`);
+            engine.root.addChild(root);
+            record = {
+              root,
+              meshMaterial: flatBackdropMaterial(item.color, 0.25),
+              cuts: [],
+            };
+            backdropRecords.set(item.entryId, record);
+          }
+          const before = record.item;
+          record.item = item;
+          if (before && before.color !== item.color) {
+            const previous = record.meshMaterial;
+            record.meshMaterial = flatBackdropMaterial(item.color, 0.25);
+            if (record.meshEntity) {
+              for (const render of record.meshEntity.findComponents("render") as pc.RenderComponent[]) {
+                for (const instance of render.meshInstances) instance.material = record.meshMaterial;
+              }
+            }
+            previous.destroy();
+          }
+          if (!before || !samePose(before.toActive, item.toActive)) {
+            const { position: pos, eulerY } = poseToPlayCanvas(item.toActive);
+            record.root.setLocalPosition(...pos);
+            record.root.setLocalEulerAngles(0, eulerY, 0);
+            if (before && record.cuts.length > 0 && before.toActive.tz !== item.toActive.tz) {
+              const deltaZ = item.toActive.tz - before.toActive.tz;
+              for (const cut of record.cuts) {
+                for (let i = 0; i < cut.heights.length; i++) cut.heights[i] += deltaZ;
+              }
+              cutCeiling(record.cuts, cutHeight.current);
+            }
+          }
+          if (before?.mesh !== item.mesh) {
+            record.releaseMesh?.();
+            record.releaseMesh = undefined;
+            if (item.mesh) loadBackdropMesh(record, item.mesh);
+          }
+          if (
+            !before ||
+            before.walkable !== item.walkable ||
+            before.rooms !== item.rooms ||
+            before.color !== item.color ||
+            before.toActive.tz !== item.toActive.tz ||
+            record.overlayFloorZ !== activeFloorZ
+          ) {
+            record.releaseOverlays?.();
+            const built = buildBackdropOverlays(engine, record.root, item, activeFloorZ);
+            record.walkableEntity = built.walkableEntity;
+            record.roomsEntity = built.roomsEntity;
+            record.overlayFloorZ = activeFloorZ;
+            record.releaseOverlays = built.release;
+          }
+          if (record.meshEntity) record.meshEntity.enabled = !current.hidden.has("backdrop-mesh");
+          if (record.walkableEntity) record.walkableEntity.enabled = !current.hidden.has("backdrop-walkable");
+          if (record.roomsEntity) record.roomsEntity.enabled = !current.hidden.has("rooms");
+        }
+      }
+
       const sync = () => {
         const current = latest.current;
         syncRooms(current);
+        syncBackdrop(current);
         const isRoom = current.selected !== null && roomEntries.has(current.selected);
         const visible = current.selected !== null && (isRoom
           ? !current.hidden.has("rooms")
@@ -638,7 +896,10 @@ export function Viewport(props: Props) {
         canvasNode.removeEventListener("pointerup", onUp);
       };
       scene.current = {
-        cut: (height) => cutCeiling(cuts, height),
+        cut: (height) => {
+          cutCeiling(cuts, height);
+          for (const record of backdropRecords.values()) cutCeiling(record.cuts, height);
+        },
         draw: (next) => {
           if (layer) updateWalkable(engine, layer, next);
           else layer = walkableLayer(engine, next);
@@ -683,6 +944,8 @@ export function Viewport(props: Props) {
       layer?.material.destroy();
       layer?.texture?.destroy();
       pinMaterial?.destroy();
+      for (const record of backdropRecords.values()) clearBackdrop(record);
+      backdropRecords.clear();
       for (const { material, texture } of materials.values()) {
         material.destroy();
         texture.destroy();
@@ -708,7 +971,7 @@ export function Viewport(props: Props) {
                 <Button size="sm" variant="ghost"><Layers aria-hidden="true" />{t("editor3d.ui.layers")}</Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent>
-                {editorLayers.map(({ key, label }) => {
+                {((props.backdrop?.length ?? 0) > 0 ? [...editorLayers, ...backdropLayers] : editorLayers).map(({ key, label }) => {
                   const visible = !hidden.has(key);
                   const EyeIcon = visible ? Eye : EyeOff;
                   return <DropdownMenuCheckboxItem key={key} checked={visible} onCheckedChange={() => props.onToggleLayer(key)}>

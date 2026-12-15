@@ -1,13 +1,16 @@
 "use client";
 
-import { useEffect, useRef, useState, type ComponentProps, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import {
-  ApiError, areaApi, navApi, photoUrl, type NavCheck, type NavSettings, type Room, type RouteResult, type WalkableData, type XY,
+  ApiError, areaApi, mapsetApi, navApi, photoUrl,
+  type MapSetAssets, type NavCheck, type NavSettings, type Room, type RouteResult, type WalkableData, type XY,
 } from "@/lib/api";
 import { useFormatDate, useFormatNumber, useT, type TranslationKey } from "@/lib/i18n";
 import { afterPaste, clipboardStorage, pasteObject, pasteRoom, readClipboard, replaceClipboard, writeClipboard, type ClipboardItem } from "@/lib/editorClipboard";
 import { photoOutcome, reportEditorError, type ClickTool, type PhotoFetch } from "@/lib/editorUi";
+import { carryItem, leakyObstacles, unpublished } from "@/lib/mapset/context";
+import type { Pose4 } from "@/lib/mapset/pose";
 import type { BakeInput, BakeOutput } from "@/lib/navbake/bake";
 import {
   addObjectCmd, addRoomCmd, CommandStack, deleteObjectCmd, deleteRoomCmd, editObjectCmd, moveRoomCmd, renameRoomCmd,
@@ -33,8 +36,17 @@ import { PublishDialog } from "./PublishDialog";
 import { RoutePanel, RouteSummary } from "./RoutePanel";
 import { StatusBar, type MeshDownloadProgress, type SaveState } from "./StatusBar";
 import { Toolbar } from "./Toolbar";
+import { Chip } from "./ui/Chip";
 import { Tabs } from "./ui/Tabs";
-import { Viewport, type CameraAction, type CameraRequest, type MeshBounds, type TransformMode, type View } from "./Viewport";
+import { Viewport, type Backdrop, type CameraAction, type CameraRequest, type MeshBounds, type TransformMode, type View } from "./Viewport";
+
+export type EditorMapSetContext = {
+  mapSetId: number;
+  entryId: number;
+  backdrop: Backdrop[];
+  notice: ReactNode;
+  toActive: ReadonlyMap<string, Pose4>;
+};
 
 type MeshData = ReturnType<typeof glbTriangles> & { mesh: ArrayBuffer; bounds: MeshBounds; sha: string | null };
 type BakeRequest = { seq: number; input: BakeInput };
@@ -60,13 +72,14 @@ function boundsOf(positions: Float32Array): MeshBounds {
   return { min, max };
 }
 
-export function Editor3D({ areaId, canEdit, servedVersion, calibrationHref, onBack, mapSetBanner }: {
+export function Editor3D({ areaId, canEdit, servedVersion, calibrationHref, onBack, mapSetBanner, context }: {
   areaId: string;
   canEdit: boolean;
   servedVersion: number | null;
   calibrationHref: string | null;
   onBack(): void;
   mapSetBanner?: ReactNode;
+  context?: EditorMapSetContext;
 }) {
   const t = useT();
   const formatDate = useFormatDate();
@@ -82,6 +95,8 @@ export function Editor3D({ areaId, canEdit, servedVersion, calibrationHref, onBa
   const [walkableRefresh, setWalkableRefresh] = useState(0);
   const [publishOpen, setPublishOpen] = useState(false);
   const [publishedAt, setPublishedAt] = useState<string | null>(null);
+  const [publishedWalkable, setPublishedWalkable] = useState<MapSetAssets["walkable"] | undefined>(undefined);
+  const [publishedRefresh, setPublishedRefresh] = useState(0);
   const [updating, setUpdating] = useState(true);
   const [loading, setLoading] = useState(true);
   const [download, setDownload] = useState<MeshDownloadProgress | null>(null);
@@ -202,6 +217,7 @@ export function Editor3D({ areaId, canEdit, servedVersion, calibrationHref, onBa
       setHidden(new Set());
       setRoomList(graph.rooms);
       setPublishedAt(graph.published_at);
+      setPublishedRefresh((n) => n + 1);
       setData(nextMesh);
       setSettings(nextSettings);
       setStale(false);
@@ -293,10 +309,39 @@ export function Editor3D({ areaId, canEdit, servedVersion, calibrationHref, onBa
     return () => { disposed = true; };
   }, [areaId, settings?.source, draft.revision, walkableRefresh]);
 
+  useEffect(() => {
+    if (!context) {
+      setPublishedWalkable(undefined);
+      return;
+    }
+    const controller = new AbortController();
+    void mapsetApi.assets(context.entryId, controller.signal).then(
+      (assets) => { if (!controller.signal.aborted) setPublishedWalkable(assets.walkable); },
+      () => { /* Jangan tampilkan status palsu jika muat aset terbit gagal sementara. */ },
+    );
+    return () => controller.abort();
+  }, [context?.entryId, publishedRefresh]);
+
   const locked = busy || stale || loading || publishOpen;
   const active = selected ? draft.objects.get(selected) : undefined;
   const activeRoom = selected ? rooms.find((room) => roomKey(room.id) === selected) : undefined;
   const problems = checked ? problemList(checked.value) : [];
+  const backdrop = context?.backdrop;
+  const leaks = useMemo(() => {
+    if (!backdrop || !result || !settings) return [];
+    const others = backdrop.flatMap((item) =>
+      item.walkable ? [{ label: item.label, toActive: item.toActive, walkable: item.walkable }] : [],
+    );
+    return leakyObstacles(draft.objects, result.floorZ, settings.params.agent_height_m, others);
+  }, [backdrop, draft.objects, result, settings]);
+  const isUnpublished = !!(
+    context &&
+    settings?.source === "mesh" &&
+    result &&
+    !updating &&
+    publishedWalkable !== undefined &&
+    unpublished(result.grid, rooms, publishedWalkable)
+  );
   const readyToPublish = !!(settings?.mesh.sha256 && result && !updating && !bakeError &&
     checked && checked.result === result && checked.rooms === rooms);
 
@@ -449,18 +494,21 @@ export function Editor3D({ areaId, canEdit, servedVersion, calibrationHref, onBa
       setClipboardStatus(t("editor3d.clipboard.empty"));
       return;
     }
-    if (item.kind === "nav-object") {
+    const rel = item.kind === "nav-object" || item.kind === "room"
+      ? context?.toActive.get(item.area_id) : undefined;
+    const carried = rel ? carryItem(item, rel) : item;
+    if (carried.kind === "nav-object") {
       if (!result) {
         setClipboardStatus(t("editor3d.clipboard.needsBake"));
         return;
       }
       setClipboardStatus(undefined);
       const names = [...store.current.objects.values()].map((object) => object.name);
-      if (await add(pasteObject(item, areaId, result.floorZ, names))) {
+      if (await add(pasteObject(carried, areaId, result.floorZ, names))) {
         replaceClipboard(clipboardStorage, item, afterPaste(item));
       }
-    } else if (item.kind === "room") {
-      const input = pasteRoom(item, areaId, roomsRef.current.map((room) => room.name));
+    } else if (carried.kind === "room") {
+      const input = pasteRoom(carried, areaId, roomsRef.current.map((room) => room.name));
       const error = roomNameError(input.name);
       if (error) {
         setClipboardStatus(t(error.key, { name: error.name }));
@@ -503,6 +551,14 @@ export function Editor3D({ areaId, canEdit, servedVersion, calibrationHref, onBa
       setWalkableRefresh((n) => n + 1);
       const { published_at } = await areaApi.publish(areaId);
       setPublishedAt(published_at);
+      if (context && abort.current) {
+        try {
+          const assets = await mapsetApi.assets(context.entryId, abort.current.signal);
+          if (!abort.current.signal.aborted) setPublishedWalkable(assets.walkable);
+        } catch {
+          setPublishedRefresh((n) => n + 1);
+        }
+      }
       setSaveState("saved");
     } catch (err) {
       setSaveState("saveError");
@@ -723,7 +779,7 @@ export function Editor3D({ areaId, canEdit, servedVersion, calibrationHref, onBa
     return (
       <EditorFrame>
         <header className="editor-top">{toolbar}</header>
-        <div className="editor-view-notices">{mapSetBanner}</div>
+        <div className="editor-view-notices">{context?.notice ?? mapSetBanner}</div>
         <div className="editor-empty">
           {settings && !settings.mesh.available
             ? <p>{t("editor3d.meshMissing")}</p>
@@ -734,16 +790,24 @@ export function Editor3D({ areaId, canEdit, servedVersion, calibrationHref, onBa
   }
 
   const history = stack.current.history;
+  const extraProblems = leaks.length > 0 ? leaks.map((leak) => ({
+    key: `leak-${leak.key}-${leak.label}`,
+    text: t("editor3d.mapset.leakyObstacle", {
+      name: leak.name, area: formatNumber(leak.areaM2, 1), label: leak.label,
+    }),
+    onFocus: () => { select(leak.key); camera("focus"); },
+  })) : undefined;
   return (
     <>
       <EditorWorkspace onBack={onBack}
         top={toolbar}
-        left={<Hierarchy objects={draft.objects} rooms={rooms} selected={selected} hidden={hidden} onSelect={select}
+        left={<Hierarchy objects={draft.objects} rooms={rooms} selected={selected} hidden={hidden}
+          showBackdropLayers={(context?.backdrop.length ?? 0) > 0} onSelect={select}
           onFocus={(key) => { select(key); camera("focus"); }}
           onToggle={toggleVisibility} />}
         viewport={<>
           <div className="editor-view-notices">
-            {mapSetBanner}
+            {context?.notice ?? mapSetBanner}
             {settings?.source === "scan" && <p>{t("editor3d.scanSource")}</p>}
             {stale && <div role="alert" className="flex items-center gap-2">
               {t("editor3d.stale")}
@@ -755,9 +819,9 @@ export function Editor3D({ areaId, canEdit, servedVersion, calibrationHref, onBa
           </div>
           <div className="editor-canvas">
             <Viewport mesh={data.mesh} bounds={data.bounds} result={result} objects={draft.objects} rooms={rooms}
-              hidden={hidden} selected={selected} mode={mode} cameraAction={cameraAction} canEdit={canEdit && !locked}
-              tool={tool} hint={hint} onToggleLayer={toggleVisibility} onCameraSpeed={setCameraSpeed}
-              onPick={select} onFlyingChange={(value) => { flying.current = value; }}
+              backdrop={context?.backdrop} hidden={hidden} selected={selected} mode={mode} cameraAction={cameraAction}
+              canEdit={canEdit && !locked} tool={tool} hint={hint} onToggleLayer={toggleVisibility}
+              onCameraSpeed={setCameraSpeed} onPick={select} onFlyingChange={(value) => { flying.current = value; }}
               route={tool?.kind === "route" && routeResult?.status === "ok" ? routeResult.points : null}
               marker={tool?.kind === "route" ? marker ?? routeStart : null} onPlace={place} onMoveRoom={moveRoom}
               onTransform={(key, before, patch) => edit(key, patch, before)} />
@@ -765,7 +829,8 @@ export function Editor3D({ areaId, canEdit, servedVersion, calibrationHref, onBa
         </>}
         right={tool?.kind === "photo" ? <PhotoPanel photo={photo} error={photoError} />
           : tool?.kind === "route" ? <RoutePanel rooms={rooms} start={routeStart} roomId={routeTargetId(rooms, routeRoomId)}
-            result={routeResult} error={routeError} arrived={routeArrived} onRoom={setRouteRoomId}
+            result={routeResult} error={routeError} arrived={routeArrived}
+            note={context ? t("editor3d.mapset.areaRouteNote") : undefined} onRoom={setRouteRoomId}
             onTest={() => void testRoute()} onSimulate={simulate} />
           : <Inspector key={pendingRoom ? String(pendingRoom) : selected}
             object={active} room={activeRoom} pendingRoom={pendingRoom} canEdit={canEdit && !locked}
@@ -775,8 +840,8 @@ export function Editor3D({ areaId, canEdit, servedVersion, calibrationHref, onBa
             onMoveRoom={(point) => { if (activeRoom) moveRoom(activeRoom, point); }}
             onEdit={(patch) => { if (selected) edit(selected, patch); }} onDelete={remove} />}
         bottom={<BottomTabs tabs={[
-          { id: "problems", label: t("editor3d.ui.problems", { count: formatNumber(problems.length) }),
-            content: <ProblemsPanel check={checked?.value} problems={problems} onFocus={focusProblem} /> },
+          { id: "problems", label: t("editor3d.ui.problems", { count: formatNumber(problems.length + leaks.length) }),
+            content: <ProblemsPanel check={checked?.value} problems={problems} extra={extraProblems} onFocus={focusProblem} /> },
           { id: "route", label: t("editor3d.ui.routeResults"),
             content: latestRouteTest ? <RouteSummary {...latestRouteTest} />
               : <p className="text-muted-foreground">{t("editor3d.ui.noRouteResult")}</p> },
@@ -798,11 +863,12 @@ export function Editor3D({ areaId, canEdit, servedVersion, calibrationHref, onBa
           bakeState={settings?.source === "mesh" ? bakeState : null} revision={draft.revision}
           cameraSpeed={cameraSpeed} saveState={saveState}
           published={publishedAt && t("editor3d.publishedAt", { date: formatDate(publishedAt) })} />
+          {isUnpublished && <Chip tone="warn">{t("editor3d.mapset.unpublished")}</Chip>}
           {clipboardStatus && <span role="status">{clipboardStatus}</span>}
         </>}
       />
       {publishOpen && result && settings && <PublishDialog areaId={areaId} grid={result.grid}
-        source={settings.source} problems={problems.length} onClose={() => setPublishOpen(false)}
+        source={settings.source} problems={problems.length + leaks.length} onClose={() => setPublishOpen(false)}
         onPublish={publish} onReload={() => { setPublishOpen(false); void reload(); }} />}
     </>
   );

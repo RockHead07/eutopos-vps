@@ -519,6 +519,7 @@ export function MapSetEditor({ id, onBack }: { id: number; onBack(): void }) {
       onRename={(label) => { if (selected) void write(() => mapsetApi.renameEntry(selected.id, label)); }}
       onRemove={() => { if (selected) remove(selected); }}
       onRevert={(pose) => { if (selected) revert(selected, pose); }}
+      onEditContent={() => { if (selected) editMember(selected.id); }}
       onAdd={(area_id, label) => write(async () => {
         const entry = await mapsetApi.addEntry(id, { area_id, label });
         select({ kind: "entry", entryId: entry.id });
