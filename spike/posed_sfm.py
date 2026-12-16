@@ -6,6 +6,7 @@ import math
 import os
 import shutil
 import sqlite3
+import time
 from collections import Counter, defaultdict
 from collections.abc import Sequence
 from pathlib import Path, PurePosixPath
@@ -18,6 +19,7 @@ MAX_DZ_M = 1.8
 SPATIAL_RADIUS_M = 3.0
 SPATIAL_MAX_K = 10
 PRIOR_SIGMA_M = 0.1
+COARSE_VERIFY_MAX_ERROR_PX = 16.0
 VERIFY_MAX_ERROR_PX = 4.0
 BA_MAX_ITERATIONS = 300
 WEAK_FRAME_POINTS = 50
@@ -325,17 +327,74 @@ def covisibility_split(
     return {"components": components, "boundaries": boundaries}
 
 
-def reconstruct_posed(
+def propagate_weak(
+    refined: dict[str, tuple[np.ndarray, np.ndarray]],
+    arcore: dict[str, tuple[np.ndarray, np.ndarray]],
+    points: dict[str, int],
+    refs: list[str],
+    min_points: int = WEAK_FRAME_POINTS,
+    segments: dict[str, object] | None = None,
+) -> dict[str, tuple[np.ndarray, np.ndarray]]:
+    """Ikuti pose relatif ARCore terhadap foto kuat terdekat bagi foto bertitik sedikit.
+
+    Untuk foto lemah i dan foto kuat terdekat k dalam urutan refs:
+    T_i = T_arcore_i * T_arcore_k^-1 * T_refined_k.
+    Jarak sama memilih foto sebelumnya. Bila segments diberikan, tetangga tidak melintasi segmen.
+    """
+    strong_indices = [
+        idx
+        for idx, name in enumerate(refs)
+        if name in refined and points.get(name, 0) >= min_points
+    ]
+    result: dict[str, tuple[np.ndarray, np.ndarray]] = {}
+    for idx, name in enumerate(refs):
+        if name in refined and points.get(name, 0) >= min_points:
+            r_ref, t_ref = refined[name]
+            result[name] = (
+                np.array(r_ref, dtype=np.float64, copy=True),
+                np.array(t_ref, dtype=np.float64, copy=True),
+            )
+            continue
+
+        if segments is not None and name in segments:
+            seg_i = segments[name]
+            candidates = [k for k in strong_indices if segments.get(refs[k]) == seg_i]
+        else:
+            candidates = strong_indices
+
+        if not candidates:
+            r_arc, t_arc = arcore[name]
+            result[name] = (
+                np.array(r_arc, dtype=np.float64, copy=True),
+                np.array(t_arc, dtype=np.float64, copy=True),
+            )
+            continue
+
+        nearest_k = min(candidates, key=lambda k: (abs(k - idx), k))
+        k_name = refs[nearest_k]
+        r_i, t_i = arcore[name]
+        r_k, t_k = arcore[k_name]
+        s_k, st_k = refined[k_name]
+        r_rel = r_i @ r_k.T
+        t_rel = t_i - r_rel @ t_k
+        result[name] = (r_rel @ s_k, r_rel @ st_k + t_rel)
+    return result
+
+
+def _reconstruct_once(
     sfm_dir: Path,
     image_dir: Path,
     pairs_path: Path,
     features: Path,
     matches: Path,
     refs: list[str],
-    poses: dict[str, tuple[np.ndarray, np.ndarray]],
+    initial_poses: dict[str, tuple[np.ndarray, np.ndarray]],
+    prior_poses: dict[str, tuple[np.ndarray, np.ndarray]],
     camera,
+    max_error: float = VERIFY_MAX_ERROR_PX,
+    write_output: bool = True,
 ) -> tuple[object, dict]:
-    """Bangun peta dari pose ARCore tetap: triangulasi -> BA berprior -> triangulasi ulang."""
+    """Satu tahap triangulasi -> BA berprior ARCore -> verifikasi dan triangulasi ulang."""
     import pycolmap
     from hloc import triangulation
 
@@ -351,7 +410,7 @@ def reconstruct_posed(
     if db_path.exists():
         db_path.unlink()
 
-    ref_model = _build_reference_model(refs, poses, camera)
+    ref_model = _build_reference_model(refs, initial_poses, camera)
     image_ids = triangulation.create_db_from_model(ref_model, db_path)
     with pycolmap.Database.open(db_path) as db:
         triangulation.import_features(image_ids, db, features)
@@ -363,10 +422,11 @@ def reconstruct_posed(
             features,
             pairs_path,
             matches,
-            max_error=VERIFY_MAX_ERROR_PX,
+            max_error=max_error,
         )
     _patch_two_view_geometry_configs(db_path)
-    _write_pose_priors(db_path, poses)
+    # Prior posisi selalu memakai pose ARCore asli agar peta tidak bergeser bertahap.
+    _write_pose_priors(db_path, prior_poses)
 
     num_threads = min(os.cpu_count() or 8, 16)
     tri_opts = pycolmap.IncrementalPipelineOptions()
@@ -420,7 +480,7 @@ def reconstruct_posed(
             features,
             pairs_path,
             matches,
-            max_error=VERIFY_MAX_ERROR_PX,
+            max_error=max_error,
         )
     verified_pairs = _patch_two_view_geometry_configs(db_path)
 
@@ -434,14 +494,15 @@ def reconstruct_posed(
         refine_intrinsics=False,
     )
     final_model.update_point_3d_errors()
-    final_model.write(sfm_dir)
+    if write_output:
+        final_model.write(sfm_dir)
 
     shifts = []
     weak_frames_count = 0
     for image in final_model.images.values():
         if not image.has_pose:
             continue
-        r_cw, t_cw = poses[image.name]
+        r_cw, t_cw = prior_poses[image.name]
         init_center = -r_cw.T @ t_cw
         shifts.append(float(np.linalg.norm(np.asarray(image.projection_center()) - init_center)))
         if image.num_points3D < WEAK_FRAME_POINTS:
@@ -474,6 +535,91 @@ def reconstruct_posed(
         "weak_frames_count": weak_frames_count,
         "weak_frames_percent": weak_frames_percent,
         "covisibility": covisibility_split(final_model, matches, refs),
+    }
+    return final_model, stats
+
+
+def reconstruct_posed(
+    sfm_dir: Path,
+    image_dir: Path,
+    pairs_path: Path,
+    features: Path,
+    matches: Path,
+    refs: list[str],
+    poses: dict[str, tuple[np.ndarray, np.ndarray]],
+    camera,
+    *,
+    segments: dict[str, object] | None = None,
+) -> tuple[object, dict]:
+    """Bangun peta berpose dua tahap: verifikasi longgar untuk perbaikan pose lalu ketat."""
+    coarse_weak_frames = 0
+    fallback: str | None = None
+    stage2_initial = poses
+
+    t0 = time.perf_counter()
+    try:
+        with TemporaryDirectory() as coarse_tmp:
+            coarse_model, coarse_stats = _reconstruct_once(
+                Path(coarse_tmp) / "sfm",
+                image_dir,
+                pairs_path,
+                features,
+                matches,
+                refs,
+                initial_poses=poses,
+                prior_poses=poses,
+                camera=camera,
+                max_error=COARSE_VERIFY_MAX_ERROR_PX,
+                write_output=False,
+            )
+            ba_term = str(coarse_stats.get("ba_termination", ""))
+            if coarse_model.num_points3D() == 0:
+                fallback = "stage1_no_points"
+            elif ba_term.endswith("FAILURE"):
+                fallback = f"stage1_ba_failed: {ba_term}"
+            else:
+                refined: dict[str, tuple[np.ndarray, np.ndarray]] = {}
+                points: dict[str, int] = {}
+                for image in coarse_model.images.values():
+                    points[image.name] = int(image.num_points3D)
+                    if image.has_pose:
+                        pose = image.cam_from_world()
+                        refined[image.name] = (
+                            np.array(pose.rotation.matrix(), dtype=np.float64, copy=True),
+                            np.array(pose.translation, dtype=np.float64, copy=True),
+                        )
+                coarse_weak_frames = sum(
+                    1 for ref in refs if points.get(ref, 0) < WEAK_FRAME_POINTS
+                )
+                stage2_initial = propagate_weak(
+                    refined,
+                    poses,
+                    points,
+                    refs,
+                    min_points=WEAK_FRAME_POINTS,
+                    segments=segments,
+                )
+    except Exception as exc:
+        fallback = f"stage1_error: {exc}"
+    coarse_seconds = round(time.perf_counter() - t0, 3)
+
+    final_model, stats = _reconstruct_once(
+        sfm_dir,
+        image_dir,
+        pairs_path,
+        features,
+        matches,
+        refs,
+        initial_poses=stage2_initial,
+        prior_poses=poses,
+        camera=camera,
+        max_error=VERIFY_MAX_ERROR_PX,
+        write_output=True,
+    )
+    stats["stages"] = {
+        "coarse_weak_frames": coarse_weak_frames,
+        "coarse_seconds": coarse_seconds,
+        "fallback": fallback,
     }
     return final_model, stats
 
