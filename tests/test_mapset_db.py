@@ -82,3 +82,50 @@ def test_second_active_registration_is_rejected(rows):
     s.add(MapSetRegistration(**fields, status="queued"))
     with pytest.raises(IntegrityError):
         s.commit()
+
+
+def test_content_migration_preserves_members(tmp_path, monkeypatch):
+    from alembic import command
+    from alembic.config import Config
+    from sqlalchemy import text
+
+    url = f"sqlite:///{tmp_path / 'upgrade.db'}"
+    monkeypatch.setenv("DATABASE_URL", url)
+    cfg = Config("server/alembic.ini")
+    command.upgrade(cfg, "0012")
+    engine = create_engine(url)
+    with Session(engine) as s:
+        building = make_building(s)
+        for area in ("a", "b"):
+            s.add(Area(id=area, name=area, building_id=building.id))
+        s.flush()
+        s.execute(
+            text("INSERT INTO map_set VALUES (1,:b,'set','Set','a','test',CURRENT_TIMESTAMP)"),
+            {"b": building.id},
+        )
+        s.execute(
+            text(
+                "INSERT INTO map_set_entry VALUES (1,1,'a','A',2,CURRENT_TIMESTAMP),"
+                "(2,1,'b','B',3,CURRENT_TIMESTAMP)"
+            )
+        )
+        s.commit()
+    command.upgrade(cfg, "head")
+    with engine.connect() as conn:
+        assert conn.execute(text("SELECT slug,content_revision FROM map_set")).all() == [("set", 0)]
+        assert conn.execute(
+            text("SELECT area_id,revision,floor_id FROM map_set_entry ORDER BY id")
+        ).all() == [("a", 2, None), ("b", 3, None)]
+    engine.dispose()
+
+
+def test_one_active_publication(rows):
+    from server.db import MapSetPublication
+
+    s, group, *_ = rows
+    fields = dict(map_set_id=group.id, content_revision=1, payload={}, published_by="test")
+    s.add_all([MapSetPublication(**fields, active=a) for a in (True, False, False)])
+    s.commit()
+    s.add(MapSetPublication(**fields, active=True))
+    with pytest.raises(IntegrityError):
+        s.commit()

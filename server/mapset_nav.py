@@ -9,11 +9,19 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
-from sqlmodel import Session
+from sqlmodel import Session, select
 
 from server import area_api, mapset_grid, mapset_localize, nav_api, navgraph, occluder, walkable
 from server.contract import MAPSET_CONTRACT_VERSION
-from server.db import DB, MapVersion, NavBake, PublishedGraph
+from server.db import (
+    DB,
+    MapSet,
+    MapSetEntry,
+    MapSetPublication,
+    MapVersion,
+    NavBake,
+    PublishedGraph,
+)
 from server.mapset_grid import NavMember
 from server.mapset_serving import MemberPlan, ServedSet
 
@@ -108,8 +116,20 @@ def _member_floor_z_m(s: Session, plan) -> float | None:
     return _clean_zero(round(plan.pose.tz + float(bake.floor_z), 6))
 
 
-def nav_payload(s: Session, slug: str, set_revision: str, plans: Sequence[MemberPlan]) -> dict:
-    """Grid gabungan per lantai, daftar anggota, dan isu navigasi dalam kerangka M."""
+def active_publication(s: Session, slug_or_id) -> MapSetPublication | None:
+    if isinstance(slug_or_id, str):
+        ids = s.exec(select(MapSet.id).where(MapSet.slug == slug_or_id).limit(2)).all()
+        if len(ids) != 1:
+            return None
+        slug_or_id = ids[0]
+    return s.exec(
+        select(MapSetPublication).where(
+            MapSetPublication.map_set_id == slug_or_id, MapSetPublication.active
+        )
+    ).one_or_none()
+
+
+def _legacy_floors(s, plans):
     # ponytail: tanpa cache hasil; dua grid nyata (281 x 269 sel) digabung dan diperiksa dalam
     # kurang dari 0,1 detik. Tambah cache hanya jika jumlah anggota atau ukuran grid membesar.
     routable, top_issues = load_members(s, plans)
@@ -143,9 +163,66 @@ def nav_payload(s: Session, slug: str, set_revision: str, plans: Sequence[Member
             }
         )
 
+    return floors, top_issues, floor_id_by_area
+
+
+def _current_plans(s, publication, plans):
+    entries = dict(
+        s.exec(
+            select(MapSetEntry.id, MapSetEntry.area_id).where(
+                MapSetEntry.map_set_id == publication.map_set_id
+            )
+        ).all()
+    )
+    return [p for p in plans if entries.get(p.entry_id) == p.area_id]
+
+
+def _placement(payload, plan):
+    # SQLite dapat memakai kembali ID anggota yang sudah dilepas.
+    row = payload["members"].get(str(plan.entry_id), {})
+    return row if row.get("area_id") == plan.area_id else {}
+
+
+def _published_floors(payload, plans):
+    placement = {p.area_id: _placement(payload, p) for p in plans}
+    by_area = {area: row.get("floor_id") for area, row in placement.items()}
+    floors = [
+        dict(
+            floor_id=f["id"],
+            label=f["name"],
+            floor_z=f["floor_z"],
+            area_ids=[area for area, key in by_area.items() if key == f["id"]],
+            walkable=f["walkable"],
+            issues=f["issues"],
+        )
+        for f in sorted(payload["floors"], key=lambda f: f["order_index"])
+    ]
+    return floors, by_area
+
+
+def nav_payload(
+    s: Session,
+    slug: str,
+    set_revision: str,
+    plans: Sequence[MemberPlan],
+    *,
+    group_id: int | None = None,
+) -> dict:
+    """Terbitan tetap utuh walau anggota dilepas sebelum layanan dimuat ulang."""
+    publication = active_publication(s, slug if group_id is None else group_id)
+    if publication:
+        plans = _current_plans(s, publication, plans)
+        floors, floor_id_by_area = _published_floors(publication.payload, plans)
+        top_issues = []
+    else:
+        floors, top_issues, floor_id_by_area = _legacy_floors(s, plans)
+
     members_out: list[dict] = []
     for plan in plans:
-        floor_z = _member_floor_z_m(s, plan)
+        if publication:
+            floor_z = _placement(publication.payload, plan).get("floor_z")
+        else:
+            floor_z = _member_floor_z_m(s, plan)
         has_occluder = (
             floor_z is not None
             and area_api.version_mesh(s.get(MapVersion, plan.version_id), check_root=False)
@@ -216,7 +293,21 @@ def get_occluder(
         raise HTTPException(404, "area is not a served map set member")
     path = area_api.version_mesh(s.get(MapVersion, member.plan.version_id), check_root=False)
     try:
-        payload = occluder.occluder_for_mesh(s, area_id, path)
+        publication = active_publication(s, served.plan.slug)
+        if publication is None:
+            payload = occluder.occluder_for_mesh(s, area_id, path)
+        else:
+            if not _current_plans(s, publication, [member.plan]):
+                raise HTTPException(404, "area is not a served map set member")
+            placement = _placement(publication.payload, member.plan)
+            payload = None
+            if placement:
+                floor = next(
+                    f for f in publication.payload["floors"] if f["id"] == placement["floor_id"]
+                )
+                payload = occluder.occluder_in_set(
+                    s, path, member.plan.pose, placement["floor_z"], floor["ignores"]
+                )
     except (OSError, ValueError):
         log.warning("mesh penghalang anggota %s tidak tersedia", area_id, exc_info=True)
         payload = None

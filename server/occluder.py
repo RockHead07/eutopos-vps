@@ -14,6 +14,7 @@ from sqlmodel import Session, select
 
 from server import area_api, mesh_io
 from server.db import NavBake, NavObject
+from server.mapset_math import Pose4
 
 RULES = "occ1"
 FLOOR_CLEAR_M = 0.15
@@ -187,6 +188,22 @@ def occluder_for_mesh(s: Session, area_id: str, path: Path | None) -> tuple[byte
     )
     boxes = tuple(sorted(tuple(getattr(obj, field) for field in _IGNORE_FIELDS) for obj in objects))
     return _cached_mesh(path, area_api.mesh_sha(path), bake.floor_z, RULES)(boxes)
+
+
+def occluder_in_set(
+    s: Session, path: Path | None, pose: Pose4, floor_z_m: float, ignores: list[dict]
+) -> tuple[bytes, str] | None:
+    """Bawa pusat dan arah kotak terbit dari M ke G sebelum memakai cache EOCC."""
+    if path is None:
+        return None
+    inverse = pose.inverse()
+    boxes = []
+    for box in ignores:
+        local = inverse.compose(Pose4(*box["center"], box["yaw_deg"]))
+        boxes.append((local.tx, local.ty, local.tz, *box["size"], local.yaw_deg))
+    return _cached_mesh(path, area_api.mesh_sha(path), floor_z_m - pose.tz, RULES)(
+        tuple(sorted(boxes))
+    )
 
 
 def occluder_for_area(request: Request, s: Session, area_id: str) -> tuple[bytes, str] | None:

@@ -379,6 +379,7 @@ class MapSet(SQLModel, table=True):
     slug: str
     name: str
     origin_area_id: str = Field(foreign_key="area.id")
+    content_revision: int = Field(default=0, sa_column_kwargs={"server_default": text("0")})
     created_by: str
     created_at: datetime = Field(
         default_factory=lambda: datetime.now(UTC), sa_type=DateTime(timezone=True)
@@ -392,8 +393,74 @@ class MapSetEntry(SQLModel, table=True):
     map_set_id: int = Field(foreign_key="map_set.id", ondelete="CASCADE")
     area_id: str = Field(foreign_key="area.id", unique=True)
     label: str
+    floor_id: str | None = Field(default=None, foreign_key="map_set_floor.id")
     revision: int = 0
     created_at: datetime = Field(
+        default_factory=lambda: datetime.now(UTC), sa_type=DateTime(timezone=True)
+    )
+
+
+class MapSetFloor(SQLModel, table=True):
+    __tablename__ = "map_set_floor"
+
+    id: str = Field(primary_key=True)
+    map_set_id: int = Field(foreign_key="map_set.id", ondelete="CASCADE")
+    name: str
+    order_index: int
+    floor_z: float | None = None
+
+
+class MapSetPoi(SQLModel, table=True):
+    __tablename__ = "map_set_poi"
+
+    id: str = Field(primary_key=True)
+    map_set_id: int = Field(foreign_key="map_set.id", ondelete="CASCADE")
+    floor_id: str = Field(foreign_key="map_set_floor.id")
+    name: str
+    category: str
+    aliases: list[str] = Field(sa_type=JSON)
+    x: float
+    y: float
+
+
+class MapSetObject(SQLModel, table=True):
+    __tablename__ = "map_set_object"
+
+    id: str = Field(primary_key=True)
+    map_set_id: int = Field(foreign_key="map_set.id", ondelete="CASCADE")
+    floor_id: str = Field(foreign_key="map_set_floor.id")
+    name: str
+    shape: str
+    role: str
+    occluder: bool = False
+    cx: float
+    cy: float
+    cz: float
+    sx: float
+    sy: float
+    sz: float
+    yaw_deg: float
+
+
+class MapSetPublication(SQLModel, table=True):
+    __tablename__ = "map_set_publication"
+    __table_args__ = (
+        Index(
+            "one_active_publication_per_set",
+            "map_set_id",
+            unique=True,
+            postgresql_where=text("active"),
+            sqlite_where=text("active"),
+        ),
+    )
+
+    id: int | None = Field(default=None, primary_key=True)
+    map_set_id: int = Field(foreign_key="map_set.id", ondelete="CASCADE")
+    content_revision: int
+    payload: dict = Field(sa_type=JSON)
+    active: bool
+    published_by: str
+    published_at: datetime = Field(
         default_factory=lambda: datetime.now(UTC), sa_type=DateTime(timezone=True)
     )
 

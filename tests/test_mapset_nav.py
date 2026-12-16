@@ -440,3 +440,116 @@ def test_preview_lists_skipped_member(nav_env, tmp_path):
         {"area_id": "member", "label": "Member", "reason": "version_changed"}
     ]
     assert preview.json()["floors"][0]["area_ids"] == ["origin"]
+
+
+@pytest.fixture
+def managed_env(nav_env, tmp_path, monkeypatch):
+    from server import navgraph
+    from tests import test_mapset_content_api as content
+
+    nav, api, _, _ = nav_env
+    c = content.building.__wrapped__(nav_env, tmp_path, monkeypatch)
+    api.include_router(navgraph.router)
+    api.state.area_id = "origin"
+    api.state.map_version = 1
+    return nav, c, content
+
+
+def _response(nav, path):
+    r = nav.get(path)
+    assert r.status_code == 200, r.text
+    return r.content, r.headers.get("etag")
+
+
+def test_managed_setup_identical_and_v1_unchanged(managed_env):
+    nav, c, t = managed_env
+    paths = ["/navgraph", "/occluder.bin", "/v2/nav"]
+    before = [_response(nav, path) for path in paths]
+    t.setup(c)
+    assert [_response(nav, path) for path in paths] == before
+    t.publish(c)
+    assert [_response(nav, path) for path in paths[:2]] == before[:2]
+
+
+def test_managed_fixture_draft_and_revert(managed_env):
+    nav, c, t = managed_env
+    t.setup(c)
+    assert t.ops(c, t.put(category="lab", aliases=["L"])).status_code == 200
+    first = t.publish(c)["publication"]
+    original, etag = _response(nav, "/v2/nav")
+    body = json.loads(original)
+    assert [(f["floor_id"], f["label"]) for f in body["floors"]] == [(t.B, "B"), (t.A, "A")]
+    assert body["floors"][1]["walkable"]["targets"] == [
+        dict(id=t.C, name="Lab", x=0.5, y=0.5, category="lab", aliases=["L"], area_id=None)
+    ]
+    assert [(m["floor_id"], m["floor_z"]) for m in body["members"]] == [
+        (t.A, 0),
+        (t.A, 0),
+        (t.B, 4),
+    ]
+    assert body == json.loads(
+        (FIXTURES / "nav_v2_managed_response.json").read_text(encoding="utf8")
+    )
+    assert t.ops(c, t.put(name="New"), t.assign(3, t.A), rev=2).status_code == 200
+    assert _response(nav, "/v2/nav") == (original, etag)
+    t.publish(c)
+    assert _response(nav, "/v2/nav")[1] != etag
+    assert (
+        c.post(t.URL + "/revert", json=dict(revision=3, publication_id=first["id"])).status_code
+        == 200
+    )
+    assert _response(nav, "/v2/nav") == (original, etag)
+
+
+def test_managed_removed_entry_preserves_grid(managed_env):
+    nav, c, t = managed_env
+    t.setup(c)
+    t.publish(c)
+    before = nav.get("/v2/nav").json()
+    r = c.delete("/api/map-set-entries/2", headers={"Content-Type": "application/json"})
+    assert r.status_code == 204
+    after = json.loads(_response(nav, "/v2/nav")[0])
+    assert [m["area_id"] for m in after["members"]] == ["origin", "third"]
+    assert [f["walkable"] for f in after["floors"]] == [f["walkable"] for f in before["floors"]]
+    assert nav.get("/v2/occluder.bin?area_id=member").status_code == 404
+
+
+def test_managed_occluder_uses_published_inverse_pose(managed_env):
+    from server.occluder import decode_eocc
+
+    nav, c, t = managed_env
+    path = "/v2/occluder.bin?area_id=member"
+    assert decode_eocc(_response(nav, path)[0]).indices.size == 3
+    t.setup(c)
+    box = t.box(t.A)
+    # Pusat muka G (1/3,0,2/3) masuk hanya bila yaw ikut dibalik.
+    box["value"].update(center=[4, 0, 1], size=[1, 0.1, 2])
+    assert t.ops(c, box).status_code == 200
+    t.publish(c)
+    data = _response(nav, path)
+    assert decode_eocc(data[0]).indices.size == 0
+    assert decode_eocc(_response(nav, "/v2/occluder.bin?area_id=origin")[0]).indices.size == 3
+    assert t.ops(c, t.remove(t.F, "object"), rev=2).status_code == 200
+    assert _response(nav, path) == data
+
+
+def test_managed_reused_entry_id_does_not_inherit_placement(managed_env, nav_env, tmp_path):
+    nav, c, t = managed_env
+    _, api, _, state = nav_env
+    t.setup(c)
+    t.publish(c)
+    r = c.delete("/api/map-set-entries/3", headers={"Content-Type": "application/json"})
+    assert r.status_code == 204
+    with Session(c.engine) as s:
+        s.get(db.Area, "outside").building_id = c.building_id
+        s.commit()
+    t.write_occluder_mesh(tmp_path / "outside")
+    entry = t.add_member(c, 1, "outside")
+    assert entry["id"] == 3
+    _set_pose(c, entry, revision=0)
+    assert state.refresh()
+    api.state.map_set = state.map_set
+    body = nav.get("/v2/nav").json()
+    new = next(m for m in body["members"] if m["area_id"] == "outside")
+    assert new["floor_id"] is None and new["floor_z"] is None and not new["occluder"]
+    assert nav.get("/v2/occluder.bin?area_id=outside").status_code == 404

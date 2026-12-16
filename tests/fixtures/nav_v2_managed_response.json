@@ -1,0 +1,110 @@
+{
+  "contract_version": 2,
+  "map_set": "test-set",
+  "map_set_revision": "81bd83c921ab",
+  "revision": "12b04226089b",
+  "floors": [
+    {
+      "floor_id": "00000000-0000-0000-0000-000000000002",
+      "label": "B",
+      "floor_z": 4,
+      "area_ids": [
+        "third"
+      ],
+      "walkable": {
+        "frame": "building",
+        "units": "m",
+        "cell_m": 0.1,
+        "origin": [
+          0,
+          0
+        ],
+        "width": 10,
+        "height": 10,
+        "bits": "////////////////Dw==",
+        "targets": []
+      },
+      "issues": []
+    },
+    {
+      "floor_id": "00000000-0000-0000-0000-000000000001",
+      "label": "A",
+      "floor_z": 0,
+      "area_ids": [
+        "origin",
+        "member"
+      ],
+      "walkable": {
+        "frame": "building",
+        "units": "m",
+        "cell_m": 0.1,
+        "origin": [
+          0,
+          0
+        ],
+        "width": 10,
+        "height": 10,
+        "bits": "////////////////Dw==",
+        "targets": [
+          {
+            "id": "00000000-0000-0000-0000-000000000003",
+            "name": "Lab",
+            "category": "lab",
+            "aliases": [
+              "L"
+            ],
+            "x": 0.5,
+            "y": 0.5,
+            "area_id": null
+          }
+        ]
+      },
+      "issues": []
+    }
+  ],
+  "members": [
+    {
+      "area_id": "origin",
+      "label": "Origin",
+      "map_version": 1,
+      "floor_id": "00000000-0000-0000-0000-000000000001",
+      "floor_z": 0,
+      "pose": {
+        "tx": 0,
+        "ty": 0,
+        "tz": 0,
+        "yaw_deg": 0
+      },
+      "occluder": true
+    },
+    {
+      "area_id": "member",
+      "label": "Member",
+      "map_version": 1,
+      "floor_id": "00000000-0000-0000-0000-000000000001",
+      "floor_z": 0,
+      "pose": {
+        "tx": 4,
+        "ty": 0,
+        "tz": 0,
+        "yaw_deg": 90
+      },
+      "occluder": true
+    },
+    {
+      "area_id": "third",
+      "label": "Member",
+      "map_version": 1,
+      "floor_id": "00000000-0000-0000-0000-000000000002",
+      "floor_z": 4,
+      "pose": {
+        "tx": 0,
+        "ty": 0,
+        "tz": 4,
+        "yaw_deg": 0
+      },
+      "occluder": true
+    }
+  ],
+  "issues": []
+}

@@ -146,6 +146,13 @@ def _write(request: Request, user: str) -> None:
         raise HTTPException(403, "only admins can change rooms and routes")
 
 
+def _write_content(request: Request, user: str, s: Session, area_id: str) -> None:
+    from server.mapset_content import require_unmanaged
+
+    _write(request, user)
+    require_unmanaged(s, area_id)
+
+
 def _cache_key(kind, area_id, loc) -> tuple:
     version_id = getattr(loc, "version_id", None)
     return id(loc.model), kind, area_id, version_id, json.dumps(loc.align, sort_keys=True)
@@ -216,7 +223,7 @@ def _unique_name(s, area_id: str, name: str, room_id: int | None = None) -> None
 
 @router.post("/api/areas/{area_id}/rooms", status_code=201)
 def add_room(area_id: str, body: RoomIn, request: Request, user: uploads.User, s: uploads.DB):
-    _write(request, user)
+    _write_content(request, user, s, area_id)
     _area(request, s, area_id)
     _unique_name(s, area_id, body.name)
     room = Room(area_id=area_id, name=body.name, x=body.x, y=body.y, created_by=user)
@@ -236,7 +243,7 @@ def _room(s, area_id: str, room_id: int) -> Room:
 def edit_room(
     area_id: str, room_id: int, body: RoomPatch, request: Request, user: uploads.User, s: uploads.DB
 ):
-    _write(request, user)
+    _write_content(request, user, s, area_id)
     room = _room(s, area_id, room_id)
     if body.name is not None:
         _unique_name(s, area_id, body.name, room_id)
@@ -252,6 +259,9 @@ def edit_room(
 def delete_room(area_id: str, room_id: int, user: uploads.User, s: uploads.DB) -> Response:
     if not auth.is_admin(user):
         raise HTTPException(403, "only admins can change rooms and routes")
+    from server.mapset_content import require_unmanaged
+
+    require_unmanaged(s, area_id)
     s.delete(_room(s, area_id, room_id))
     s.commit()
     return Response(status_code=204)
@@ -408,7 +418,7 @@ def test_route(area_id: str, body: RouteIn, request: Request, user: uploads.User
 
 @router.post("/api/areas/{area_id}/publish-graph")
 def publish_graph(area_id: str, request: Request, user: uploads.User, s: uploads.DB) -> dict:
-    _write(request, user)
+    _write_content(request, user, s, area_id)
     loc = _aligned(request, s, area_id)
     base, nav, _, _ = _draft(s, area_id, loc)  # graf lama tetap diterbitkan untuk APK lama
     if not base["edges"]:
