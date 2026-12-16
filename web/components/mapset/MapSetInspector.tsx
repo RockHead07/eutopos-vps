@@ -1,4 +1,7 @@
-import { useRef, useState, type ComponentProps, type ReactNode } from "react";
+import { photoUrl, type XY } from "@/lib/api";
+import { photoOutcome } from "@/lib/editorUi";
+import { PhotoPanel } from "@/components/editor3d/PhotoPanel";
+import { useEffect, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import { LockKeyhole } from "lucide-react";
 import { AxisField } from "@/components/editor3d/ui/AxisField";
 import { Chip } from "@/components/editor3d/ui/Chip";
@@ -37,7 +40,7 @@ function MemberAxisField({ revision, onCommit, ...props }: Omit<ComponentProps<t
 
 export function MapSetInspector({
   detail, entry, pose, pivotG, dirty, availableAreas, canEdit, busy, actions, originLoading,
-  onChange, onSave, onReset, onRename, onRemove, onRevert, onAdd, onEditContent,
+  onChange, onSave, onReset, onRename, onRemove, onRevert, onAdd, onPhoto, onExit,
 }: {
   detail: MapSetDetail;
   entry?: MapSetEntry;
@@ -56,7 +59,8 @@ export function MapSetInspector({
   onRemove(): void;
   onRevert(pose: MapSetPose): void;
   onAdd(area: string, label: string): Promise<boolean>;
-  onEditContent?: () => void;
+  onPhoto(): void;
+  onExit(): void;
 }) {
   const t = useT();
   const format = useFormatNumber();
@@ -100,6 +104,7 @@ export function MapSetInspector({
       </form>}
     </div>}
     {actions}
+    {canEdit && <Button size="sm" disabled={busy} variant="outline" onClick={onExit}>{t("editor3d.mapset.exitMode")}</Button>}
   </aside>;
 
   const status = entryStatus(entry, dirty);
@@ -121,9 +126,12 @@ export function MapSetInspector({
       {canEdit && <div><Button size="sm" variant="outline" disabled={busy}>{t("editor3d.mapset.rename")}</Button></div>}
     </form>
     <p>{entry.area_id}{entry.published_version ? ` · v${format(entry.published_version.version)}` : ""}</p>
-    {canEdit && onEditContent && <div>
-      <Button size="sm" disabled={busy} onClick={onEditContent}>{t("editor3d.mapset.editContent")}</Button>
-    </div>}
+    <div className="editor-panel-actions flex-wrap">
+      {canEdit && entry.published_version && <a className="underline" href={`/calibration/?version=${entry.published_version.id}`}>
+        {t("editor3d.ui.calibrate")}
+      </a>}
+      <Button size="sm" variant="outline" disabled={busy} onClick={onPhoto}>{t("editor3d.ui.photo")}</Button>
+    </div>
     <Chip tone={originLoading || status.kind === "stale" || dirty ? "warn" : "ok"}>
       {t(originLoading ? "editor3d.mapset.originLoading" : `editor3d.mapset.poseStatus.${status.kind}`)}
     </Chip>
@@ -167,4 +175,25 @@ export function MapSetInspector({
       })}</ul>
     </Foldout>
   </aside>;
+}
+
+export function MemberPhoto({ area, point }: { area: string; point?: XY }) {
+  const [outcome, setOutcome] = useState<ReturnType<typeof photoOutcome>>();
+  useEffect(() => {
+    if (!point) return;
+    const controller = new AbortController();
+    let url: string | undefined;
+    setOutcome(undefined);
+    void fetch(photoUrl(area, point), { signal: controller.signal }).then(async response => {
+      if (!response.ok) return setOutcome(photoOutcome({ ok: false, status: response.status }));
+      const blob = await response.blob();
+      if (controller.signal.aborted) return;
+      url = URL.createObjectURL(blob);
+      setOutcome(photoOutcome({ ok: true, url, heading: response.headers.get("x-heading-deg") }));
+    }).catch(error => {
+      if (!controller.signal.aborted) setOutcome(photoOutcome({ ok: false, error }));
+    });
+    return () => { controller.abort(); if (url) URL.revokeObjectURL(url); };
+  }, [area, point]);
+  return <PhotoPanel photo={outcome?.photo ?? null} error={outcome?.error ?? null} />;
 }

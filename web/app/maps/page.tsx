@@ -27,7 +27,7 @@ import {
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Icon, VersionBadge } from "@/lib/Icon";
 import Link from "@/lib/Link";
-import { api, ApiError, type Job, type Version } from "@/lib/api";
+import { api, mapsetApi, ApiError, type Job, type Version } from "@/lib/api";
 import { PageHead } from "@/lib/PageHead";
 import { Rows } from "@/lib/Rows";
 import { usePoll } from "@/lib/usePoll";
@@ -265,6 +265,9 @@ export default function MapsPage() {
   }
 
   const s = service.data;
+  const group = usePoll(() => mapsetApi.areaMapSet(s!.area_id!), 30000, [s?.area_id],
+    { enabled: !!s?.area_id, resetOnDepsChange: true });
+  const member = group.data;
   return (
     <>
       <PageHead crumbs={[{ label: t("nav.mapVersions") }]} title={t("maps.pageTitle")}>
@@ -274,7 +277,9 @@ export default function MapsPage() {
         <Panel>
           <span className="stat-label">{t("maps.servingArea")}</span>
           <span className="stat-value">{s ? (s.area_id ?? t("overview.none")) : <span className="skeleton row" />}</span>
-          {s?.area_id && <Link href={`/area/?id=${encodeURIComponent(s.area_id)}`}>{t("maps.editRoomsRoutes")}</Link>}
+          {s?.area_id && !group.loading && <Link href={member?.managed
+            ? `/mapset/?id=${member.id}${member.floor_id ? "&floor=" + member.floor_id : ""}`
+            : `/area/?id=${encodeURIComponent(s.area_id)}`}>{t("maps.editRoomsRoutes")}</Link>}
         </Panel>
         <Panel>
           <span className="stat-label">{t("maps.activeVersion")}</span>

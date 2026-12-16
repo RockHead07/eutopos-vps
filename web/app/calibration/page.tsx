@@ -10,6 +10,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import {
   api,
   areaApi,
+  mapsetApi,
   calibrationApi,
   formatDate,
   type AlignmentRow,
@@ -194,10 +195,12 @@ function CalibrationPage() {
     }
   }
 
+  const area = version?.area_id ?? "";
+  const group = usePoll(() => mapsetApi.areaMapSet(area), 30000, [area], { enabled: !!area, resetOnDepsChange: true });
+  const member = group.data;
   if (!Number.isInteger(versionId) || versionId <= 0) return <p className="error">{t("cal.noVersion")}</p>;
   if (version === null) return <p className="error">{t("cal.versionNotFound")}</p>;
 
-  const area = version?.area_id ?? "";
   const canSave = admin && !locked && points.length > 0 && parsed.errors.length === 0 && !problem;
   const canCalc = admin && locked && accepted > 0 && !!check?.ok;
   const why = !locked ? t("cal.needSet") : accepted === 0 ? t("cal.needImport") : !check?.ok ? t("cal.needCheck") : null;
@@ -240,7 +243,7 @@ function CalibrationPage() {
           <span className="text-sm font-semibold">{t("cal.republishTitle")}</span>
           <span className="text-sm">{t("cal.republishBody")}</span>
           <div>
-            <Link className="text-sm underline" href={`/area/?id=${encodeURIComponent(area)}`}>
+            <Link className="text-sm underline" href={member?.managed ? `/mapset/?id=${member.id}${member.floor_id ? "&floor=" + member.floor_id : ""}` : `/area/?id=${encodeURIComponent(area)}`}>
               {t("cal.republishLink")}
             </Link>
           </div>

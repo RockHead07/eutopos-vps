@@ -13,7 +13,9 @@ function AreaEditor({ id, onBack }: { id: string; onBack(): void }) {
   const { data: me } = usePoll(api.me, 60000);
   const { data: health } = useSharedPoll(api.health, 10000);
   const [published, setPublished] = useState<Pick<Version, "id" | "version"> | null>(null);
-  const [membership, setMembership] = useState<AreaMapSet | null>(null);
+  const router = useRouter();
+  const [membership, setMembership] = useState<AreaMapSet | null>();
+  const [error, setError] = useState("");
   const t = useT();
 
   useEffect(() => {
@@ -25,11 +27,18 @@ function AreaEditor({ id, onBack }: { id: string; onBack(): void }) {
       () => { if (current) setPublished(null); },
     );
     mapsetApi.areaMapSet(id).then(
-      (group) => { if (current) setMembership(group); },
-      () => { if (current) setMembership(null); },
+      (group) => {
+        if (!current) return;
+        if (group?.managed) router.replace(`/mapset/?id=${group.id}${group.floor_id ? "&floor=" + group.floor_id : ""}`);
+        else setMembership(group);
+      },
+      e => { if (current) setError(e.message); },
     );
     return () => { current = false; };
-  }, [id]);
+  }, [id, router]);
+
+  if (error) return <EditorFrame><p className="editor-empty" role="alert">{error}</p></EditorFrame>;
+  if (membership === undefined) return <AreaFallback />;
 
   const admin = !!me?.is_admin;
   const calibrationHref = admin && published ? `/calibration/?version=${published.id}` : null;

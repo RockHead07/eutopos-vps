@@ -1,5 +1,5 @@
 import type { LinkEndpoint, MapSetGrid, NavLinkData } from "../api.ts";
-import { cellOn } from "../walkable.ts";
+import { cellOn, decodeBits } from "../walkable.ts";
 import { applyPose, inversePose, type Pose4, type Vec3 } from "./pose.ts";
 
 export const LINK_SNAP_M = 0.5;
@@ -44,4 +44,35 @@ export function endpointToM(end: LinkEndpoint, pose: Pose4): Vec3 {
 export function endpointFromM(pointM: Vec3, areaId: string, pose: Pose4): LinkEndpoint {
   const [x, y, z] = applyPose(inversePose(pose), pointM);
   return { area_id: areaId, x, y, z };
+}
+
+export type FloorMemberRef = { area_id: string; floor_id: string | null; pose: Pose4 | null };
+export type FloorGridRef = Pick<MapSetGrid, "cell_m" | "origin" | "width" | "height" | "bits">;
+export type FloorGridState = { status: string; grid: FloorGridRef | null };
+export type LinkProblem = { link_id: number; end: "a" | "b"; reason: "off_walkable" | "no_walkable" };
+
+/** Periksa ujung penghubung di M terhadap grid lantai hasil bake; lantai belum siap tidak diperingatkan. */
+export function floorLinkProblems(
+  links: NavLinkData[],
+  members: readonly FloorMemberRef[],
+  floors: ReadonlyMap<string, FloorGridState>,
+): LinkProblem[] {
+  const byArea = new Map(members.map((m) => [m.area_id, m]));
+  const decoded = new Map<string, Uint8Array>();
+  return links.flatMap((link) => (["a", "b"] as const).flatMap<LinkProblem>((end) => {
+    const member = byArea.get(link[end].area_id);
+    if (!member || !member.floor_id || !member.pose) {
+      return [{ link_id: link.id, end, reason: "no_walkable" }];
+    }
+    const floor = floors.get(member.floor_id);
+    if (!floor || floor.status !== "ready") return [];
+    if (!floor.grid) return [{ link_id: link.id, end, reason: "no_walkable" }];
+    let bits = decoded.get(member.floor_id);
+    if (!bits) {
+      bits = decodeBits(floor.grid.bits);
+      decoded.set(member.floor_id, bits);
+    }
+    const [mx, my] = endpointToM(link[end], member.pose);
+    return onWalkable(floor.grid, bits, mx, my) ? [] : [{ link_id: link.id, end, reason: "off_walkable" }];
+  }));
 }

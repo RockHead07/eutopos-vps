@@ -19,3 +19,12 @@ export function testRoute(model: NavModel, start: { areaId: string; point: Vec3 
   const route = planRoute(floor.grid, [start.point[0], start.point[1]], [target.x, target.y]);
   return route ? { status: "ok", ...route, floorZ: floor.floorZ } : { status: "unreachable" };
 }
+
+// Gunakan grid hasil pekerja saat ini, termasuk ketika klik awal berada di tambalan.
+export function draftRoute(grid: NonNullable<NavFloor["grid"]> | null, floorZ: number, floorId: string,
+  start: XY, goal: { floor_id: string; x: number; y: number }): RouteTest {
+  if (goal.floor_id !== floorId) return { status: "other_floor" };
+  if (!grid) return { status: "no_floor" };
+  const route = planRoute(grid, start, [goal.x, goal.y]);
+  return route ? { status: "ok", ...route, floorZ } : { status: "unreachable" };
+}

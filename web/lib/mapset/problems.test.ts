@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { MapSetEntry } from "../api.ts";
+import type { ContentData, FloorInput, MapSetEntry, MapSetNav, NavGrid } from "../api.ts";
 import { modelFromNavV2 } from "../navcore/navModel.ts";
-import { mapSetProblems } from "./problems.ts";
+import { encodeBits } from "../walkable.ts";
+import { differsFromPublication, mapSetProblems } from "./problems.ts";
 
 test("mapSetProblems orders skipped, global and floor issues with actionable focus", () => {
   const entries = ["a", "b", "c"].map((area_id, i) =>
@@ -28,4 +29,29 @@ test("mapSetProblems orders skipped, global and floor issues with actionable foc
   assert.deepEqual(rows[3].focus, [3, 4, 2]);
   assert.equal(rows[4].text, "editor3d.mapset.issueUnknown");
   assert.equal(rows[4].focus, null);
+});
+
+test("differsFromPublication detects revision change, missing bake/nav, and area shift from pose change", () => {
+  const grid = (ox: number): NavGrid => ({
+    frame: "building", units: "m", cell_m: 1, origin: [ox, 0], width: 2, height: 1, bits: encodeBits(new Uint8Array([1, 1])),
+  });
+  const poi = { id: "p1", floor_id: "f1", name: "Lift", category: "lift", aliases: [], x: 0.5, y: 0.5 };
+  const base = {
+    managed: true, revision: 4,
+    floors: [{ id: "f1", name: "L1", order_index: 0, floor_z: 0 }],
+    pois: [poi], objects: [], members: [],
+    publications: [{ id: 1, content_revision: 4, active: true, published_at: "2026-12-16T00:00:00Z", published_by: "a" }],
+  } as unknown as ContentData;
+  const nav = {
+    floors: [{ floor_id: "f1", label: "L1", walkable: { ...grid(0), targets: [poi] } }],
+  } as unknown as MapSetNav;
+  const sameInputs: FloorInput[] = [{ floor_id: "f1", floor_z: 0, grid: grid(0), members: [] }];
+  const shiftedInputs: FloorInput[] = [{ floor_id: "f1", floor_z: 0, grid: grid(0.5), members: [] }];
+
+  assert.equal(differsFromPublication(base, sameInputs, nav), false);
+  assert.equal(differsFromPublication(base, shiftedInputs, nav), true);
+  assert.equal(differsFromPublication(base, null, nav), true);
+  assert.equal(differsFromPublication(base, sameInputs, null), true);
+  assert.equal(differsFromPublication({ ...base, revision: 5 }, sameInputs, nav), true);
+  assert.equal(differsFromPublication({ ...base, publications: [] }, sameInputs, nav), true);
 });

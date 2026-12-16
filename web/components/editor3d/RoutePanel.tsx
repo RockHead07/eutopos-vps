@@ -19,14 +19,13 @@ export function RouteSummary({ result, error }: { result: RouteResult | null; er
 }
 
 /** Panel uji rute, dari pemilihan titik mulai sampai simulasi jalan. */
-export function RoutePanel({ rooms, start, roomId, result, error, arrived, note, onRoom, onTest, onSimulate }: {
+export function RoutePanel({ rooms, start, roomId, result, error, arrived, onRoom, onTest, onSimulate }: {
   rooms: Room[];
   start: XY | null;
   roomId: number | null;
   result: RouteResult | null;
   error: TranslationKey | null;
   arrived: boolean;
-  note?: string;
   onRoom(roomId: number | null): void;
   onTest(): void;
   onSimulate(): void;
@@ -37,7 +36,6 @@ export function RoutePanel({ rooms, start, roomId, result, error, arrived, note,
     <aside className="editor-panel-content" aria-label={t("editor3d.ui.route")}>
       <h2 className="editor-panel-heading"><Route aria-hidden="true" />{t("editor3d.ui.route")}</h2>
       <div className="editor-form">
-        {note && <p className="text-muted-foreground">{note}</p>}
         <p>{start ? t("area.startPoint", { x: format(start[0], 2), y: format(start[1], 2) }) : t("area.clickMapSetStart")}</p>
         <select aria-label={t("area.pickRoom")} className="editor-field" value={roomId ?? ""}
           onChange={(event) => onRoom(event.target.value ? Number(event.target.value) : null)}>

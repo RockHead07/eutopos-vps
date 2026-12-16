@@ -4,21 +4,14 @@ import type { NavCheck } from "@/lib/api";
 import { useFormatNumber, useT } from "@/lib/i18n";
 import type { Problem } from "@/lib/navbake/editorLogic";
 
-export type ExtraProblem = {
-  key: string;
-  text: string;
-  onFocus(): void;
-};
-
-export function ProblemsPanel({ check, problems, extra, onFocus }: {
+export function ProblemsPanel({ check, problems, onFocus }: {
   check?: NavCheck;
   problems: Problem[];
-  extra?: ExtraProblem[];
   onFocus(problem: Problem): void;
 }) {
   const t = useT();
   const format = useFormatNumber();
-  const total = problems.length + (extra?.length ?? 0);
+  const total = problems.length;
   if (!total) {
     return <p className="text-muted-foreground">{t(check ? "editor3d.ui.noProblems" : "editor3d.ui.checkPending")}</p>;
   }
@@ -41,15 +34,6 @@ export function ProblemsPanel({ check, problems, extra, onFocus }: {
           </li>
         );
       })}
-      {extra?.map((item) => (
-        <li key={item.key} className="editor-problem">
-          <span className="editor-problem-dot" aria-hidden="true" data-level="warning" />
-          <span>{item.text}</span>
-          <Button variant="ghost" size="sm" onClick={item.onFocus}>
-            <Crosshair aria-hidden="true" />{t("editor3d.ui.focusProblem")}
-          </Button>
-        </li>
-      ))}
     </ul>
   );
 }
