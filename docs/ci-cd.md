@@ -41,6 +41,10 @@ Not covered by CI, on purpose:
   Dockerfile apart from the torch index.
 - **The six `/localize` tests that need a real map** (`EUTOPOS_MAP_DIR`). Skipped in CI, as on a laptop
   without map data.
+- **Real-scan posed SfM regression (`spike/regression_scans.py`).** Uses real building scans pointed
+  to by `EUTOPOS_REGRESSION_DIR`, which must never be stored in this public repository. Run this
+  command locally before changing `spike/posed_sfm.py`, `spike/visual_jump.py`, or `server/gate.py`:
+  `python spike/regression_scans.py` (optional `--jobs` and `--out`).
 - **Timing.** A GitHub runner is not one of the measured targets, so its timings are never results.
 
 `.github/dependabot.yml` opens weekly pull requests for action SHAs and for `uv.lock`, one per
