@@ -8,14 +8,14 @@ import type { Room, XY, MapSetGrid, NavLinkData, RegistrationFrame } from "@/lib
 import { useFormatNumber, useT, type TranslationKey } from "@/lib/i18n";
 import { applyPose, dragReleased, poseFromPlayCanvas, poseToPlayCanvas, rotateAboutPivot, type Pose4, type Vec3 } from "@/lib/mapset/pose";
 import { endpointToM } from "@/lib/mapset/links";
-import { roomToM } from "@/lib/mapset/rooms";
+import type { Poi, SetObject } from "@/lib/mapset/content";
 import { residualClass } from "@/lib/mapset/status";
 import type { NavObjectData } from "@/lib/navbake/types";
 import { buildingToPlayCanvas, playCanvasToBuilding } from "@/lib/splatAxes";
 import { cellOn } from "@/lib/walkable";
-
 type RoomSelection = { kind: "room"; entryId: number; roomId: number };
-export type MapSetSelection = RoomSelection | { kind: "set" } | { kind: "entry"; entryId: number }
+type PoiSelection = { kind: "poi"; id: string };
+export type MapSetSelection = RoomSelection | PoiSelection | { kind: "object"; id: string } | { kind: "set" } | { kind: "entry"; entryId: number }
   | { kind: "link"; linkId: number; end: "a" | "b" | null };
 export type MemberView = {
   entryId: number;
@@ -28,13 +28,16 @@ export type MemberView = {
   locked: boolean;
   revision: number;
   rooms: Room[];
-  objects?: NavObjectData[];
-  walkable?: { grid: MapSetGrid; bits: Uint8Array } | null;
+  ghost?: boolean;
   floorZ?: number | null;
   cutFloorZ?: number | null;
 };
 export type MapSetTool = "select" | "move" | "rotate" | "link" | "route" | "room";
 type Props = {
+  pois: Poi[];
+  objects: SetObject[];
+  floorZ: number;
+  walkable: { grid: MapSetGrid; bits: Uint8Array } | null;
   route?: { points: XY[]; start: Vec3; floorZ: number };
   focus?: Vec3;
   members: MemberView[];
@@ -48,7 +51,7 @@ type Props = {
   onFlyingChange(flying: boolean): void;
   onPoseChange(entryId: number, pose: Pose4, done: boolean, revision: number): void;
   onLinkEndMove(linkId: number, end: "a" | "b", pointM: Vec3): void;
-  onRoomMove(entryId: number, roomId: number, pointM: Vec3): void;
+  onPoiMove(id: string, point: XY): void;
   onPick(entryId: number, pointM: Vec3): void;
 };
 
@@ -62,7 +65,6 @@ type Rendered = {
   top?: number;
   limit?: number;
   releaseMesh?(): void;
-  releaseOverlays?(): void;
 };
 
 function setPose(entity: pc.Entity, pose: Pose4) {
@@ -89,7 +91,7 @@ function flatMaterial(color: pc.Color, opacity = 1) {
   return material;
 }
 
-function addOverlays(app: pc.Application, root: pc.Entity, view: MemberView) {
+function addOverlays(app: pc.Application, root: pc.Entity, view: Props) {
   const layer = new pc.Entity("Area overlays");
   root.addChild(layer);
   const volume = flatMaterial(new pc.Color(0.43, 0.74, 1), 0.28);
@@ -187,13 +189,14 @@ export function MapSetViewport(props: Props) {
     let disposed = false;
     const records = new Map<number, Rendered>();
     const hits = new Map<pc.MeshInstance, number>();
-    const roomHits = new Map<pc.MeshInstance, RoomSelection>();
+    let releaseGrid: (() => void) | undefined;
+    let previous: Props | undefined;
+    const roomHits = new Map<pc.MeshInstance, PoiSelection>();
     const roomNodes = new Map<string, pc.Entity>();
     const linkHits = new Map<pc.MeshInstance, { kind: "link"; linkId: number; end: "a" | "b" }>();
     const linkNodes = new Map<number, Record<"a" | "b", pc.Entity>>();
     function clear(record: Rendered) {
       record.releaseMesh?.();
-      record.releaseOverlays?.();
       record.colored?.destroy();
       record.root.destroy();
     }
@@ -237,7 +240,7 @@ export function MapSetViewport(props: Props) {
       for (const axis of ["x", "z", "xyz", "f"] as const) rotate.enableShape(axis, false);
       gizmos = { move, rotate };
       type Attachment = {
-        selection: RoomSelection | { kind: "entry"; entryId: number } | { kind: "link"; linkId: number; end: "a" | "b" };
+        selection: PoiSelection | { kind: "entry"; entryId: number } | { kind: "link"; linkId: number; end: "a" | "b" };
         entity: pc.Entity;
         mode: "move" | "rotate";
       };
@@ -283,10 +286,10 @@ export function MapSetViewport(props: Props) {
           }
           const { entity, selection, member } = gesture;
           const point = entity.getPosition();
-          if (selection.kind === "room") {
-            const g = playCanvasToBuilding(point);
+          if (selection.kind === "poi") {
+            const p = playCanvasToBuilding(point);
             sync();
-            current.current.onRoomMove(selection.entryId, selection.roomId, [g.x, g.y, g.z]);
+            current.current.onPoiMove(selection.id, [p.x, p.y]);
           } else if (selection.kind === "link") {
             const g = playCanvasToBuilding(point);
             current.current.onLinkEndMove(selection.linkId, selection.end, [g.x, g.y, g.z]);
@@ -312,7 +315,7 @@ export function MapSetViewport(props: Props) {
       function fit() {
         let bounds: pc.BoundingBox | undefined;
         for (const record of records.values()) {
-          if (!record.root.enabled) continue;
+          if (!record.root.enabled || record.view?.ghost) continue;
           for (const inst of record.instances.keys()) {
             if (bounds) bounds.add(inst.aabb);
             else bounds = inst.aabb.clone();
@@ -324,13 +327,10 @@ export function MapSetViewport(props: Props) {
         controls.reset(center, center.clone().add(new pc.Vec3(0.6, 1, 0.8).normalize().mulScalar(size)));
       }
 
-      function syncRooms(members: MemberView[], tool: MapSetTool) {
+      function syncPins(tool: MapSetTool) {
         const active = new Set<string>();
-        for (const member of members) {
-          const { entryId, pose, floorZ } = member;
-          if (floorZ == null) continue;
-          for (const room of member.rooms) {
-            const key = `${entryId}:${room.id}`;
+        for (const room of current.current.pois) {
+            const key = room.id;
             active.add(key);
             let pin = roomNodes.get(key);
             if (pin && pin === dragging?.entity) continue;
@@ -342,15 +342,13 @@ export function MapSetViewport(props: Props) {
                 part.setLocalScale(w, h, w);
                 part.setLocalPosition(0, y, 0);
                 pin.addChild(part);
-                for (const inst of part.render!.meshInstances) roomHits.set(inst, { kind: "room", entryId, roomId: room.id });
+                for (const inst of part.render!.meshInstances) roomHits.set(inst, { kind: "poi", id: room.id });
               }
               engine.root.addChild(pin);
               roomNodes.set(key, pin);
             }
-            pin.enabled = member.visible;
             pin.name = room.name;
-            position(pin, [...roomToM(room, pose), floorZ + pose.tz]);
-          }
+            position(pin, [room.x, room.y, current.current.floorZ]);
         }
         for (const [key, pin] of roomNodes) {
           if (active.has(key) || pin === dragging?.entity) continue;
@@ -396,7 +394,7 @@ export function MapSetViewport(props: Props) {
           for (const end of ["a", "b"] as const) {
             const member = areaViews.get(link[end].area_id);
             const node = nodes[end];
-            node.enabled = !!member?.visible;
+            node.enabled = !!member?.visible && !member.ghost;
             node.render!.meshInstances[0].pick = tool !== "link" && tool !== "route" && tool !== "room";
             if (member && dragging?.entity !== node) position(node, endpointToM(link[end], member.pose));
           }
@@ -421,7 +419,6 @@ export function MapSetViewport(props: Props) {
         }
       });
 
-      let framed = false;
       function loadMesh(record: Rendered, data: ArrayBuffer, id: number) {
         const url = URL.createObjectURL(new Blob([data], { type: "model/gltf-binary" }));
         let cancelled = false;
@@ -467,10 +464,7 @@ export function MapSetViewport(props: Props) {
               }
             }
             sync();
-            if (!framed) {
-              fit();
-              framed = true;
-            }
+            if (!record.view?.ghost && !current.current.focus) fit();
           } catch {
             setError("editor3d.mapset.viewportError");
           }
@@ -535,24 +529,26 @@ export function MapSetViewport(props: Props) {
               record.limit = limit;
             }
           }
-          if (!before || before.objects !== view.objects ||
-              before.walkable !== view.walkable || before.floorZ !== view.floorZ) {
-            record.releaseOverlays?.();
-            record.releaseOverlays = addOverlays(engine, record.content, view);
-          }
-          if (tint && (!record.colored || before?.color !== view.color)) {
+          if ((tint || view.ghost) && (!record.colored || before?.color !== view.color || before?.ghost !== view.ghost)) {
             const prior = record.colored;
-            record.colored = flatMaterial(new pc.Color().fromString(view.color));
+            record.colored = flatMaterial(new pc.Color().fromString(view.color), view.ghost ? 0.15 : 1);
             for (const inst of record.instances.keys()) inst.material = record.colored;
             prior?.destroy();
           }
           for (const [inst, original] of record.instances) {
-            const material = tint && record.colored ? record.colored : original;
+            inst.pick = !view.ghost;
+            const material = (tint || view.ghost) && record.colored ? record.colored : original;
             if (inst.material !== material) inst.material = material;
           }
         }
         setMaxHeight(max);
-        syncRooms(members, tool);
+        const latest = current.current;
+        if (previous?.walkable !== latest.walkable || previous.objects !== latest.objects || previous.floorZ !== latest.floorZ) {
+          releaseGrid?.();
+          releaseGrid = addOverlays(engine, engine.root, latest);
+          previous = latest;
+        }
+        syncPins(tool);
         syncLinks(members, links, tool);
         if (!dragging && gizmos) {
           let next: Attachment | null = null;
@@ -561,8 +557,8 @@ export function MapSetViewport(props: Props) {
             if (record?.root.enabled && !record.view?.locked && record.instances.size > 0) {
               next = { entity: record.root, mode: tool, selection: selected };
             }
-          } else if (canEdit && tool === "move" && selected?.kind === "room") {
-            const entity = roomNodes.get(`${selected.entryId}:${selected.roomId}`);
+          } else if (canEdit && tool === "move" && selected?.kind === "poi") {
+            const entity = roomNodes.get(selected.id);
             if (entity?.enabled) next = { entity, mode: "move", selection: selected };
           } else if (canEdit && tool !== "link" && tool !== "route" && tool !== "room" && selected?.kind === "link" && selected.end) {
             const entity = linkNodes.get(selected.linkId)?.[selected.end];
@@ -570,7 +566,7 @@ export function MapSetViewport(props: Props) {
           }
           if (attached?.entity !== next?.entity || attached?.mode !== next?.mode) {
             if (attached) gizmos[attached.mode].detach();
-            for (const axis of ["y", "xy", "yz", "xyz"] as const) move.enableShape(axis, next?.selection.kind !== "room");
+            for (const axis of ["y", "xy", "yz", "xyz"] as const) move.enableShape(axis, next?.selection.kind !== "poi");
             if (next) gizmos[next.mode].attach(next.entity);
             attached = next;
           }
@@ -648,7 +644,7 @@ export function MapSetViewport(props: Props) {
       }
 
       function cancelRoomDrag(event: KeyboardEvent | PointerEvent) {
-        if (dragging?.selection.kind !== "room") return;
+        if (dragging?.selection.kind !== "poi") return;
         if (event instanceof KeyboardEvent) {
           if (event.key !== "Escape") return;
           event.preventDefault();
@@ -699,6 +695,7 @@ export function MapSetViewport(props: Props) {
       if (gizmos) for (const gizmo of Object.values(gizmos)) gizmo.destroy();
       scene.current = null;
       for (const record of records.values()) clear(record);
+      releaseGrid?.();
       pins?.destroy();
       frameLayer?.destroy();
       if (frameMaterials) for (const material of Object.values(frameMaterials)) material.destroy();

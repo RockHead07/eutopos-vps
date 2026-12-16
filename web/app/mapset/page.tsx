@@ -44,7 +44,7 @@ function MapSetPage() {
   }
   return (
     <EditorWidthGate onBack={back}>
-      <MapSetEditor key={id} id={Number(id)} onBack={back} />
+      <MapSetEditor key={id} id={Number(id)} initialFloor={params.get("floor")} onBack={back} />
     </EditorWidthGate>
   );
 }
