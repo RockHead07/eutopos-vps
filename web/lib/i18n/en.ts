@@ -90,7 +90,7 @@ export const en = {
   "editor3d.mapset.removeFloor": "Delete empty floor",
   "editor3d.mapset.savePending": "Saving draft",
   "editor3d.mapset.saveDone": "Draft saved",
-  "editor3d.mapset.saveFailed": "Edit failed. Reloading from server.",
+  "editor3d.mapset.saveFailed": "Edit failed. Draft reloaded from the server.",
   "editor3d.mapset.retry": "Reload",
   "editor3d.mapset.unchanged": "Matches publication",
   "editor3d.mapset.changed": "Unpublished changes",

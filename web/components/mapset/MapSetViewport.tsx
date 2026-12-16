@@ -38,7 +38,7 @@ type Props = {
   onObjectChange(item: SetObject): void;
   objects: SetObject[];
   floorZ: number;
-  walkable: { grid: MapSetGrid; bits: Uint8Array } | null;
+  walkable: { grid: MapSetGrid; bits: Uint8Array; top: number } | null;
   route?: { points: XY[]; start: Vec3; floorZ: number };
   focus?: Vec3;
   members: MemberView[];
@@ -113,7 +113,8 @@ function addOverlays(app: pc.Application, root: pc.Entity, view: Props) {
       }
       texture.unlock();
       gridMesh = new pc.Mesh(app.graphicsDevice);
-      const z = floorZ + 0.025, xmax = x + width * cell_m, ymax = y + height * cell_m;
+      // Lapisan gabungan harus terlihat juga di atas mesh anggota yang sedikit lebih tinggi.
+      const z = view.walkable.top + 0.025, xmax = x + width * cell_m, ymax = y + height * cell_m;
       gridMesh.setPositions([x, z, -y, xmax, z, -y, xmax, z, -ymax, x, z, -ymax]);
       gridMesh.setUvs(0, [0, 0, 1, 0, 1, 1, 0, 1]);
       gridMesh.setIndices([0, 1, 2, 0, 2, 3]);
@@ -704,6 +705,7 @@ export function MapSetViewport(props: Props) {
         },
       };
       sync();
+      if (current.current.focus) scene.current.focus(current.current.focus);
       engine.start();
     } catch {
       setError("editor3d.mapset.viewportError");

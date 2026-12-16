@@ -104,6 +104,7 @@ export function MapSetEditor({ id, initialFloor, onBack }: { id: number; initial
     ? draftRoute(routeGrid, floorZ, floorId, [start[0], start[1]], goal) : null, [routeGrid, floorZ, floorId, start, goal, tested]);
   const walkable = useMemo(() => bake.result && ({
     grid: bake.result.grid, bits: decodeBits(bake.result.grid.bits),
+    top: Math.max(...bake.result.members.map(m => m.floorZ)),
   }), [bake.result]);
   const objects = useMemo(() => data?.objects.filter(o => o.floor_id === floorId) ?? [], [data?.objects, floorId]);
   const pois = useMemo(() => data?.pois.filter(p => p.floor_id === floorId) ?? [], [data?.pois, floorId]);
@@ -686,8 +687,8 @@ export function MapSetEditor({ id, initialFloor, onBack }: { id: number; initial
       {draft.error && <button role="alert" className="error" onClick={draft.dismiss}>
         {t(draft.error.message === "map inputs changed" ? "editor3d.mapset.mapChanged" : "editor3d.mapset.saveFailed")} {draft.error.message} ×
       </button>}
-      <Chip tone={draft.saveState === "saved" ? "ok" : "warn"}>{t(draft.saveState === "saved" ? "editor3d.mapset.saveDone" : "editor3d.mapset.savePending")}</Chip>
-      <span>{t(data.publications.find(p => p.active)?.content_revision === data.revision && !hasDrafts ? "editor3d.mapset.unchanged" : "editor3d.mapset.changed")}</span>
+      {!draft.error && <Chip tone={draft.saveState === "saved" ? "ok" : "warn"}>{t(draft.saveState === "saved" ? "editor3d.mapset.saveDone" : "editor3d.mapset.savePending")}</Chip>}
+      <span>{t(draft.saveState === "saved" && data.publications.find(p => p.active)?.content_revision === data.revision && !hasDrafts ? "editor3d.mapset.unchanged" : "editor3d.mapset.changed")}</span>
       {bake.result && <span>{number(floorZ, 2)} m · {number(bake.result.ms, 1)} ms</span>}
       {bake.status === "baking" && <span>{t("editor3d.mapset.baking")}</span>}
       {bake.error && <span role="alert">{t(bake.error === "grid too large" ? "editor3d.mapset.tooLarge" : "editor3d.mapset.bakeError")}</span>}

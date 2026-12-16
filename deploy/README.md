@@ -108,7 +108,15 @@ Bobot model (MegaLoc 915 MB, ALIKED, LightGlue) diunduh saat pertama menyala dan
 
 ### Lokalisasi MapSet (opsional)
 
-Admin bisa menyunting dan menerbitkan POI semua anggota dari susunan peta. Gunakan mode sunting anggota untuk tambalan dan penghalang. Masalah gabungan serta uji rute lintas peta dapat diperiksa di sana sebelum mode MapSet dinyalakan.
+Buka MapSet dan pilih **Siapkan gedung**. Periksa usulan lantai dan tempatkan peta baru
+pada lantai yang sesuai. Admin menyunting POI, tambalan, dan penghalang di lantai aktif.
+Satu tambalan atau penghalang berlaku untuk semua peta yang bertumpang tindih di lantai itu.
+Tautan lama ke editor area anggota yang sudah ditempatkan membuka lantai yang sesuai.
+
+Periksa **Masalah** dan **Uji rute** pada draf tiap lantai. Tunggu penyimpanan dan penghitungan
+selesai, lalu pilih **Terbitkan** dan periksa ringkasan seluruh gedung. **Riwayat terbitan**
+bisa memulihkan versi yang dilayani tanpa mengganti draf. **Keluar dari mode gedung**
+menghapus draf dan riwayat terbitan gedung setelah konfirmasi.
 
 1. Siapkan MapSet dengan slug unik di antara semua gedung dan anggota dengan peta terbit,
    penyelarasan serta pose yang berlaku. Di `deploy/.env`, isi `EUTOPOS_MAPSET` dengan slug.

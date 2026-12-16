@@ -66,6 +66,7 @@ export function useMapSetContent(mapSetId: number) {
 
   function edit(ops: Op[], label: string) {
     if (!current.current || !ops.length) return;
+    setError(null);
     past.current.push({ label, forward: ops, backward: inverseOps(current.current, ops) });
     future.current = [];
     save(ops);

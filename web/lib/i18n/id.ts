@@ -94,7 +94,7 @@ export const id: Record<TranslationKey, string> = {
   "editor3d.mapset.removeFloor": "Hapus lantai kosong",
   "editor3d.mapset.savePending": "Menyimpan draf",
   "editor3d.mapset.saveDone": "Draf tersimpan",
-  "editor3d.mapset.saveFailed": "Suntingan gagal. Memuat ulang dari server.",
+  "editor3d.mapset.saveFailed": "Suntingan gagal. Draf dimuat ulang dari server.",
   "editor3d.mapset.retry": "Muat ulang",
   "editor3d.mapset.unchanged": "Sesuai terbitan",
   "editor3d.mapset.changed": "Belum diterbitkan",
