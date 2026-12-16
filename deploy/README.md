@@ -502,3 +502,79 @@ Layanan `worker` mendukung variabel lingkungan `EUTOPOS_POSED_SFM` di `deploy/.e
 
 * **Fungsi**: bila disetel ke `1` (atau `true`/`yes`/`on`), `worker` meneruskan `capture/frames.jsonl` ke `spike/run.py --arcore-poses` untuk unggahan aplikasi Capture, sehingga peta dibangun lewat triangulasi pose tetap dan BA berprior (bukan SfM inkremental). Unggahan video biasa tanpa `frames.jsonl` tetap berjalan lewat jalur lama tanpa opsi ini.
 * **Fallback otomatis**: bila berkas pose tidak terbaca, ada foto peta tanpa pose, intrinsik `K` hilang, atau ukuran `K` tidak cocok dengan ukuran foto, `spike/run.py` otomatis kembali ke SfM inkremental dan mencatat `mapper: "incremental"` beserta alasan di `posed_fallback` pada `summary.json` (sekaligus mencetaknya ke log pekerjaan).
+
+## 11. Pintu khusus pengunjung (`/nav/`)
+
+Layanan `visitor` (`deploy/compose.visitor.yaml`) membuka halaman navigasi AR `/nav/` lewat hostname terpisah tanpa login Cloudflare Access, sambil menutup dashboard, unggahan, dan rute internal dengan daftar putih ketat. Kontainer ini tidak membuka port ke host dan gagal tertutup (`403`) bila `EUTOPOS_VISITOR_PROXY` kosong atau salah tulis, sementara status kesehatannya tetap `healthy` agar deploy otomatis tidak batal.
+
+### 1. Atur `deploy/.env`
+
+Tambahkan `compose.visitor.yaml` ke `COMPOSE_FILE` dan isi `EUTOPOS_VISITOR_PROXY` dengan alamat IP atau CIDR proxy di depan Cloudflare (contoh memakai rentang dokumentasi `203.0.113.0/24`; bisa IPv4 atau IPv6):
+
+```text
+COMPOSE_FILE=compose.yaml:compose.gpu.yaml:compose.tunnel.yaml:compose.visitor.yaml
+EUTOPOS_VISITOR_PROXY=203.0.113.0/24
+```
+
+Lalu nyalakan layanan:
+
+```bash
+cd ~/eutopos-vps/deploy
+docker compose up -d
+```
+
+### 2. Tambahkan rute tunnel di Cloudflare
+
+Di konfigurasi tunnel yang sama, tambahkan hostname pengunjung (contoh `nav.example.org`) menuju `http://visitor:8080`:
+
+* **Tanpa aplikasi Access** pada hostname pengunjung agar pengunjung langsung membuka `/nav/`.
+* **Jangan ubah rute lama** (dashboard dan SSH tetap memakai hostname masing-masing di belakang Access).
+
+### 3. Konfigurasi proxy di depan Cloudflare
+
+Ponsel mengakses domain proxy lewat **HTTPS** (wajib: akses kamera dan WebXR ditolak browser pada HTTP biasa). Proxy meneruskan ke hostname tunnel pengunjung dengan `Host` dan SNI yang cocok, serta **menimpa** `X-Forwarded-For` memakai `$remote_addr` (bukan `$proxy_add_x_forwarded_for`) agar pembatas laju per pengunjung tidak bisa diakali lewat header palsu dari ponsel:
+
+```nginx
+server {
+    listen 443 ssl http2;
+    server_name nav.example.org;
+
+    # Sertifikat TLS domain pengunjung dipasang di sini.
+    client_max_body_size 8m;
+
+    location / {
+        proxy_pass https://nav.example.org;
+        proxy_http_version 1.1;
+        proxy_set_header Host nav.example.org;
+        proxy_ssl_server_name on;
+        proxy_ssl_name nav.example.org;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_read_timeout 60s;
+        proxy_send_timeout 60s;
+    }
+}
+```
+
+### 4. Pemeriksaan setelah dipasang
+
+```bash
+# Pastikan kontainer visitor sehat dan tidak membuka port host
+docker compose ps visitor
+
+# Lewat domain pengunjung (melalui proxy HTTPS):
+curl -sI https://nav.example.org/           # 302 dengan Location: /nav/
+curl -sI https://nav.example.org/nav/       # 200
+curl -sI https://nav.example.org/api/jobs   # 404
+curl -sI https://nav.example.org/docs       # 404
+```
+
+Permintaan langsung ke hostname tunnel pengunjung tanpa melalui IP di `EUTOPOS_VISITOR_PROXY` harus menjawab `403`. Untuk menguji seluruh perilaku secara lokal memakai Docker tanpa menyentuh server produksi:
+
+```bash
+uv run python deploy/visitor/uji.py
+```
+
+### 5. Cara mematikan
+
+* **Menutup akses sementara tanpa mencabut layanan:** kosongkan atau hapus `EUTOPOS_VISITOR_PROXY` di `deploy/.env`, lalu jalankan `docker compose up -d visitor`. Semua permintaan langsung dijawab `403` sementara kontainer tetap sehat.
+* **Mematikan layanan penuh:** hapus `:compose.visitor.yaml` dari `COMPOSE_FILE` di `deploy/.env`, jalankan `docker compose up -d --remove-orphans`, dan hapus rute hostname pengunjung di Cloudflare Tunnel.
