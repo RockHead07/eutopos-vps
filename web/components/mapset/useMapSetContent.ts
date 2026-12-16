@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { mapsetContentApi as api, type ContentData } from "@/lib/api";
 import { applyOps, inverseOps, type Op } from "@/lib/mapset/content";
-import { createQueue, type ContentQueue } from "@/lib/mapset/contentQueue";
+import { createQueue, keepHistoryOnReload, type ContentQueue } from "@/lib/mapset/contentQueue";
 
 type Change = { label: string; forward: Op[]; backward: Op[] };
 
@@ -22,15 +22,21 @@ export function useMapSetContent(mapSetId: number) {
 
   const reload = useCallback(async (cause?: Error) => {
     const token = ++generation.current;
+    const prevRevision = current.current?.revision ?? null;
     queue.current = null;
-    past.current = [];
-    future.current = [];
-    update(null);
+    if (cause) {
+      past.current = [];
+      future.current = [];
+    }
     setError(cause ?? null);
     setSaveState(cause ? "error" : "saving");
     try {
       const fresh = await api.get(mapSetId);
       if (token !== generation.current) return;
+      if (!keepHistoryOnReload(prevRevision, fresh.revision, cause)) {
+        past.current = [];
+        future.current = [];
+      }
       queue.current = createQueue(async (revision, ops) => {
         const response = await api.ops(mapSetId, revision, ops);
         if (token === generation.current && current.current) {
@@ -42,12 +48,17 @@ export function useMapSetContent(mapSetId: number) {
       setSaveState("saved");
     } catch (e) {
       if (token !== generation.current) return;
+      past.current = [];
+      future.current = [];
       setError(e as Error);
       setSaveState("error");
     }
   }, [mapSetId]);
 
   useEffect(() => {
+    past.current = [];
+    future.current = [];
+    update(null);
     void reload();
     return () => { generation.current++; queue.current = null; };
   }, [reload]);
@@ -65,7 +76,7 @@ export function useMapSetContent(mapSetId: number) {
   }
 
   function edit(ops: Op[], label: string) {
-    if (!current.current || !ops.length) return;
+    if (!current.current || !queue.current || !ops.length) return;
     setError(null);
     past.current.push({ label, forward: ops, backward: inverseOps(current.current, ops) });
     future.current = [];
@@ -73,6 +84,7 @@ export function useMapSetContent(mapSetId: number) {
   }
 
   function undo() {
+    if (!queue.current) return;
     const change = past.current.pop();
     if (!change) return;
     future.current.push(change);
@@ -80,6 +92,7 @@ export function useMapSetContent(mapSetId: number) {
   }
 
   function redo() {
+    if (!queue.current) return;
     const change = future.current.pop();
     if (!change) return;
     past.current.push(change);
@@ -88,6 +101,6 @@ export function useMapSetContent(mapSetId: number) {
 
   return {
     data, content: data, edit, undo, redo, saveState, reload, error, dismiss: () => setError(null),
-    canUndo: !!past.current.length, canRedo: !!future.current.length,
+    canUndo: !!past.current.length && !!queue.current, canRedo: !!future.current.length && !!queue.current,
   };
 }

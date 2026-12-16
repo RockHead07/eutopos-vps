@@ -166,12 +166,9 @@ export function MapSetEditor({ id, initialFloor, onBack }: { id: number; initial
   }
 
   useEffect(() => {
-    if (!data) {
-      setTool("select");
-      setSelection({ kind: "set" });
-      setFirstEnd(null);
-    }
-  }, [data]);
+    if (!draft.error) return;
+    items.setPending(null); setTool("select"); setSelection({ kind: "set" }); setFirstEnd(null);
+  }, [draft.error]);
 
   function select(next: MapSetSelection | null) {
     items.setPending(null);

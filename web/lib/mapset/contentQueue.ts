@@ -6,6 +6,14 @@ export type ContentQueue = {
   reset(revision: number): void;
 };
 
+export function keepHistoryOnReload(
+  prevRevision: number | null,
+  freshRevision: number,
+  cause?: Error,
+): boolean {
+  return !cause && prevRevision !== null && prevRevision === freshRevision;
+}
+
 export function createQueue(
   send: (revision: number, ops: Op[]) => Promise<{ revision: number }>, start: number,
 ): ContentQueue {
