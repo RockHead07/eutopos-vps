@@ -22,7 +22,7 @@ import { api, mapsetContentApi, ApiError, mapsetApi, type LinkEndpoint, type Map
 import { afterPaste, clipboardStorage, pasteLink, readClipboard, replaceClipboard, withRecentLink, writeClipboard, type ClipboardItem } from "@/lib/editorClipboard";
 import { useFormatNumber, useT, type TranslationKey } from "@/lib/i18n";
 import { applyPose, inversePose, IDENTITY, samePose, stagePoseDraft, type Pose4, type PoseDraft, type Vec3 } from "@/lib/mapset/pose";
-import { LINK_SNAP_M, endpointFromM, linkProblems } from "@/lib/mapset/links";
+import { LINK_SNAP_M, endpointFromM, floorLinkProblems } from "@/lib/mapset/links";
 import { affectedEntries, isStaleRevision, memberColor, memberMeshState, originReloadState, readyAfterRemoval, registrationMatchesProposal, versionSwitch } from "@/lib/mapset/status";
 import { usePoll } from "@/lib/usePoll";
 import { Issues, Publishing, useCheck } from "./PublishContentDialog";
@@ -403,12 +403,10 @@ export function MapSetEditor({ id, initialFloor, onBack }: { id: number; initial
   const affected = affectedEntries(detail.entries);
   const links = withRecentLink(snapshot.data?.links ?? [], recentLink);
   const activeLink = selection?.kind === "link" ? links.find((link) => link.id === selection.linkId) : undefined;
-  const grids = new Map(detail.entries.map((entry) => [entry.area_id, assets[entry.id]?.walkable ?? null]));
-  const problems = linkProblems(links, grids).flatMap((problem) => {
-    const link = links.find((row) => row.id === problem.link_id);
-    if (!link || !detail.entries.some((entry) => entry.area_id === link[problem.end].area_id && assets[entry.id])) return [];
-    return [{ ...problem, name: link.name }];
-  });
+  const floorGrids = new Map(Object.entries(bake.all).map(([k, v]) => [k, { status: v.status, grid: v.result?.grid ?? null }]));
+  const problems = floorLinkProblems(links, inputs, floorGrids).map((problem) => ({
+    ...problem, name: links.find((row) => row.id === problem.link_id)?.name ?? "",
+  }));
   const count = problems.length + review.issues.length;
   const incomplete = Object.values(bake.all).some(b => b.error || b.result?.skipped.length);
 
@@ -439,7 +437,7 @@ export function MapSetEditor({ id, initialFloor, onBack }: { id: number; initial
     const member = members.find((m) => m.entryId === entryId);
     if (!member) return;
     const endpoint = endpointFromM(pointM, member.areaId, member.pose);
-    if (!firstEnd || !grids.has(firstEnd.area_id)) {
+    if (!firstEnd || !detail?.entries.some((entry) => entry.area_id === firstEnd.area_id)) {
       setFirstEnd(endpoint);
       setSameArea(false);
       select({ kind: "entry", entryId });
