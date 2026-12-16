@@ -392,7 +392,7 @@ export function MapSetEditor({ id, initialFloor, onBack }: { id: number; initial
       entryId: entry.id, areaId: entry.area_id, mesh: asset?.mesh ?? null, pose,
       color: memberColor(index), visible: isolated === null ? !hidden.has(entry.id) : isolated === entry.id,
       locked: entry.is_origin, revision: entry.revision, ghost: mem?.floor_id !== floorId,
-      floorZ: asset?.floorZ, cutFloorZ: memberCutFloorZ(asset?.metadata?.floor_z, entry.id, mem?.floor_id, pose.tz, bake.all), pivotG: asset?.pivotG ?? ORIGIN,
+      floorZ: asset?.floorZ, cutFloorZ: memberCutFloorZ(asset?.metadata?.floor_z, entry.id, mem?.floor_id, mem?.pose?.tz ?? pose.tz, bake.all), pivotG: asset?.pivotG ?? ORIGIN,
     };
   });
   const missing = new Set(detail.entries.filter((entry) => {
@@ -682,6 +682,7 @@ export function MapSetEditor({ id, initialFloor, onBack }: { id: number; initial
       {draft.error && <button role="alert" className="error" onClick={draft.dismiss}>
         {t(draft.error.message === "map inputs changed" ? "editor3d.mapset.mapChanged" : "editor3d.mapset.saveFailed")} {draft.error.message} ×
       </button>}
+      {draft.saveState === "error" && <Button size="sm" variant="outline" onClick={() => void draft.reload()}>{t("editor3d.mapset.retry")}</Button>}
       {!draft.error && <Chip tone={draft.saveState === "saved" ? "ok" : "warn"}>{t(draft.saveState === "saved" ? "editor3d.mapset.saveDone" : "editor3d.mapset.savePending")}</Chip>}
       <span>{t(draft.saveState === "saved" && !hasDrafts && !review.changed ? "editor3d.mapset.unchanged" : "editor3d.mapset.changed")}</span>
       {bake.result && <span>{number(floorZ, 2)} m · {number(bake.result.ms, 1)} ms</span>}

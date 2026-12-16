@@ -33,7 +33,7 @@ test("mapSetProblems orders skipped, global and floor issues with actionable foc
 
 test("differsFromPublication detects revision change, missing bake/nav, and area shift from pose change", () => {
   const grid = (ox: number): NavGrid => ({
-    frame: "building", units: "m", cell_m: 1, origin: [ox, 0], width: 2, height: 1, bits: encodeBits(new Uint8Array([0b11])),
+    frame: "building", units: "m", cell_m: 1, origin: [ox, 0], width: 2, height: 1, bits: encodeBits(new Uint8Array([1, 1])),
   });
   const poi = { id: "p1", floor_id: "f1", name: "Lift", category: "lift", aliases: [], x: 0.5, y: 0.5 };
   const base = {
