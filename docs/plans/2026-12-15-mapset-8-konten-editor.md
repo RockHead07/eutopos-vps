@@ -69,12 +69,14 @@ export function filterPois(pois: Poi[], options: { query: string; categories: st
 - Produces:
 
 ```ts
-export type BakeMember = { entryId: number; positionsG: Float32Array; indices: Uint32Array; pose: Pose4 };
+export type BakeMember = { entryId: number; positionsG: Float32Array; indices: Uint32Array; pose: Pose4;
+  floorZ: number | null; cameraZ: number | null };   // keduanya dalam M
 export function floorGrid(bounds: { min: Vec3; max: Vec3 }[]): GridGeom | null;   // spec bagian 3, null bila terlalu besar
-export async function bakeFloor(members: BakeMember[], objects: SetObject[], params: NavParams, floorZ: number | null):
+export async function bakeFloor(members: BakeMember[], objects: SetObject[], params: NavParams):
   Promise<{ grid: NavGrid; floorZ: number; members: { entryId: number; floorZ: number }[]; ms: number } | null>;
 ```
 
+- **Tinggi lantai tiap peta.** Bila `members[].floor_z` dari `GET /content` terisi, pakai dan kirim balik angka itu persis, jangan ditaksir ulang. Server membandingkannya tepat, beda 1 mm saja sudah 409 `map inputs changed`. Bila null (peta baru atau mesh-nya berganti), taksir dari mesh dengan `cameraZ`, yaitu `camera_z_median` dari `GET /api/areas/{area_id}/nav-settings` ditambah `pose.tz`. `estimateFloorZ` tanpa tinggi kamera selalu gagal dengan `floor not found`. `floorZ` lantai sama dengan milik anggota pertama yang bisa dipakai, menurut urutan `members` dari server.
 - `useFloorBake({ floorId, members, objects, params })` mengembalikan `{ result, status: "idle" | "baking" | "ready" | "error", key }`. `key` mengenali masukan (objek, pose, sha mesh), dan `result` hanya dipakai bila kuncinya masih sama.
 
 - [ ] **Step 1: Tulis tes yang gagal** dengan lantai sintetis:
@@ -82,6 +84,7 @@ export async function bakeFloor(members: BakeMember[], objects: SetObject[], par
   - Dua peta bertumpuk, salah satunya berputar 90 derajat, memberi satu komponen.
   - Satu kotak `obstacle` di daerah bertumpuk menutup selnya di hasil gabungan. Ini tes inti spec bagian 3.
   - Celah 0,7 m di satu peta tertutup oleh satu `walkable`.
+  - Anggota dengan `floorZ` terisi mengembalikan angka yang sama persis. Anggota dengan `floorZ` null dan `cameraZ` 1,3 m di atas lantai sintetis mengembalikan tinggi lantai itu, toleransi 1 cm. Keduanya null: peta itu dilewati dengan alasan, peta lain tetap dihitung.
   - Peta kedua tanpa segitiga dilewati, hasil sama dengan satu peta. Tidak ada peta yang bisa dihitung memberi `null`.
   - `floorGrid`: titik asal kelipatan 0,1 dan stabil saat satu peta kecil ditambahkan di tengah. Lantai 150 x 100 m memakai sel 0,2. Lantai 300 x 300 m memberi `null`.
 - [ ] **Step 2:** Gagal karena modul belum ada.
@@ -99,7 +102,7 @@ export async function bakeFloor(members: BakeMember[], objects: SetObject[], par
 - [ ] **Step 2:** `FloorSwitcher` selalu terlihat di viewport: urutan lantai, penanda masalah, tambah, ganti nama, urutkan, hapus. `?floor=` di alamat mengikuti pilihan. Tombol `[` dan `]` berpindah lantai.
 - [ ] **Step 3:** Viewport menampilkan mesh, area jalan, POI, dan objek lantai aktif saja. Pilihan "Tampilkan lantai lain" menambah mesh lantai lain tembus pandang tanpa bisa diklik. Mesh lantai yang tidak tampil tidak dimuat.
 - [ ] **Step 4:** `ContentHierarchy` menampilkan Peta, Objek, dan POI lantai aktif, dengan kotak cari, penyaring kategori, dan pilihan "Semua lantai". Daftar 500 POI tetap lancar digulir.
-- [ ] **Step 5:** Peta tanpa lantai tampil di bagian "Belum ditempatkan" dengan usulan lantai. Pose, registrasi, versi, dan penghubung tetap bekerja seperti sekarang.
+- [ ] **Step 5:** Peta tanpa lantai tampil di bagian "Belum ditempatkan" dengan usulan lantai. Bila `floor_z` peta itu null, usulan memakai tinggi kamera dikurangi 1,3 m. Hal yang sama berlaku untuk `setup.unplaced` di `SetupPanel`. Pose, registrasi, versi, dan penghubung tetap bekerja seperti sekarang.
 - [ ] **Step 6: Commit** `feat(mapset): editor gedung per lantai`
 
 ### Task 4: Sunting POI dan objek
@@ -124,7 +127,7 @@ export async function bakeFloor(members: BakeMember[], objects: SetObject[], par
 
 - [ ] **Step 1:** Panel Masalah dari `/content/check` dengan grid draf, dikelompokkan per lantai. Memilih masalah memindahkan lantai dan kamera. Lantai yang belum pernah dibuka di sesi ini dihitung di latar, satu per satu.
 - [ ] **Step 2:** Uji rute memakai grid dan POI draf lantai aktif dengan `planRoute`. Tujuan di lantai lain menjelaskan bahwa pindah lantai memakai tombol di HP.
-- [ ] **Step 3:** Terbitkan hanya aktif bila tersimpan, semua lantai berstatus `ready`, dan tidak ada pose draf. Dialog merangkum per lantai: luas bertambah dan berkurang, POI tambah, ubah, hapus, dan daftar peringatan. `blocking` mematikan tombol dengan alasannya.
+- [ ] **Step 3:** Terbitkan hanya aktif bila tersimpan, semua lantai berstatus `ready`, dan tidak ada pose draf. Dialog merangkum per lantai: luas bertambah dan berkurang, POI tambah, ubah, hapus, dan daftar peringatan. `blocking` mematikan tombol dengan alasannya. Lantai yang semua petanya sedang tidak bisa dipakai (misalnya berpose basi) juga menghasilkan `no_walkable` dan menahan seluruh gedung, jadi pesannya menyebut dua jalan keluar: perbaiki pose peta itu, atau lepaskan petanya dari lantai.
 - [ ] **Step 4:** 409 `map inputs changed` memuat ulang masukan, menghitung ulang, lalu meminta konfirmasi lagi.
 - [ ] **Step 5:** Riwayat terbitan dengan tombol Pulihkan, dan penanda bila yang dilayani bukan yang terbaru.
 - [ ] **Step 6: Commit** `feat(mapset): terbitkan satu gedung dari draf`
