@@ -4,7 +4,7 @@ import { Button } from "@/components/ui/button";
 import { ceilingMeshes, cutCeiling, type CutMesh } from "@/components/editor3d/ceilingCut";
 import { Slider } from "@/components/editor3d/ui/Slider";
 import { EditorCameraControls } from "@/components/editor3d/EditorCameraControls";
-import type { Room, XY, MapSetGrid, NavLinkData, RegistrationFrame } from "@/lib/api";
+import type { XY, MapSetGrid, NavLinkData, RegistrationFrame } from "@/lib/api";
 import { useFormatNumber, useT, type TranslationKey } from "@/lib/i18n";
 import { applyPose, dragReleased, poseFromPlayCanvas, poseToPlayCanvas, rotateAboutPivot, type Pose4, type Vec3 } from "@/lib/mapset/pose";
 import { endpointToM } from "@/lib/mapset/links";
@@ -13,9 +13,8 @@ import { residualClass } from "@/lib/mapset/status";
 import { objectLayer, transformed } from "./ObjectLayer";
 import { buildingToPlayCanvas, playCanvasToBuilding } from "@/lib/splatAxes";
 import { cellOn } from "@/lib/walkable";
-type RoomSelection = { kind: "room"; entryId: number; roomId: number };
 type PoiSelection = { kind: "poi"; id: string };
-export type MapSetSelection = RoomSelection | PoiSelection | { kind: "object"; id: string } | { kind: "set" } | { kind: "entry"; entryId: number }
+export type MapSetSelection = PoiSelection | { kind: "object"; id: string } | { kind: "set" } | { kind: "entry"; entryId: number }
   | { kind: "link"; linkId: number; end: "a" | "b" | null };
 export type MemberView = {
   entryId: number;
@@ -27,13 +26,12 @@ export type MemberView = {
   visible: boolean;
   locked: boolean;
   revision: number;
-  rooms: Room[];
   ghost?: boolean;
   floorZ?: number | null;
   cutFloorZ?: number | null;
 };
-export type MapSetTool = "select" | "move" | "rotate" | "scale" | "link" | "route" | "room" | "object";
-const placing = (tool: MapSetTool) => tool === "link" || tool === "route" || tool === "room" || tool === "object";
+export type MapSetTool = "select" | "move" | "rotate" | "scale" | "link" | "route" | "room" | "object" | "photo";
+const placing = (tool: MapSetTool) => tool === "link" || tool === "route" || tool === "room" || tool === "object" || tool === "photo";
 type Props = {
   pois: Poi[];
   hiddenObjects: ReadonlySet<string>;
@@ -611,7 +609,7 @@ export function MapSetViewport(props: Props) {
           const room = hit instanceof pc.MeshInstance ? roomHits.get(hit) : undefined;
           const object = hit instanceof pc.MeshInstance ? objects?.hits.get(hit) : undefined;
           if (placing(tool)) {
-            if (tool !== "route" && !current.current.canEdit) return;
+            if (tool !== "route" && tool !== "photo" && !current.current.canEdit) return;
             const point = id == null ? null : await reader.getWorldPointAsync(x, y);
             if (disposed || current.current.tool !== tool) return;
             if (point && id != null) {

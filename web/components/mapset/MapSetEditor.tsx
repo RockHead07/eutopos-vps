@@ -20,7 +20,7 @@ import { decodeBits } from "@/lib/walkable";
 import { api, mapsetContentApi, ApiError, mapsetApi, type LinkEndpoint, type MapSetEntry, type MapSetPose, type NavLinkData } from "@/lib/api";
 import { afterPaste, clipboardStorage, pasteLink, readClipboard, replaceClipboard, withRecentLink, writeClipboard, type ClipboardItem } from "@/lib/editorClipboard";
 import { useFormatNumber, useT, type TranslationKey } from "@/lib/i18n";
-import { IDENTITY, samePose, stagePoseDraft, type Pose4, type PoseDraft, type Vec3 } from "@/lib/mapset/pose";
+import { applyPose, inversePose, IDENTITY, samePose, stagePoseDraft, type Pose4, type PoseDraft, type Vec3 } from "@/lib/mapset/pose";
 import { LINK_SNAP_M, endpointFromM, linkProblems } from "@/lib/mapset/links";
 import { affectedEntries, isStaleRevision, memberColor, memberMeshState, originReloadState, readyAfterRemoval, registrationMatchesProposal, versionSwitch } from "@/lib/mapset/status";
 import { usePoll } from "@/lib/usePoll";
@@ -31,7 +31,7 @@ import { MapSetRoutePanel } from "./MapSetRoutePanel";
 import { useMemberAssets } from "./useMemberAssets";
 import { LinkInspector, MapSetBottom } from "./LinkInspector";
 import { MapSetHierarchy } from "./MapSetHierarchy";
-import { MapSetInspector } from "./MapSetInspector";
+import { MemberPhoto, MapSetInspector } from "./MapSetInspector";
 import { MapSetViewport, type MapSetSelection, type MapSetTool, type MemberView } from "./MapSetViewport";
 import { RegistrationPanel, VersionActions } from "./RegistrationPanel";
 
@@ -67,6 +67,7 @@ export function MapSetEditor({ id, initialFloor, onBack }: { id: number; initial
     if (floorId) window.history.replaceState(null, "", `/mapset/?id=${id}&floor=${floorId}`);
   }, [floorId, id]);
   const [focus, setFocus] = useState<Vec3>();
+  const [photo, setPhoto] = useState<[number, number]>();
   const [start, setStart] = useState<Vec3>();
   const [target, setTarget] = useState("");
   const [tested, setTested] = useState(false);
@@ -144,12 +145,14 @@ export function MapSetEditor({ id, initialFloor, onBack }: { id: number; initial
   const items = useItems(floorId, floorZ, pois, objects, selection, canEdit && !busy, draft.edit, select);
   const { item, object, poi, pending } = items;
   const editing = pending ?? poi;
+  const continuing = useRef(false);
   function duplicate() {
     if (item) items.paste({ item, z: floorZ });
   }
   useEffect(() => {
     items.setPending(null);
-    setTool("select");
+    if (!continuing.current) setTool("select");
+    continuing.current = false;
     flying.current = false;
   }, [floorId]);
 
@@ -171,7 +174,7 @@ export function MapSetEditor({ id, initialFloor, onBack }: { id: number; initial
 
   function select(next: MapSetSelection | null) {
     items.setPending(null);
-    if (tool === "room" || tool === "object" || (tool === "route" && next)) chooseTool("select");
+    if (tool === "room" || tool === "object" || tool === "photo" || (tool === "route" && next)) chooseTool("select");
     setSelection(next ?? { kind: "set" });
   }
 
@@ -389,7 +392,7 @@ export function MapSetEditor({ id, initialFloor, onBack }: { id: number; initial
     return {
       entryId: entry.id, areaId: entry.area_id, mesh: asset?.mesh ?? null, pose: drafts[entry.id]?.pose ?? entry.applied ?? IDENTITY,
       color: memberColor(index), visible: isolated === null ? !hidden.has(entry.id) : isolated === entry.id,
-      locked: entry.is_origin, revision: entry.revision, rooms: [],
+      locked: entry.is_origin, revision: entry.revision,
       ghost: !visible.some(m => m.entry_id === entry.id && m.floor_id === floorId),
       floorZ: asset?.floorZ, cutFloorZ: asset?.metadata?.floor_z, pivotG: asset?.pivotG ?? ORIGIN,
     };
@@ -421,6 +424,11 @@ export function MapSetEditor({ id, initialFloor, onBack }: { id: number; initial
   function pickPoint(entryId: number, pointM: Vec3) {
     if (tool === "room" || tool === "object") {
       items.place(pointM, tool === "room");
+      return;
+    }
+    if (tool === "photo" && selected) {
+      const [x, y] = applyPose(inversePose(drafts[selected.id]?.pose ?? selected.applied ?? IDENTITY), pointM);
+      setPhoto([x, y]);
       return;
     }
     if (tool === "route") {
@@ -581,7 +589,7 @@ export function MapSetEditor({ id, initialFloor, onBack }: { id: number; initial
     left={<ContentHierarchy data={data} floorId={floorId} canEdit={canEdit && !busy && draft.saveState === "saved"}
       selection={selection} onSelect={(s, f) => { if (f !== floorId) switchFloor(f); select(s); }} onAssign={assign}>
       <MapSetHierarchy detail={{ ...detail, entries: detail.entries.filter(e => members.some(m => m.entryId === e.id && !m.ghost)) }}
-        members={members} links={links} selection={selection} hidden={hidden}
+        links={links} selection={selection} hidden={hidden}
       isolated={isolated} missingMeshes={missing} onSelect={select} onToggle={toggle}
         onIsolate={(entryId) => setIsolated((old) => old === entryId ? null : entryId)} />
     </ContentHierarchy>}
@@ -596,7 +604,8 @@ export function MapSetEditor({ id, initialFloor, onBack }: { id: number; initial
         onPoiMove={(key, [x, y]) => { if (poi?.id === key) items.save({ ...poi, x, y }); }}
         hiddenObjects={items.hidden} onObjectChange={items.save} onPick={pickPoint} />
     </>}
-    right={tool === "route" ? <MapSetRoutePanel start={start} floor={floorId} floors={floors} pois={data.pois}
+    right={tool === "photo" && selected ? <MemberPhoto area={selected.area_id} point={photo} /> :
+      tool === "route" ? <MapSetRoutePanel start={start} floor={floorId} floors={floors} pois={data.pois}
       target={target} result={result} onStart={key => {
         const p = pois.find(p => p.id === key);
         setStart(p && [p.x, p.y, floorZ]);
@@ -643,6 +652,12 @@ export function MapSetEditor({ id, initialFloor, onBack }: { id: number; initial
       onRename={(label) => { if (selected) void write(() => mapsetApi.renameEntry(selected.id, label)); }}
       onRemove={() => { if (selected) remove(selected); }}
       onRevert={(pose) => { if (selected) revert(selected, pose); }}
+      onPhoto={() => { setPhoto(undefined); chooseTool("photo"); }}
+      onExit={() => {
+        if (draft.saveState === "saved" && window.confirm(t("editor3d.mapset.exitConfirm", {
+          floors: floors.length, pois: data.pois.length, objects: data.objects.length, publications: data.publications.length,
+        }))) void write(() => mapsetContentApi.clear(id, data.revision));
+      }}
       onAdd={(area_id, label) => write(async () => {
         const entry = await mapsetApi.addEntry(id, { area_id, label });
         select({ kind: "entry", entryId: entry.id });
@@ -683,6 +698,10 @@ export function MapSetEditor({ id, initialFloor, onBack }: { id: number; initial
       {originPending && <Chip tone="warn">{t("editor3d.mapset.originLoading")}</Chip>}
       {warning && <p role="status">{warning}</p>}
       {tool === "link" && <p role="status">{t(sameArea ? "editor3d.mapset.linkSame" : firstEnd ? "editor3d.mapset.linkSecond" : "editor3d.mapset.linkFirst")}</p>}
+      {tool === "link" && firstEnd && <select className="editor-field" value="" onChange={e => {
+        if (e.target.value) { continuing.current = true; setIsolated(null); setChosen(e.target.value); setSelection({ kind: "set" }); }
+      }}><option value="">{t("editor3d.mapset.continueLink")}</option>
+        {floors.filter(f => f.id !== floorId).map(f => <option key={f.id} value={f.id}>{f.name}</option>)}</select>}
       {detail.entries.map((entry) => {
         const asset = assets[entry.id];
         if (!asset) return null;

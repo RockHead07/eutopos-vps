@@ -14,19 +14,13 @@ export const editorLayers = [
   { key: "walkable", label: "editor3d.ui.layerWalkable", icon: Grid2X2 },
 ] as const;
 
-export const backdropLayers = [
-  { key: "backdrop-mesh", label: "editor3d.mapset.layerBackdropMesh", icon: Scan },
-  { key: "backdrop-walkable", label: "editor3d.mapset.layerBackdropWalkable", icon: Grid2X2 },
-] as const;
-
 const roleIcons = { walkable: Layers, obstacle: Box, no_walk: Ban, ignore: Scan, none: Square };
 
-export function Hierarchy({ objects, rooms, selected, hidden, showBackdropLayers, onSelect, onFocus, onToggle }: {
+export function Hierarchy({ objects, rooms, selected, hidden, onSelect, onFocus, onToggle }: {
   objects: ReadonlyMap<string, NavObjectData>;
   rooms: Room[];
   selected: string | null;
   hidden: ReadonlySet<string>;
-  showBackdropLayers?: boolean;
   onSelect(key: string): void;
   onFocus(key: string): void;
   onToggle(key: string): void;
@@ -54,7 +48,7 @@ export function Hierarchy({ objects, rooms, selected, hidden, showBackdropLayers
           placeholder={t("editor3d.ui.search")} value={query} onChange={(event) => setQuery(event.currentTarget.value)} />
       </label>
       <Foldout title={t("editor3d.ui.layers")}>
-        <ul>{(showBackdropLayers ? [...editorLayers, ...backdropLayers] : editorLayers).map(({ key, label, icon }) => (
+        <ul>{editorLayers.map(({ key, label, icon }) => (
           <TreeRow key={key} name={t(label)} icon={icon} action={visibility(key, t(label))} />
         ))}</ul>
       </Foldout>
