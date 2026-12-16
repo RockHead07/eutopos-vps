@@ -14,6 +14,9 @@ ROOT = Path(__file__).resolve().parents[1]
 COMPOSE_MAIN = ROOT / "deploy" / "compose.yaml"
 COMPOSE_VISITOR = ROOT / "deploy" / "compose.visitor.yaml"
 TEMPLATE = ROOT / "deploy" / "visitor" / "default.conf.template"
+VALIDATE_SCRIPT = ROOT / "deploy" / "visitor" / "25-validate-visitor.sh"
+DOCKERIGNORE = ROOT / ".dockerignore"
+DOCKERFILE = ROOT / "deploy" / "Dockerfile"
 
 WHITELIST_PATHS = [
     "/",
@@ -105,3 +108,27 @@ def test_nginx_template_contains_every_whitelisted_path():
     for path in WHITELIST_PATHS:
         pattern = rf"location\s+(?:=|\^~)\s+{re.escape(path)}\s*\{{"
         assert re.search(pattern, text), f"jalur daftar putih hilang: {path}"
+
+
+def test_visitor_uses_official_entrypoint_and_mounts_lf_validator_script():
+    svc = _visitor_service()
+    assert "command" not in svc
+    volumes = svc.get("volumes", [])
+    assert any("/docker-entrypoint.d/25-validate-visitor.sh" in str(entry) for entry in volumes)
+    raw = VALIDATE_SCRIPT.read_bytes()
+    assert raw.startswith(b"#!/bin/sh\n")
+    assert b"\r\n" not in raw
+    assert "!deploy/visitor/25-validate-visitor.sh" in DOCKERIGNORE.read_text(encoding="utf-8")
+    assert "deploy/visitor/25-validate-visitor.sh" in DOCKERFILE.read_text(encoding="utf-8")
+
+
+def test_nginx_template_blocks_control_chars_and_uses_literal_paths_for_exact_locations():
+    text = TEMPLATE.read_text(encoding="utf-8")
+    assert r'if ($uri ~ "[\x00-\x1f\x7f]")' in text
+    assert "return 400;" in text
+    exact_blocks = re.findall(r"location\s+=\s+(/\S*)\s*\{([^}]*)\}", text)
+    assert exact_blocks
+    for path, body in exact_blocks:
+        if "proxy_pass" in body:
+            assert "$uri" not in body, f"location = {path} tidak boleh memakai $uri"
+            assert f"http://$api_upstream{path}$is_args$args;" in body

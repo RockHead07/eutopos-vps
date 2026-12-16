@@ -13,18 +13,7 @@ services:
       NGINX_ENVSUBST_FILTER: ^EUTOPOS_VISITOR_PROXY$
     volumes:
       - ./visitor/default.conf.template:/etc/nginx/templates/default.conf.template:ro
-    # Jika EUTOPOS_VISITOR_PROXY salah tulis, jatuh ke bawaan gagal tertutup agar kontainer tetap sehat.
-    command:
-      - /bin/sh
-      - -c
-      - |
-        if ! nginx -t 2>/dev/null; then
-          echo "EUTOPOS_VISITOR_PROXY tidak sah, jatuh ke 192.0.2.1/32" >&2
-          EUTOPOS_VISITOR_PROXY=192.0.2.1/32 envsubst '$$EUTOPOS_VISITOR_PROXY' \
-            < /etc/nginx/templates/default.conf.template \
-            > /etc/nginx/conf.d/default.conf
-        fi
-        exec nginx -g 'daemon off;'
+      - ./visitor/25-validate-visitor.sh:/docker-entrypoint.d/25-validate-visitor.sh:ro
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8081/healthz || exit 1"]
       interval: 10s

@@ -68,6 +68,11 @@ server {
         return 403;
     }
 
+    # Tolak karakter kendali di jalur agar $uri tidak memecah permintaan ke api
+    if ($uri ~ "[\x00-\x1f\x7f]") {
+        return 400;
+    }
+
     # Akar dialihkan relatif ke halaman navigasi
     location = / {
         if ($request_method !~ ^(GET|HEAD)$) { return 405; }
@@ -77,7 +82,7 @@ server {
     # Halaman pengunjung
     location = /nav {
         if ($request_method !~ ^(GET|HEAD)$) { return 405; }
-        proxy_pass http://$api_upstream$uri$is_args$args;
+        proxy_pass http://$api_upstream/nav$is_args$args;
     }
 
     location ^~ /nav/ {
@@ -108,28 +113,28 @@ server {
 
     location = /icon.png {
         if ($request_method !~ ^(GET|HEAD)$) { return 405; }
-        proxy_pass http://$api_upstream$uri$is_args$args;
+        proxy_pass http://$api_upstream/icon.png$is_args$args;
     }
 
     # Isi navigasi
     location = /v2/nav {
         if ($request_method !~ ^(GET|HEAD)$) { return 405; }
-        proxy_pass http://$api_upstream$uri$is_args$args;
+        proxy_pass http://$api_upstream/v2/nav$is_args$args;
     }
 
     location = /v2/occluder.bin {
         if ($request_method !~ ^(GET|HEAD)$) { return 405; }
-        proxy_pass http://$api_upstream$uri$is_args$args;
+        proxy_pass http://$api_upstream/v2/occluder.bin$is_args$args;
     }
 
     location = /navgraph {
         if ($request_method !~ ^(GET|HEAD)$) { return 405; }
-        proxy_pass http://$api_upstream$uri$is_args$args;
+        proxy_pass http://$api_upstream/navgraph$is_args$args;
     }
 
     location = /occluder.bin {
         if ($request_method !~ ^(GET|HEAD)$) { return 405; }
-        proxy_pass http://$api_upstream$uri$is_args$args;
+        proxy_pass http://$api_upstream/occluder.bin$is_args$args;
     }
 
     # Pencarian posisi (POST dengan batas laju per pengunjung dan global)
@@ -137,28 +142,28 @@ server {
         if ($request_method != POST) { return 405; }
         limit_req zone=visitor_per_ip burst=12 nodelay;
         limit_req zone=visitor_global burst=12 nodelay;
-        proxy_pass http://$api_upstream$uri$is_args$args;
+        proxy_pass http://$api_upstream/v2/localize$is_args$args;
     }
 
     location = /v2/localize-multi {
         if ($request_method != POST) { return 405; }
         limit_req zone=visitor_per_ip burst=12 nodelay;
         limit_req zone=visitor_global burst=12 nodelay;
-        proxy_pass http://$api_upstream$uri$is_args$args;
+        proxy_pass http://$api_upstream/v2/localize-multi$is_args$args;
     }
 
     location = /localize {
         if ($request_method != POST) { return 405; }
         limit_req zone=visitor_per_ip burst=12 nodelay;
         limit_req zone=visitor_global burst=12 nodelay;
-        proxy_pass http://$api_upstream$uri$is_args$args;
+        proxy_pass http://$api_upstream/localize$is_args$args;
     }
 
     location = /localize-multi {
         if ($request_method != POST) { return 405; }
         limit_req zone=visitor_per_ip burst=12 nodelay;
         limit_req zone=visitor_global burst=12 nodelay;
-        proxy_pass http://$api_upstream$uri$is_args$args;
+        proxy_pass http://$api_upstream/localize-multi$is_args$args;
     }
 
     # Jalur lain tidak dibuka

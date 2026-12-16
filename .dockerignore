@@ -11,6 +11,7 @@
 !deploy/compose.yaml
 !deploy/compose.visitor.yaml
 !deploy/visitor/default.conf.template
+!deploy/visitor/25-validate-visitor.sh
 !deploy/Dockerfile.splat
 !deploy/Dockerfile.mesh
 **/__pycache__
