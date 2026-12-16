@@ -3,7 +3,7 @@ import test from "node:test";
 import { cellOn, countCells, decodeBits } from "../walkable.ts";
 import { bakeWalkable } from "../navbake/bake.ts";
 import { IDENTITY } from "./pose.ts";
-import { bakeFloor, floorGrid, currentBake, type BakeMember } from "./floorBake.ts";
+import { bakeFloor, floorGrid, currentBake, memberCutFloorZ, type BakeMember } from "./floorBake.ts";
 import type { SetObject } from "./content.ts";
 import type { NavGrid } from "../api";
 
@@ -104,4 +104,15 @@ test("floor grid snaps outwards, stays anchored and limits cell count", () => {
 test("late results cannot enable publishing a different key", () => {
   assert.equal(currentBake("new", { key: "old", result: 1 }), null);
   assert.equal(currentBake("new", { key: "new", result: 2 }), 2);
+});
+
+test("memberCutFloorZ falls back to baked member floorZ minus pose tz for active and ghost floors", () => {
+  const all = {
+    f1: { result: { floorZ: 0, grid: {} as NavGrid, members: [{ entryId: 1, floorZ: 0.1 }], skipped: [], ms: 1 } },
+    f2: { result: { floorZ: 4, grid: {} as NavGrid, members: [{ entryId: 3, floorZ: 4.2 }], skipped: [], ms: 1 } },
+  };
+  assert.equal(memberCutFloorZ(0, 1, "f1", 0.5, all), 0);
+  assert.ok(Math.abs(memberCutFloorZ(null, 3, "f2", 4.0, all)! - 0.2) < 1e-9);
+  assert.equal(memberCutFloorZ(null, 3, "f3", 4.0, all), null);
+  assert.equal(memberCutFloorZ(null, 3, null, 4.0, all), null);
 });

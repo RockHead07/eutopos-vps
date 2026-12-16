@@ -16,6 +16,7 @@ import { FloorSwitcher } from "./FloorSwitcher";
 import { ContentHierarchy } from "./ContentHierarchy";
 import { useMapSetContent } from "./useMapSetContent";
 import { useFloorBake } from "./useFloorBake";
+import { memberCutFloorZ } from "@/lib/mapset/floorBake";
 import { decodeBits } from "@/lib/walkable";
 import { api, mapsetContentApi, ApiError, mapsetApi, type LinkEndpoint, type MapSetEntry, type MapSetPose, type NavLinkData } from "@/lib/api";
 import { afterPaste, clipboardStorage, pasteLink, readClipboard, replaceClipboard, withRecentLink, writeClipboard, type ClipboardItem } from "@/lib/editorClipboard";
@@ -386,13 +387,12 @@ export function MapSetEditor({ id, initialFloor, onBack }: { id: number; initial
       }));
     })} />;
   const members: MemberView[] = detail.entries.filter(e => visible.some(m => m.entry_id === e.id)).map((entry, index) => {
-    const asset = assets[entry.id];
+    const asset = assets[entry.id], mem = visible.find(m => m.entry_id === entry.id), pose = drafts[entry.id]?.pose ?? entry.applied ?? IDENTITY;
     return {
-      entryId: entry.id, areaId: entry.area_id, mesh: asset?.mesh ?? null, pose: drafts[entry.id]?.pose ?? entry.applied ?? IDENTITY,
+      entryId: entry.id, areaId: entry.area_id, mesh: asset?.mesh ?? null, pose,
       color: memberColor(index), visible: isolated === null ? !hidden.has(entry.id) : isolated === entry.id,
-      locked: entry.is_origin, revision: entry.revision,
-      ghost: !visible.some(m => m.entry_id === entry.id && m.floor_id === floorId),
-      floorZ: asset?.floorZ, cutFloorZ: asset?.metadata?.floor_z, pivotG: asset?.pivotG ?? ORIGIN,
+      locked: entry.is_origin, revision: entry.revision, ghost: mem?.floor_id !== floorId,
+      floorZ: asset?.floorZ, cutFloorZ: memberCutFloorZ(asset?.metadata?.floor_z, entry.id, mem?.floor_id, pose.tz, bake.all), pivotG: asset?.pivotG ?? ORIGIN,
     };
   });
   const missing = new Set(detail.entries.filter((entry) => {

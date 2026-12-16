@@ -94,3 +94,17 @@ export async function bakeFloor(members: BakeMember[], objects: SetObject[], par
 export function currentBake<T>(key: string, response?: { key: string; result: T }) {
   return response?.key === key ? response.result : null;
 }
+
+/** Tinggi lantai anggota dalam G untuk potong plafon; mundur ke hasil bake lantai dikurangi pose.tz. */
+export function memberCutFloorZ(
+  metadataFloorZ: number | null | undefined,
+  entryId: number,
+  floorId: string | null | undefined,
+  poseTz: number,
+  all: Record<string, { result: FloorBake | null }>,
+): number | null {
+  if (metadataFloorZ != null) return metadataFloorZ;
+  if (!floorId) return null;
+  const baked = all[floorId]?.result?.members.find(m => m.entryId === entryId)?.floorZ;
+  return baked == null ? null : baked - poseTz;
+}
