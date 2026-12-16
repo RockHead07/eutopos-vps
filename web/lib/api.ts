@@ -1,4 +1,5 @@
 import type { Building } from "./buildings";
+import type { Content, Op } from "./mapset/content";
 import type { Pose4, Vec3 } from "./mapset/pose";
 import type { GridGeom, NavObjectData, NavParams } from "./navbake/types";
 import type { BakeOutput } from "./navbake/bake";
@@ -692,6 +693,7 @@ export type Registration = {
   result_pose_id: number | null;
 };
 export type MapSetEntry = {
+  floor_id?: string | null;
   id: number;
   area_id: string;
   label: string;
@@ -704,6 +706,7 @@ export type MapSetEntry = {
   registration: Pick<Registration, "id" | "status" | "progress" | "error"> | null;
 };
 export type MapSetDetail = {
+  managed?: boolean;
   id: number; slug: string; name: string; building_id: number; origin_area_id: string; entries: MapSetEntry[];
 };
 export type MapSetSummary = { id: number; slug: string; name: string; origin_area_id: string; entry_count: number };
@@ -717,7 +720,7 @@ export type MapSetAssets = {
   objects: NavObjectData[];
   walkable: (MapSetGrid & { targets?: { id: string; name: string; x: number; y: number }[] }) | null;
 };
-export type AreaMapSet = { id: number; slug: string; name: string; entry_id: number; is_origin: boolean };
+export type AreaMapSet = { managed?: boolean; floor_id?: string | null; id: number; slug: string; name: string; entry_id: number; is_origin: boolean };
 export type LinkEndpoint = { area_id: string; x: number; y: number; z: number };
 export type NavLinkData = {
   id: number; name: string; kind: "stairs" | "elevator"; a: LinkEndpoint; b: LinkEndpoint;
@@ -880,3 +883,52 @@ export function formatRelativeTime(
     return "-";
   }
 }
+
+export type ContentMember = {
+  entry_id: number; area_id: string; label: string; floor_id: string | null;
+  pose: Pose4 | null; pose_id: number | null; version_id: number | null;
+  mesh_sha256: string | null; floor_z: number | null; usable: boolean; reason: string | null;
+};
+export type Publication = {
+  id: number; content_revision: number; active: boolean; published_by: string; published_at: string;
+};
+export type ImportReport = {
+  pois: number; objects: number; merged: string[]; renamed: { from: string; to: string }[];
+  skipped: { name: string; reason: string }[];
+};
+export type ContentData = Content & {
+  managed: boolean; params: NavParams; members: ContentMember[]; publications: Publication[];
+  setup: null | {
+    floors: { name: string; entry_ids: number[]; floor_z: number }[]; unplaced: number[];
+    counts: { pois: number; objects: number }; published: { floors: number; pois: number; objects: number };
+  };
+};
+export type SetupFloor = { id: string; name: string; order_index: number; entry_ids: number[] };
+export type Assignment = { op: "assign"; entry_id: number; floor_id: string | null; import_content: boolean };
+export type ContentIssue = {
+  kind: string; floor_id: string | null; area_id?: string; reason?: string; target_id?: string;
+  name?: string; distance_m?: number; x?: number; y?: number; area_m2?: number;
+};
+export type ContentCheck = { blocking: ContentIssue[]; warnings: ContentIssue[] };
+export type FloorInput = {
+  floor_id: string; floor_z: number | null; grid: NavGrid | null;
+  members: Pick<ContentMember, "entry_id" | "version_id" | "pose_id" | "mesh_sha256" | "floor_z">[];
+};
+
+const contentPath = (id: number) => `${mapset(id)}/content`;
+export const mapsetContentApi = {
+  get: (id: number) => call<ContentData>(contentPath(id)),
+  setup: (id: number, revision: number, floors: SetupFloor[]) =>
+    call<ContentData & { import: Record<string, ImportReport> }>(`${contentPath(id)}/setup`, post({ revision, floors })),
+  ops: (id: number, revision: number, ops: (Op | Assignment)[]) =>
+    call<{ revision: number }>(`${contentPath(id)}/ops`, post({ revision, ops })),
+  check: (id: number, revision: number, floors: FloorInput[]) =>
+    call<ContentCheck>(`${contentPath(id)}/check`, post({ revision, floors })),
+  publish: (id: number, revision: number, floors: FloorInput[]) =>
+    call<{ publication: Publication; warnings: ContentIssue[] }>(`${contentPath(id)}/publish`, post({ revision, floors })),
+  revert: (id: number, revision: number, publication_id: number) =>
+    call<{ publication: Publication }>(`${contentPath(id)}/revert`, post({ revision, publication_id })),
+  clear: (id: number, revision: number) => call<void>(contentPath(id), {
+    method: "DELETE", body: JSON.stringify({ revision }),
+  }),
+};
