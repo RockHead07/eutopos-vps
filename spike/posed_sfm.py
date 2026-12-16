@@ -303,7 +303,18 @@ def covisibility_split(
         if matches_path.exists():
             with h5py.File(str(matches_path), "r", libver="latest") as hfile:
                 for idx_a, idx_b in transitions:
-                    raw = _raw_match_count(hfile, refs[idx_a], refs[idx_b])
+                    # Ambil cocokan mentah terbesar lintas batas dalam 3 foto di kedua sisi,
+                    # termasuk foto terlepas yang jatuh di luar komponen besar.
+                    left_idxs = range(max(0, idx_a - 2), min(idx_b, idx_a + 4))
+                    right_idxs = range(max(idx_a + 1, idx_b - 3), min(n, idx_b + 3))
+                    raw = 0
+                    for i in left_idxs:
+                        root_i = find(i)
+                        for j in right_idxs:
+                            if i < j and root_i != find(j):
+                                count = _raw_match_count(hfile, refs[i], refs[j])
+                                if count > raw:
+                                    raw = count
                     kind = "inconsistent" if raw >= min_raw else "visual_gap"
                     boundaries.append(
                         {

@@ -914,3 +914,28 @@ def test_two_stage_stage1_failure_falls_back_to_single_stage(tmp_path, monkeypat
     assert stats["stages"]["fallback"] is not None
     assert "tahap1-gagal-buatan" in stats["stages"]["fallback"]
     assert stats["weak_frames_count"] == 0
+
+
+def test_covisibility_split_detached_boundary_frame_still_inconsistent(tmp_path):
+    # Komponen besar A (0..10) dan B (12..22), dipisahkan oleh satu foto terlepas (11).
+    # Pasangan (10, 12) hanya punya 9 cocokan mentah, tetapi (11, 12) punya 322 cocokan mentah
+    # sehingga batas tetap harus diklasifikasikan sebagai inconsistent.
+    shared = [(i, i + 1, 30) for i in range(10)] + [(i, i + 1, 30) for i in range(12, 22)]
+    model, matches_path, refs = _build_covis_case(
+        tmp_path,
+        23,
+        shared,
+        {(10, 11): 287, (10, 12): 9, (11, 12): 322},
+    )
+
+    res = posed_sfm.covisibility_split(model, matches_path, refs)
+
+    assert len(res["components"]) == 2
+    assert res["boundaries"] == [
+        {
+            "frame_a": "000010.jpg",
+            "frame_b": "000012.jpg",
+            "raw_matches": 322,
+            "kind": "inconsistent",
+        }
+    ]

@@ -48,6 +48,56 @@ class Verdict:
     warnings: tuple[Reason, ...] = ()
 
 
+def _format_visual_pairs(items: list[dict], value_key: str, unit: str) -> str:
+    parts = []
+    for item in items:
+        frame_a = item.get("frame_a")
+        frame_b = item.get("frame_b")
+        val = item.get(value_key)
+        label = f"{frame_a}-{frame_b}" if frame_a and frame_b else "unknown"
+        if _finite_number(val):
+            parts.append(f"{label} ({val} {unit})")
+        else:
+            parts.append(label)
+    return ", ".join(parts)
+
+
+def _visual_jump_reasons(check: dict, reasons: list[Reason], warnings: list[Reason]) -> bool:
+    error = check.get("error")
+    if isinstance(error, str) and error.strip():
+        warnings.append(
+            Reason(
+                "visual_jump_unchecked",
+                f"Visual jump check could not run: {error}",
+            )
+        )
+        return False
+
+    rejected = False
+    raw_jumps = check.get("jumps")
+    jumps = [j for j in raw_jumps if isinstance(j, dict)] if isinstance(raw_jumps, list) else []
+    if jumps:
+        rejected = True
+        reasons.append(
+            Reason(
+                "visual_jump",
+                f"Visual pose jump detected at {_format_visual_pairs(jumps, 'position_m', 'm')}",
+            )
+        )
+
+    raw_rot = check.get("rotation_outliers")
+    rot_outliers = [r for r in raw_rot if isinstance(r, dict)] if isinstance(raw_rot, list) else []
+    if rot_outliers:
+        warnings.append(
+            Reason(
+                "photo_rotation_outlier",
+                "Large visual rotation mismatch detected at "
+                f"{_format_visual_pairs(rot_outliers, 'rotation_deg', 'deg')}",
+            )
+        )
+    return rejected
+
+
 def _loop_reasons(check: dict, reasons: list[Reason], warnings: list[Reason]) -> bool:
     valid = check.get("valid")
     median = check.get("median_yaw_deg")
@@ -132,6 +182,7 @@ def evaluate(summary: dict) -> Verdict:
 
     arcore_jump = False
     posed_inconsistent = False
+    visual_jump = False
     loop_inconsistent = False
     run = summary.get("run")
     posed = (
@@ -208,6 +259,10 @@ def evaluate(summary: dict) -> Verdict:
                 )
             )
 
+        vj = posed.get("visual_jump")
+        if isinstance(vj, dict):
+            visual_jump = _visual_jump_reasons(vj, reasons, warnings)
+
         loop = posed.get("loop_check")
         if isinstance(loop, dict):
             loop_inconsistent = _loop_reasons(loop, reasons, warnings)
@@ -246,6 +301,7 @@ def evaluate(summary: dict) -> Verdict:
         or arcore_misaligned
         or arcore_jump
         or posed_inconsistent
+        or visual_jump
         or loop_inconsistent
         or low_acceptance
         else "hold"
