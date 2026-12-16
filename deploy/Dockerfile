@@ -89,8 +89,9 @@ COPY --chown=eutopos:eutopos pyproject.toml ./
 COPY --chown=eutopos:eutopos tests ./tests
 # Tes umpan drive (tests/test_host_disk_feed.py) menjalankan fungsi dari skrip aslinya. Hanya tahap test: image layanan tidak membawanya.
 COPY --chown=eutopos:eutopos deploy/autodeploy.sh ./deploy/autodeploy.sh
-# Tes compose (tests/test_deploy_compose.py) membaca compose.yaml, Dockerfile.splat, dan Dockerfile.mesh sebagai teks.
+# Tes compose (tests/test_deploy_compose.py, tests/test_visitor_gate.py) membaca berkas compose, template visitor, dan Dockerfile.* sebagai teks.
 # Hanya tahap test.
-COPY --chown=eutopos:eutopos deploy/compose.yaml deploy/Dockerfile.splat deploy/Dockerfile.mesh ./deploy/
+COPY --chown=eutopos:eutopos deploy/compose.yaml deploy/compose.visitor.yaml deploy/Dockerfile.splat deploy/Dockerfile.mesh ./deploy/
+COPY --chown=eutopos:eutopos deploy/visitor/default.conf.template ./deploy/visitor/default.conf.template
 USER eutopos
 RUN pytest -q -p no:cacheprovider
