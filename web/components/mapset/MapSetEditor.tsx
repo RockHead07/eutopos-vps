@@ -22,11 +22,11 @@ import { afterPaste, clipboardStorage, pasteLink, readClipboard, replaceClipboar
 import { useFormatNumber, useT, type TranslationKey } from "@/lib/i18n";
 import { IDENTITY, samePose, stagePoseDraft, type Pose4, type PoseDraft, type Vec3 } from "@/lib/mapset/pose";
 import { LINK_SNAP_M, endpointFromM, linkProblems } from "@/lib/mapset/links";
-import { affectedEntries, entryStatus, isStaleRevision, memberColor, memberMeshState, originReloadState, readyAfterRemoval, registrationMatchesProposal, versionSwitch } from "@/lib/mapset/status";
+import { affectedEntries, isStaleRevision, memberColor, memberMeshState, originReloadState, readyAfterRemoval, registrationMatchesProposal, versionSwitch } from "@/lib/mapset/status";
 import { usePoll } from "@/lib/usePoll";
-import { modelFromNavV2 } from "@/lib/navcore/navModel";
-import { mapSetProblems, type MapSetProblem } from "@/lib/mapset/problems";
-import { routeFloor, testRoute, type RouteTest } from "@/lib/mapset/routeTest";
+import { Issues, Publishing, useCheck } from "./PublishContentDialog";
+import { decodeWalkable } from "@/lib/navcore/route";
+import { draftRoute } from "@/lib/mapset/routeTest";
 import { MapSetRoutePanel } from "./MapSetRoutePanel";
 import { useMemberAssets } from "./useMemberAssets";
 import { LinkInspector, MapSetBottom } from "./LinkInspector";
@@ -66,12 +66,8 @@ export function MapSetEditor({ id, initialFloor, onBack }: { id: number; initial
   useEffect(() => {
     if (floorId) window.history.replaceState(null, "", `/mapset/?id=${id}&floor=${floorId}`);
   }, [floorId, id]);
-  const preview = usePoll(async () => {
-    const nav = await mapsetApi.nav(id);
-    return { nav, model: modelFromNavV2(nav) };
-  }, 30000, [id]);
   const [focus, setFocus] = useState<Vec3>();
-  const [start, setStart] = useState<{ areaId: string; point: Vec3 }>();
+  const [start, setStart] = useState<Vec3>();
   const [target, setTarget] = useState("");
   const [tested, setTested] = useState(false);
   const [selection, setSelection] = useState<MapSetSelection | null>({ kind: "set" });
@@ -80,15 +76,6 @@ export function MapSetEditor({ id, initialFloor, onBack }: { id: number; initial
   const [sameArea, setSameArea] = useState(false);
   const [drafts, setDrafts] = useState<Partial<Record<number, PoseDraft>>>({});
   const hasDrafts = Object.keys(drafts).length > 0;
-  const model = preview.error ? null : preview.data?.model;
-  const floor = start && model ? routeFloor(model, start.areaId) : null;
-  const result = useMemo<RouteTest | null>(() => {
-    if (tool !== "route") return null;
-    if (hasDrafts) return { status: "unsaved_pose" };
-    if (!start || !model) return null;
-    if (!floor?.grid) return { status: "no_floor" };
-    return tested ? testRoute(model, start, target, false) : null;
-  }, [tool, hasDrafts, start, model, floor, tested, target]);
 
   const [error, setError] = useState<string | null>(null);
   const [warning, setWarning] = useState<string | null>(null);
@@ -106,8 +93,14 @@ export function MapSetEditor({ id, initialFloor, onBack }: { id: number; initial
     if (!pose || !m.pose) return m;
     return { ...m, pose, floor_z: m.floor_z === null ? null : m.floor_z + (pose.tz - m.pose.tz) };
   }), [data?.members, drafts]);
-  const bake = useFloorBake({ floorId, members: inputs, objects: data?.objects ?? [], params: data?.params });
+  const floorIds = useMemo(() => floors.map(f => f.id), [floors]);
+  const bake = useFloorBake({ floorId, floorIds, members: inputs, objects: data?.objects ?? [], params: data?.params });
+  const review = useCheck(id, data, bake.all, canEdit && !hasDrafts && draft.saveState === "saved", draft.reload);
+  const goal = data?.pois.find(p => p.id === target);
+  const routeGrid = useMemo(() => bake.result && decodeWalkable(bake.result.grid), [bake.result]);
   const floorZ = bake.result?.floorZ ?? inputs.find(m => m.floor_id === floorId && m.usable)?.floor_z ?? active?.floor_z ?? 0;
+  const result = useMemo(() => tested && start && goal
+    ? draftRoute(routeGrid, floorZ, floorId, [start[0], start[1]], goal) : null, [routeGrid, floorZ, floorId, start, goal, tested]);
   const walkable = useMemo(() => bake.result && ({
     grid: bake.result.grid, bits: decodeBits(bake.result.grid.bits),
   }), [bake.result]);
@@ -190,7 +183,6 @@ export function MapSetEditor({ id, initialFloor, onBack }: { id: number; initial
     setStart(undefined);
     setTarget("");
     setTested(false);
-    if (next === "route" && tool !== "route") preview.refresh();
     setTool(tool === next && (tool === "link" || tool === "route" || tool === "room") ? "select" : next);
   }
 
@@ -227,7 +219,6 @@ export function MapSetEditor({ id, initialFloor, onBack }: { id: number; initial
       if (await action() === false) return false;
       if (discard && entryId !== undefined) reset(entryId);
       snapshot.refresh();
-      preview.refresh();
       await draft.reload();
       return true;
     } catch (err) {
@@ -338,6 +329,7 @@ export function MapSetEditor({ id, initialFloor, onBack }: { id: number; initial
   useEffect(() => {
     if (!detail || !data?.managed) return;
     const onKeyDown = (event: KeyboardEvent) => {
+      if (document.querySelector('[role="alertdialog"]')) return;
       if (event.key === "Escape") {
         chooseTool("select");
         return;
@@ -416,26 +408,8 @@ export function MapSetEditor({ id, initialFloor, onBack }: { id: number; initial
     if (!link || !detail.entries.some((entry) => entry.area_id === link[problem.end].area_id && assets[entry.id])) return [];
     return [{ ...problem, name: link.name }];
   });
-  const combined = model && preview.data ? mapSetProblems(preview.data.nav, model, detail.entries) : [];
-  const count = problems.length + combined.length;
-  const stale = detail.entries.flatMap((entry) => {
-    if (model && preview.data?.nav.skipped.some(s => s.area_id === entry.area_id && s.reason === entry.freshness)) return [];
-    const { reason } = entryStatus(entry, false);
-    return reason ? [{ entry, reason }] : [];
-  });
-
-  function problemText({ text, vars }: MapSetProblem) {
-    const values = { ...vars };
-    for (const key of ["area", "distance"]) {
-      if (typeof values[key] === "number") values[key] = number(values[key], 1);
-    }
-    const reason = values.reason;
-    if (reason === "map_unavailable") values.reason = t("editor3d.mapset.registration.map_unavailable");
-    if (reason === "member_limit") values.reason = t("editor3d.mapset.memberLimit");
-    const entry = detail?.entries.find(e => e.freshness === reason);
-    if (entry) values.reason = t(entryStatus(entry, false).reason!);
-    return t(text, values);
-  }
+  const count = problems.length + review.issues.length;
+  const incomplete = Object.values(bake.all).some(b => b.error || b.result?.skipped.length);
 
   function assign(entry_id: number, floor_id: string | null) {
     void write(async () => {
@@ -450,9 +424,7 @@ export function MapSetEditor({ id, initialFloor, onBack }: { id: number; initial
       return;
     }
     if (tool === "route") {
-      const member = members.find(m => m.entryId === entryId);
-      if (!member || hasDrafts) return;
-      setStart({ areaId: member.areaId, point: pointM });
+      setStart(pointM);
       setTarget("");
       setTested(false);
       return;
@@ -602,6 +574,8 @@ export function MapSetEditor({ id, initialFloor, onBack }: { id: number; initial
         onClick={() => chooseTool("route")}>{t("editor3d.ui.route")}</Button>
       <Button variant={tint ? "default" : "ghost"} size="sm" aria-pressed={tint}
         onClick={() => setTint(!tint)}>{t("editor3d.mapset.tint")}</Button>
+      {canEdit && <Publishing id={id} data={data} review={review} busy={busy || hasDrafts || draft.saveState !== "saved"}
+        write={write} notify={setWarning} />}
       {!canEdit && <Chip tone="idle">{t("editor3d.mapset.readOnly")}</Chip>}
     </>}
     left={<ContentHierarchy data={data} floorId={floorId} canEdit={canEdit && !busy && draft.saveState === "saved"}
@@ -613,17 +587,21 @@ export function MapSetEditor({ id, initialFloor, onBack }: { id: number; initial
     </ContentHierarchy>}
     viewport={<>
       <FloorSwitcher data={data} floors={floors} active={floorId}
-        issues={new Set(inputs.filter(m => !m.usable).map(m => m.floor_id ?? ""))}
+        issues={review.marked}
         canEdit={canEdit && !busy} ghosts={ghosts} onGhosts={setGhosts} onSelect={switchFloor} edit={draft.edit} />
       <MapSetViewport key={floorId} members={members} focus={focus} floorZ={floorZ} walkable={walkable} pois={pois} objects={objects}
-      route={tool === "route" && start && !hasDrafts && floor?.floorZ != null
-        ? { start: start.point, points: result?.status === "ok" ? result.points : [], floorZ: floor.floorZ } : undefined} links={links} frames={registration?.summary.frames ?? null} selected={selection} tint={tint}
+        route={tool === "route" && start ? { start, points: result?.status === "ok" ? result.points : [], floorZ } : undefined}
+        links={links} frames={registration?.summary.frames ?? null} selected={selection} tint={tint}
       tool={tool} canEdit={canEdit && !busy} onSelect={select} onFlyingChange={(value) => { flying.current = value; }} onPoseChange={(entryId, pose, _done, revision) => changePose(entryId, pose, revision)} onLinkEndMove={moveEnd}
         onPoiMove={(key, [x, y]) => { if (poi?.id === key) items.save({ ...poi, x, y }); }}
         hiddenObjects={items.hidden} onObjectChange={items.save} onPick={pickPoint} />
     </>}
-    right={tool === "route" ? <MapSetRoutePanel error={preview.error} loading={preview.loading}
-      start={start?.point} floor={floor} target={target} result={result}
+    right={tool === "route" ? <MapSetRoutePanel start={start} floor={floorId} floors={floors} pois={data.pois}
+      target={target} result={result} onStart={key => {
+        const p = pois.find(p => p.id === key);
+        setStart(p && [p.x, p.y, floorZ]);
+        setTested(false);
+      }}
       onChange={key => { setTarget(key); setTested(false); }} onTest={() => setTested(true)} /> :
       editing ? <PoiInspector key={JSON.stringify(editing)} poi={editing} pois={data.pois} floors={floors}
         canEdit={canEdit && !busy} cancel={() => chooseTool("select")} remove={items.remove}
@@ -669,18 +647,17 @@ export function MapSetEditor({ id, initialFloor, onBack }: { id: number; initial
         const entry = await mapsetApi.addEntry(id, { area_id, label });
         select({ kind: "entry", entryId: entry.id });
       })} />}
-    bottom={<MapSetBottom count={count + stale.length}
+    bottom={<MapSetBottom count={count}
       registration={<RegistrationPanel entry={selected} registration={registration} error={watched.error}
         canApply={canEdit && !busy && !!selected && !["queued", "running"].includes(selected.registration?.status ?? "")}
         onApply={() => { if (selected) apply(selected); }} />}
-      problems={count || stale.length ? <ul>
-        {combined.map(row => <li className="editor-problem" key={row.key}>
-          <span className="editor-problem-dot" data-level={row.level} aria-hidden="true" />
-          <span>{problemText(row)}</span>
-          {row.focus && <Button size="sm" variant="ghost" onClick={() => setFocus(row.focus!)}>
-            <Crosshair aria-hidden="true" />{t("editor3d.ui.focusProblem")}
-          </Button>}
-        </li>)}
+      problems={<ul>
+        {incomplete && <li role="alert">{t("editor3d.mapset.incomplete")}</li>}
+        {review.error && <li role="alert">{t("editor3d.mapset.checkError")} · {review.error}</li>}
+        {!review.check && !incomplete && !review.error && canEdit && <li>{t(hasDrafts ? "editor3d.mapset.route.unsaved_pose" : "editor3d.mapset.checking")}</li>}
+        {review.check && !count && <li>{t("editor3d.ui.noProblems")}</li>}
+        <Issues data={data} issues={review.issues} inputs={review.floors ?? []}
+          focus={(key, point) => { if (key !== floorId) switchFloor(key); setFocus([...point]); }} />
         {problems.map(({ link_id, end, reason, name }) => <li className="editor-problem" key={`${link_id}:${end}`}>
           <span className="editor-problem-dot" data-level="warning" aria-hidden="true" />
           <span>{t(reason === "off_walkable" ? "editor3d.mapset.offWalkable" : "editor3d.mapset.noWalkable",
@@ -689,16 +666,11 @@ export function MapSetEditor({ id, initialFloor, onBack }: { id: number; initial
             <Crosshair aria-hidden="true" />{t("editor3d.ui.focusProblem")}
           </Button>
         </li>)}
-        {stale.map(({ entry, reason }) => <li key={entry.id} className="editor-problem">
-          <span className="editor-problem-dot" data-level="warning" aria-hidden="true" />
-          <span>{entry.label} · {t(reason)}</span>
-          <Button size="sm" variant="ghost" onClick={() => select({ kind: "entry", entryId: entry.id })}>
-            <Crosshair aria-hidden="true" />{t("editor3d.ui.focusProblem")}
-          </Button>
-        </li>)}
-      </ul> : <p className="text-muted-foreground">{t("editor3d.ui.noProblems")}</p>} />}
+      </ul>} />}
     status={<>
-      {draft.error && <button role="alert" className="error" onClick={draft.dismiss}>{t("editor3d.mapset.saveFailed")} {draft.error.message} ×</button>}
+      {draft.error && <button role="alert" className="error" onClick={draft.dismiss}>
+        {t(draft.error.message === "map inputs changed" ? "editor3d.mapset.mapChanged" : "editor3d.mapset.saveFailed")} {draft.error.message} ×
+      </button>}
       <Chip tone={draft.saveState === "saved" ? "ok" : "warn"}>{t(draft.saveState === "saved" ? "editor3d.mapset.saveDone" : "editor3d.mapset.savePending")}</Chip>
       <span>{t(data.publications.find(p => p.active)?.content_revision === data.revision && !hasDrafts ? "editor3d.mapset.unchanged" : "editor3d.mapset.changed")}</span>
       {bake.result && <span>{number(floorZ, 2)} m · {number(bake.result.ms, 1)} ms</span>}

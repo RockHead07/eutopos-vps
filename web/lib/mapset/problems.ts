@@ -61,3 +61,78 @@ export function mapSetProblems(nav: MapSetNav, model: NavModel, entries: MapSetE
   }
   return rows;
 }
+
+import type { ContentData, ContentIssue, FloorInput, NavGrid } from "../api.ts";
+import type { Poi } from "./content.ts";
+import type { FloorBake } from "./floorBake.ts";
+import { cellOn, countCells, decodeBits } from "../walkable.ts";
+
+export function floorInputs(data: ContentData, all: Record<string, { status: string; result: FloorBake | null }>): FloorInput[] | null {
+  const floors: FloorInput[] = [];
+  for (const f of data.floors) {
+    const state = all[f.id];
+    if (state?.status !== "ready") return null;
+    const bake = state.result;
+    const members = [];
+    for (const m of data.members) {
+      if (m.floor_id !== f.id || !m.usable) continue;
+      const height = bake?.members.find(h => h.entryId === m.entry_id);
+      if (!height) return null;
+      const { entry_id, version_id, pose_id, mesh_sha256 } = m;
+      members.push({ entry_id, version_id, pose_id, mesh_sha256, floor_z: height.floorZ });
+    }
+    floors.push({ floor_id: f.id, floor_z: bake?.floorZ ?? null, grid: bake?.grid ?? null, members });
+  }
+  return floors;
+}
+
+export function issuePoint(data: ContentData, issue: ContentIssue, floors: FloorInput[]): Vec3 | null {
+  const p = data.pois.find(row => row.id === issue.target_id);
+  const x = p?.x ?? issue.x, y = p?.y ?? issue.y;
+  const z = floors.find(f => f.floor_id === issue.floor_id)?.floor_z ?? 0;
+  if (x != null && y != null) return [x, y, z];
+  const member = data.members.find(m => m.area_id === issue.area_id);
+  return member?.pose ? [member.pose.tx, member.pose.ty, z] : null;
+}
+
+type Published = NavGrid & { targets: Poi[] };
+
+// Bandingkan irisan persegi sel secara metrik meski ukuran atau titik asal kisi berubah.
+function areaChange(prev: NavGrid | null, next: NavGrid | null) {
+  const area = (g: NavGrid | null) => g ? countCells(decodeBits(g.bits), g.width * g.height) * g.cell_m ** 2 : 0;
+  let shared = 0;
+  if (prev && next) {
+    const a = prev.cell_m < next.cell_m ? prev : next;
+    const b = a === prev ? next : prev;
+    const bits = decodeBits(a.bits), old = decodeBits(b.bits);
+    for (let i = 0; i < a.width * a.height; i++) {
+      if (!cellOn(bits, i)) continue;
+      const x = Math.floor((a.origin[0] - b.origin[0] + (i % a.width + 0.5) * a.cell_m) / b.cell_m);
+      const y = Math.floor((a.origin[1] - b.origin[1] + (Math.floor(i / a.width) + 0.5) * a.cell_m) / b.cell_m);
+      if (x >= 0 && x < b.width && y >= 0 && y < b.height && cellOn(old, y * b.width + x)) shared++;
+    }
+    shared *= a.cell_m ** 2;
+  }
+  return { added: Math.max(0, area(next) - shared), removed: Math.max(0, area(prev) - shared) };
+}
+
+export function publicationDiff(data: ContentData, inputs: FloorInput[], nav: MapSetNav | null) {
+  const previous = (nav?.floors ?? []) as { floor_id: string; label: string; walkable: Published | null }[];
+  const floors = new Map(data.floors.map(f => [f.id, f.name]));
+  for (const f of previous) if (!floors.has(f.floor_id)) floors.set(f.floor_id, f.label);
+  return [...floors].map(([id, name]) => {
+    const prev = previous.find(f => f.floor_id === id)?.walkable ?? null;
+    const next = inputs.find(f => f.floor_id === id)?.grid ?? null;
+    const old = new Map(prev?.targets.map(p => [p.id, p]));
+    const now = data.pois.filter(p => p.floor_id === id);
+    let added = 0, changed = 0;
+    for (const p of now) {
+      const q = old.get(p.id);
+      if (!q) added++;
+      else if (p.name !== q.name || p.x !== q.x || p.y !== q.y || p.category !== q.category ||
+        JSON.stringify(p.aliases) !== JSON.stringify(q.aliases)) changed++;
+      old.delete(p.id);
+    }
+    return { id, name, area: areaChange(prev, next), pois: { added, changed, removed: old.size } };
+  });
+}
