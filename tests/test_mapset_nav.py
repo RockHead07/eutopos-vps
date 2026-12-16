@@ -531,3 +531,25 @@ def test_managed_occluder_uses_published_inverse_pose(managed_env):
     assert decode_eocc(_response(nav, "/v2/occluder.bin?area_id=origin")[0]).indices.size == 3
     assert t.ops(c, t.remove(t.F, "object"), rev=2).status_code == 200
     assert _response(nav, path) == data
+
+
+def test_managed_reused_entry_id_does_not_inherit_placement(managed_env, nav_env, tmp_path):
+    nav, c, t = managed_env
+    _, api, _, state = nav_env
+    t.setup(c)
+    t.publish(c)
+    r = c.delete("/api/map-set-entries/3", headers={"Content-Type": "application/json"})
+    assert r.status_code == 204
+    with Session(c.engine) as s:
+        s.get(db.Area, "outside").building_id = c.building_id
+        s.commit()
+    t.write_occluder_mesh(tmp_path / "outside")
+    entry = t.add_member(c, 1, "outside")
+    assert entry["id"] == 3
+    _set_pose(c, entry, revision=0)
+    assert state.refresh()
+    api.state.map_set = state.map_set
+    body = nav.get("/v2/nav").json()
+    new = next(m for m in body["members"] if m["area_id"] == "outside")
+    assert new["floor_id"] is None and new["floor_z"] is None and not new["occluder"]
+    assert nav.get("/v2/occluder.bin?area_id=outside").status_code == 404

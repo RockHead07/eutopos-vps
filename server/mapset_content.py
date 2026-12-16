@@ -229,8 +229,6 @@ def members_for(s, group):
         reason = reasons.get(e.area_id)
         if p:
             bake = s.get(NavBake, e.area_id)
-            if bake and math.isfinite(bake.floor_z + p.pose.tz):
-                z = bake.floor_z + p.pose.tz
             try:
                 path = area_api.version_mesh(s.get(MapVersion, p.version_id))
                 if path:
@@ -239,6 +237,13 @@ def members_for(s, group):
                 pass
             if not sha:
                 reason = "no_mesh"
+            # Tinggi bake mesh lama tidak mengikat hasil hitung mesh pengganti.
+            if (
+                bake
+                and (not bake.mesh_sha256 or bake.mesh_sha256 == sha)
+                and math.isfinite(bake.floor_z + p.pose.tz)
+            ):
+                z = bake.floor_z + p.pose.tz
         members.append(
             dict(
                 entry_id=e.id,
@@ -330,13 +335,17 @@ def _import_report():
     return dict(pois=0, objects=0, merged=[], renamed=[], skipped=[])
 
 
-def import_entry(s, entry, pose: Pose4, floor: MapSetFloor, user: str) -> dict:
+def import_entry(s, entry, pose: Pose4, floor: MapSetFloor, user: str, *, sources=None) -> dict:
     """Salin sekali. Jangan ubah satu pun baris sumber di G."""
     report = _import_report()
-    existing = {
-        p.name.casefold(): p
-        for p in s.exec(select(MapSetPoi).where(MapSetPoi.floor_id == floor.id))
-    }
+    # Simpan nama asal selama satu impor, termasuk POI yang mendapat akhiran angka.
+    if sources is None:
+        sources = {}
+    existing = set()
+    by_source = {}
+    for p in s.exec(select(MapSetPoi).where(MapSetPoi.floor_id == floor.id)):
+        existing.add(p.name.casefold())
+        by_source.setdefault(sources.get(p.id, p.name.casefold()), []).append(p)
     rooms = s.exec(select(Room).where(Room.area_id == entry.area_id).order_by(Room.id))
     for room in rooms:
         try:
@@ -346,11 +355,11 @@ def import_entry(s, entry, pose: Pose4, floor: MapSetFloor, user: str) -> dict:
             report["skipped"].append(dict(name=room.name, reason=str(exc)))
             continue
         name = data["name"]
-        other = existing.get(name.casefold())
-        if other:
-            if math.hypot(other.x - x, other.y - y) <= 1.0:
-                report["merged"].append(name)
-                continue
+        key = name.casefold()
+        if any(math.hypot(p.x - x, p.y - y) <= 1.0 for p in by_source.get(key, ())):
+            report["merged"].append(name)
+            continue
+        if key in existing:
             n = 2
             while data["name"].casefold() in existing:
                 suffix = f" {n}"
@@ -358,7 +367,9 @@ def import_entry(s, entry, pose: Pose4, floor: MapSetFloor, user: str) -> dict:
                 n += 1
             report["renamed"].append({"from": name, "to": data["name"]})
         poi = MapSetPoi(id=str(uuid4()), map_set_id=floor.map_set_id, **data)
-        existing[poi.name.casefold()] = poi
+        existing.add(poi.name.casefold())
+        by_source.setdefault(key, []).append(poi)
+        sources[poi.id] = key
         s.add(poi)
         report["pois"] += 1
 
@@ -382,9 +393,9 @@ def import_entry(s, entry, pose: Pose4, floor: MapSetFloor, user: str) -> dict:
     return report
 
 
-def _import(s, entry, floor, member, user):
+def _import(s, entry, floor, member, user, sources):
     if member["pose"] is not None:
-        return import_entry(s, entry, Pose4(**member["pose"]), floor, user)
+        return import_entry(s, entry, Pose4(**member["pose"]), floor, user, sources=sources)
     report = _import_report()
     report["skipped"].append(dict(name=entry.label, reason=member["reason"]))
     return report
@@ -410,6 +421,7 @@ def setup_content(s, group, body, user):
                 raise ValueError("duplicate entry")
             assigned[key] = floor
     reports = {}
+    sources = {}
     s.exec(
         select(MapSetEntry.id)
         .where(MapSetEntry.map_set_id == group.id)
@@ -422,7 +434,7 @@ def setup_content(s, group, body, user):
         if floor:
             entry = s.get(MapSetEntry, key)
             entry.floor_id = floor.id
-            reports[str(key)] = _import(s, entry, floor, member, user)
+            reports[str(key)] = _import(s, entry, floor, member, user, sources)
     if assigned:
         raise ValueError("unknown entry")
     s.flush()
@@ -438,7 +450,7 @@ def _owned(s, cls, key, group_id, *, optional=False):
     return row
 
 
-def _assign(s, group, op, user):
+def _assign(s, group, op, user, sources):
     entry = _owned(s, MapSetEntry, _id(op.get("entry_id")), group.id)
     s.refresh(entry, with_for_update=True)
     if "floor_id" not in op or type(op.get("import_content", False)) is not bool:
@@ -449,14 +461,14 @@ def _assign(s, group, op, user):
     floor = _owned(s, MapSetFloor, clean_id(op["floor_id"]), group.id)
     if entry.floor_id is None and op.get("import_content"):
         member = next(m for m in members_for(s, group) if m["entry_id"] == entry.id)
-        _import(s, entry, floor, member, user)
+        _import(s, entry, floor, member, user, sources)
     entry.floor_id = floor.id
 
 
-def _apply(s, group, op, user):
+def _apply(s, group, op, user, sources):
     action = op.get("op")
     if action == "assign":
-        _assign(s, group, op, user)
+        _assign(s, group, op, user, sources)
         return
     models = {
         "floor": (MapSetFloor, clean_floor),
@@ -468,6 +480,8 @@ def _apply(s, group, op, user):
         raise ValueError("invalid operation")
     cls, clean = models[kind]
     key = clean_id(op.get("id"))
+    if cls is MapSetPoi:
+        sources.pop(key, None)
     row = _owned(s, cls, key, group.id, optional=action == "put")
     if action == "delete":
         if cls is MapSetFloor:
@@ -494,9 +508,10 @@ def apply_ops(s, group, body, user):
     ops = body.get("ops")
     if not isinstance(ops, list) or not 1 <= len(ops) <= 200:
         raise ValueError("expected 1 to 200 operations")
+    sources = {}
     for i, op in enumerate(ops):
         try:
-            _apply(s, group, _dict(op), user)
+            _apply(s, group, _dict(op), user, sources)
             s.flush()
         except ValueError as exc:
             raise ValueError(f"ops[{i}]: {exc}") from exc
@@ -516,7 +531,7 @@ class _FloorInput:
     floor: MapSetFloor
     floor_z: float | None
     grid: walkable.Grid | None
-    heights: dict[int, float]
+    placements: dict[str, dict]
     issues: list[dict]
 
 
@@ -548,7 +563,11 @@ def _read_floor(floor, raw, members):
     if expected and z != heights[next(iter(expected))]:
         raise Conflict("map inputs changed")
     grid = decode_floor_grid(raw["grid"]) if raw.get("grid") is not None else None
-    return _FloorInput(floor, z, grid, heights, [])
+    placements = {
+        str(eid): dict(area_id=expected[eid]["area_id"], floor_id=key, floor_z=h)
+        for eid, h in heights.items()
+    }
+    return _FloorInput(floor, z, grid, placements, [])
 
 
 def _targets(pois, key):
@@ -607,8 +626,7 @@ def publication_payload(floors, pois, objects) -> dict:
                 ignores=ignores,
             )
         )
-        for entry_id, z in f.heights.items():
-            members[str(entry_id)] = dict(floor_id=key, floor_z=z)
+        members.update(f.placements)
     return dict(floors=snapshots, members=members)
 
 

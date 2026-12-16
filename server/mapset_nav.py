@@ -177,8 +177,14 @@ def _current_plans(s, publication, plans):
     return [p for p in plans if entries.get(p.entry_id) == p.area_id]
 
 
+def _placement(payload, plan):
+    # SQLite dapat memakai kembali ID anggota yang sudah dilepas.
+    row = payload["members"].get(str(plan.entry_id), {})
+    return row if row.get("area_id") == plan.area_id else {}
+
+
 def _published_floors(payload, plans):
-    placement = {p.area_id: payload["members"].get(str(p.entry_id), {}) for p in plans}
+    placement = {p.area_id: _placement(payload, p) for p in plans}
     by_area = {area: row.get("floor_id") for area, row in placement.items()}
     floors = [
         dict(
@@ -214,7 +220,7 @@ def nav_payload(
     members_out: list[dict] = []
     for plan in plans:
         if publication:
-            floor_z = publication.payload["members"].get(str(plan.entry_id), {}).get("floor_z")
+            floor_z = _placement(publication.payload, plan).get("floor_z")
         else:
             floor_z = _member_floor_z_m(s, plan)
         has_occluder = (
@@ -293,7 +299,7 @@ def get_occluder(
         else:
             if not _current_plans(s, publication, [member.plan]):
                 raise HTTPException(404, "area is not a served map set member")
-            placement = publication.payload["members"].get(str(member.plan.entry_id))
+            placement = _placement(publication.payload, member.plan)
             payload = None
             if placement:
                 floor = next(

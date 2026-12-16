@@ -465,3 +465,46 @@ def test_publish_delete_content(building):
     assert not any(after[k] for k in ("floors", "pois", "objects", "publications"))
     assert all(m["floor_id"] is None for m in after["members"])
     assert old_rows(c) == before
+
+
+def test_publish_new_mesh_ignores_stale_bake_height(building, tmp_path):
+    c = building
+    setup(c)
+    previous = draft(c)
+    old_sha = previous["floors"][1]["members"][0]["mesh_sha256"]
+    with Session(c.engine) as s:
+        s.get(db.NavBake, "origin").mesh_sha256 = old_sha
+        s.commit()
+    first = publish(c, previous)["publication"]
+    write_occluder_mesh(tmp_path / "origin", offset=3)
+    assert c.post(URL + "/publish", json=previous).status_code == 409
+    assert c.get(URL).json()["publications"] == [first]
+
+    fresh = draft(c)
+    floor = fresh["floors"][1]
+    assert floor["members"][0]["mesh_sha256"] != old_sha
+    floor["members"][0]["floor_z"] = floor["floor_z"] = 0.25
+    assert c.post(URL + "/check", json=fresh).status_code == 200
+    assert publish(c, fresh)["publication"]["id"] != first["id"]
+    assert c.get(URL).json()["members"][0]["floor_z"] is None
+
+
+def test_setup_merges_near_renamed_poi(building):
+    c = building
+    _set_pose(c, {"id": 3}, revision=1)
+    with Session(c.engine) as s:
+        # Dalam M ketiganya di x = 0, 5, dan 5,6.
+        s.add_all(
+            [
+                room("origin", "Lift", 0, 0),
+                room("member", "Lift", 0, -1),
+                room("third", "lift", 5.6, 0),
+            ]
+        )
+        s.commit()
+    body = setup_body()
+    body["floors"][0]["entry_ids"].append(3)
+    body["floors"][1]["entry_ids"] = []
+    data = c.post(URL + "/setup", json=body).json()
+    assert sorted(p["name"] for p in data["pois"]) == ["Lift", "Lift 2"]
+    assert data["import"]["3"]["merged"] == ["lift"]
