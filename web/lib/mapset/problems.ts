@@ -123,7 +123,7 @@ export function publicationDiff(data: ContentData, inputs: FloorInput[], nav: Ma
   return [...floors].map(([id, name]) => {
     const prev = previous.find(f => f.floor_id === id)?.walkable ?? null;
     const next = inputs.find(f => f.floor_id === id)?.grid ?? null;
-    const old = new Map(prev?.targets.map(p => [p.id, p]));
+    const old = new Map(prev?.targets?.map(p => [p.id, p]));
     const now = data.pois.filter(p => p.floor_id === id);
     let added = 0, changed = 0;
     for (const p of now) {
@@ -135,4 +135,17 @@ export function publicationDiff(data: ContentData, inputs: FloorInput[], nav: Ma
     }
     return { id, name, area: areaChange(prev, next), pois: { added, changed, removed: old.size } };
   });
+}
+
+export function differsFromPublication(
+  data: ContentData,
+  inputs: FloorInput[] | null,
+  nav: MapSetNav | null,
+): boolean {
+  const active = data.publications.find(p => p.active);
+  if (!active || active.content_revision !== data.revision || !inputs || !nav) return true;
+  return publicationDiff(data, inputs, nav).some(
+    row => row.area.added > 1e-6 || row.area.removed > 1e-6
+      || row.pois.added > 0 || row.pois.changed > 0 || row.pois.removed > 0,
+  );
 }

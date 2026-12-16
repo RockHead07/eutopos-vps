@@ -7,13 +7,24 @@ import { AlertDialog, AlertDialogCancel, AlertDialogContent, AlertDialogDescript
 import { ApiError, mapsetApi, mapsetContentApi as api, type ContentData, type ContentCheck,
   type ContentIssue, type FloorInput, type MapSetNav } from "@/lib/api";
 import { useT, useFormatNumber } from "@/lib/i18n";
-import { floorInputs, issuePoint, publicationDiff } from "@/lib/mapset/problems";
+import { differsFromPublication, floorInputs, issuePoint, publicationDiff } from "@/lib/mapset/problems";
 import type { Vec3 } from "@/lib/mapset/pose";
 import type { useFloorBake } from "./useFloorBake";
 
 export function useCheck(id: number, data: ContentData | null, all: ReturnType<typeof useFloorBake>["all"],
   enabled: boolean, reload: (e: Error) => Promise<void>) {
-  const floors = useMemo(() => data?.managed && enabled ? floorInputs(data, all) : null, [data, all, enabled]);
+  const readyFloors = useMemo(() => data?.managed ? floorInputs(data, all) : null, [data, all]);
+  const floors = enabled ? readyFloors : null;
+  const pubId = data?.publications.find(p => p.active)?.id ?? null;
+  const [publishedNav, setPublishedNav] = useState<{ id: number; pubId: number; nav: MapSetNav } | null>(null);
+  useEffect(() => {
+    if (pubId == null) return;
+    let active = true;
+    void mapsetApi.nav(id).then(nav => { if (active) setPublishedNav({ id, pubId, nav }); }, () => {});
+    return () => { active = false; };
+  }, [id, pubId]);
+  const nav = publishedNav && publishedNav.id === id && publishedNav.pubId === pubId ? publishedNav.nav : null;
+  const changed = useMemo(() => !data || differsFromPublication(data, readyFloors, nav), [data, readyFloors, nav]);
   const [last, setLast] = useState<{ floors: FloorInput[]; check?: ContentCheck; error?: string }>();
   useEffect(() => {
     if (!data || !floors) return;
@@ -31,7 +42,7 @@ export function useCheck(id: number, data: ContentData | null, all: ReturnType<t
   }, [id, data, floors, reload]);
   const checked = last?.floors === floors ? last : null;
   const issues = checked?.check ? [...checked.check.blocking, ...checked.check.warnings] : [];
-  return { floors, check: checked?.check, error: checked?.error, issues,
+  return { floors, check: checked?.check, error: checked?.error, issues, changed,
     marked: new Set(issues.map(i => i.floor_id ?? "")) };
 }
 

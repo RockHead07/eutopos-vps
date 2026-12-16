@@ -685,7 +685,7 @@ export function MapSetEditor({ id, initialFloor, onBack }: { id: number; initial
         {t(draft.error.message === "map inputs changed" ? "editor3d.mapset.mapChanged" : "editor3d.mapset.saveFailed")} {draft.error.message} ×
       </button>}
       {!draft.error && <Chip tone={draft.saveState === "saved" ? "ok" : "warn"}>{t(draft.saveState === "saved" ? "editor3d.mapset.saveDone" : "editor3d.mapset.savePending")}</Chip>}
-      <span>{t(draft.saveState === "saved" && data.publications.find(p => p.active)?.content_revision === data.revision && !hasDrafts ? "editor3d.mapset.unchanged" : "editor3d.mapset.changed")}</span>
+      <span>{t(draft.saveState === "saved" && !hasDrafts && !review.changed ? "editor3d.mapset.unchanged" : "editor3d.mapset.changed")}</span>
       {bake.result && <span>{number(floorZ, 2)} m · {number(bake.result.ms, 1)} ms</span>}
       {bake.status === "baking" && <span>{t("editor3d.mapset.baking")}</span>}
       {bake.error && <span role="alert">{t(bake.error === "grid too large" ? "editor3d.mapset.tooLarge" : "editor3d.mapset.bakeError")}</span>}
