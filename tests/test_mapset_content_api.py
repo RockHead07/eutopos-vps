@@ -3,7 +3,9 @@
 from uuid import UUID
 
 import pytest
+from fastapi import APIRouter
 from sqlmodel import Session, select
+from starlette.routing import Mount
 
 from server import auth, db
 from server.app import app
@@ -24,7 +26,8 @@ A, B, C, D, E, F = (str(UUID(int=i)) for i in range(1, 7))
 def building(nav_env, tmp_path, monkeypatch):
     _, api, c, state = nav_env
     monkeypatch.setenv("EUTOPOS_MAPS_ROOT", str(tmp_path))
-    c.app.include_router(app.router)
+    # Dashboard hasil build dipasang di "/" bila web/out ada, misalnya di image Docker.
+    c.app.include_router(APIRouter(routes=[r for r in app.routes if not isinstance(r, Mount)]))
     third = add_member(c, 1, "third")
     _set_pose(c, third, revision=0, tz=4)
     _seed_nav(c.engine, "third", rect(4, 1), [])
