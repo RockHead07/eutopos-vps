@@ -502,6 +502,11 @@ Layanan `worker` mendukung variabel lingkungan `EUTOPOS_POSED_SFM` di `deploy/.e
 
 * **Fungsi**: bila disetel ke `1` (atau `true`/`yes`/`on`), `worker` meneruskan `capture/frames.jsonl` ke `spike/run.py --arcore-poses` untuk unggahan aplikasi Capture, sehingga peta dibangun lewat triangulasi pose tetap dan BA berprior (bukan SfM inkremental). Unggahan video biasa tanpa `frames.jsonl` tetap berjalan lewat jalur lama tanpa opsi ini.
 * **Fallback otomatis**: bila berkas pose tidak terbaca, ada foto peta tanpa pose, intrinsik `K` hilang, atau ukuran `K` tidak cocok dengan ukuran foto, `spike/run.py` otomatis kembali ke SfM inkremental dan mencatat `mapper: "incremental"` beserta alasan di `posed_fallback` pada `summary.json` (sekaligus mencetaknya ke log pekerjaan).
+* **Bangun ulang pekerjaan Capture lama:** jalankan dari container `worker` (butuh `/data` dan `/maps`):
+  ```bash
+  docker compose exec worker python -m server.manage rebuild <job_id> [--name "Nama Area"]
+  ```
+  Perintah ini membungkus foto di `/data/jobs/<job_id>/dataset` bersama `capture/frames.jsonl` lama ke format paket foto ZIP yang sama dengan unggahan aplikasi lalu mengantrekan pekerjaan baru di area yang sama tanpa mengubah pekerjaan atau peta lama. Pekerjaan yang masih `queued`/`running` atau kehilangan foto/`frames.jsonl` ditolak dengan pesan jelas.
 
 ## 11. Pintu khusus pengunjung (`/nav/`)
 

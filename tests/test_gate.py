@@ -373,3 +373,94 @@ def test_posed_quality_warnings():
     assert [w.code for w in v.warnings] == ["posed_weak_frames", "posed_high_reprojection"]
     assert "14.0" in v.warnings[0].message
     assert "2.4" in v.warnings[1].message
+
+
+def test_gate_visual_jump_rejects_and_names_frames():
+    v = gate.evaluate(
+        summary(
+            8,
+            8,
+            [624],
+            run={
+                "mapper": "arcore_posed",
+                "posed": {
+                    "visual_jump": {
+                        "measured": 619,
+                        "skipped": 8,
+                        "max_position_m": 1.8,
+                        "max_rotation_deg": 8.1,
+                        "jumps": [
+                            {
+                                "frame_a": "000591.jpg",
+                                "frame_b": "000592.jpg",
+                                "position_m": 1.8,
+                                "rotation_deg": 8.1,
+                                "inliers": 534,
+                            }
+                        ],
+                        "rotation_outliers": [],
+                    }
+                },
+            },
+        )
+    )
+    assert v.decision == "reject"
+    assert [r.code for r in v.reasons] == ["visual_jump"]
+    assert "000591.jpg" in v.reasons[0].message
+    assert "000592.jpg" in v.reasons[0].message
+
+
+def test_gate_visual_jump_rotation_outlier_warns_only():
+    v = gate.evaluate(
+        summary(
+            8,
+            8,
+            [201],
+            run={
+                "mapper": "arcore_posed",
+                "posed": {
+                    "visual_jump": {
+                        "measured": 206,
+                        "skipped": 5,
+                        "max_position_m": 0.24,
+                        "max_rotation_deg": 14.0,
+                        "jumps": [],
+                        "rotation_outliers": [
+                            {
+                                "frame_a": "000185.jpg",
+                                "frame_b": "000186.jpg",
+                                "position_m": 0.08,
+                                "rotation_deg": 14.0,
+                                "inliers": 120,
+                            }
+                        ],
+                    }
+                },
+            },
+        )
+    )
+    assert v.decision == "publish"
+    assert v.reasons == ()
+    assert [w.code for w in v.warnings] == ["photo_rotation_outlier"]
+    assert "000185.jpg" in v.warnings[0].message
+    assert "000186.jpg" in v.warnings[0].message
+
+
+def test_gate_visual_jump_error_warns_unchecked():
+    v = gate.evaluate(
+        summary(
+            8,
+            8,
+            [200],
+            run={
+                "mapper": "arcore_posed",
+                "posed": {
+                    "visual_jump": {"error": "corrupt features.h5"},
+                },
+            },
+        )
+    )
+    assert v.decision == "publish"
+    assert v.reasons == ()
+    assert [w.code for w in v.warnings] == ["visual_jump_unchecked"]
+    assert "corrupt features.h5" in v.warnings[0].message

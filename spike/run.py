@@ -23,6 +23,7 @@ import h5py
 import loop_check
 import posed_sfm
 import pycolmap
+import visual_jump
 from env_info import env
 from fix_orientation import orientation
 from hloc import (
@@ -329,6 +330,11 @@ def main():
     )
     posed_summary: dict | None = None
     if posed_data is not None:
+        segments = {
+            ref: frame["segment"]
+            for ref, frame in posed_data["frames"].items()
+            if frame.get("segment") is not None and not isinstance(frame.get("segment"), bool)
+        } or None
         model, recon_stats = timed(
             t_map,
             "reconstruction",
@@ -341,12 +347,21 @@ def main():
             refs,
             posed_data["poses"],
             posed_data["camera"],
+            segments=segments,
         )
+
+        def _safe_visual_jump():
+            try:
+                return visual_jump.check(model, feats, matches, refs, segments=segments)
+            except Exception as exc:
+                return {"error": str(exc)}
+
         mapper_name = "arcore_posed"
         posed_summary = {
             **(pair_stats or {}),
             **recon_stats,
             "arcore_jumps": posed_data["arcore_jumps"],
+            "visual_jump": timed(t_map, "visual_jump", _safe_visual_jump),
             "loop_check": timed(
                 t_map,
                 "loop_check",
