@@ -7,17 +7,12 @@ const items = {
     name: "Box", shape: "box", role: "obstacle", occluder: false, center: [1, 2, 1.2], size: [1, 1, 2], yaw_deg: 0,
   } },
   room: { v: 1, kind: "room", area_id: "a", room: { name: "Ruang", x: 1, y: 2 } },
-  link: { v: 1, kind: "link", map_set_id: 1, link: { name: "Tangga", kind: "stairs",
-    a: { area_id: "a", x: 1, y: 2, z: 3 }, b: { area_id: "b", x: 4, y: 5, z: 6 },
-    bidirectional: true, cost_factor: 1,
-  } },
   pose: { v: 1, kind: "pose", map_set_id: 1, entry_id: 2, pose: { tx: 1, ty: 2, tz: 3, yaw_deg: 4 } },
 } satisfies Record<string, ClipboardItem>;
 
 test("read returns null for missing, broken, or unknown items", async () => {
   const { readClipboard } = await import("./editorClipboard.ts");
   for (const raw of [null, "{", '{"v":2}', '{"v":1,"kind":"unknown"}', '{"v":1,"kind":"room"}',
-    JSON.stringify({ ...items.link, link: { ...items.link.link, cost_factor: -1 } }),
     JSON.stringify({ ...items.object, object: { ...items.object.object, center: [1, 2] } }),
     JSON.stringify({ ...items.pose, pose: { ...items.pose.pose, ty: null } })]) {
     assert.equal(readClipboard({ getItem: () => raw }), null);
@@ -83,25 +78,6 @@ test("pasteRoom renames only on clash", async () => {
     "A".repeat(78) + " 2");
 });
 
-test("pasteLink refuses other map sets and non-members, offsets both ends", async () => {
-  const { pasteLink } = await import("./editorClipboard.ts");
-  assert.deepEqual(pasteLink(items.link, 2, ["a", "b"], []), { ok: false, reason: "other_map_set" });
-  assert.deepEqual(pasteLink(items.link, 1, ["a"], []), { ok: false, reason: "not_members" });
-  assert.deepEqual(pasteLink(items.link, 1, ["a", "b"], ["Tangga", "Tangga 2"]), {
-    ok: true, body: { ...items.link.link, name: "Tangga 3",
-      a: { ...items.link.link.a, x: 1.5 }, b: { ...items.link.link.b, x: 4.5 } },
-  });
-});
-
-test("a recent paste remains selectable without replacing a newer server link", async () => {
-  const { withRecentLink } = await import("./editorClipboard.ts");
-  const link = { ...items.link.link, id: 3 };
-  const updated = { ...link, name: "Updated" };
-  assert.deepEqual(withRecentLink([], link), [link]);
-  assert.deepEqual(withRecentLink([updated], link), [updated]);
-  assert.deepEqual(withRecentLink([link, updated], null), [link, updated]);
-});
-
 test("copyName advances an existing number", async () => {
   const { copyName } = await import("./editorClipboard.ts");
   assert.equal(copyName("Tangga 1", ["Tangga 1"]), "Tangga 2");
@@ -123,26 +99,17 @@ test("copyName leaves a number inside the label alone", async () => {
   assert.equal(copyName("Lantai 0", ["Lantai 0"]), "Lantai 0 2");
 });
 
-test("pasteLink advances an existing number", async () => {
-  const { pasteLink } = await import("./editorClipboard.ts");
-  const result = pasteLink({ ...items.link, link: { ...items.link.link, name: "Tangga 1" } }, 1, ["a", "b"], ["Tangga 1"]);
-  assert.equal(result.ok && result.body.name, "Tangga 2");
-});
-
 test("cut item pastes back in place with its name", async () => {
-  const { pasteObject, pasteRoom, pasteLink } = await import("./editorClipboard.ts");
+  const { pasteObject, pasteRoom } = await import("./editorClipboard.ts");
   assert.deepEqual(pasteObject({ ...items.object, cut: true }, "a", 3.4, []), items.object.object);
   assert.deepEqual(pasteRoom({ ...items.room, cut: true }, "a", []), items.room.room);
-  assert.deepEqual(pasteLink({ ...items.link, cut: true }, 1, ["a", "b"], []), { ok: true, body: items.link.link });
 });
 
 test("cut item renames when the name is taken", async () => {
-  const { pasteObject, pasteRoom, pasteLink } = await import("./editorClipboard.ts");
+  const { pasteObject, pasteRoom } = await import("./editorClipboard.ts");
   assert.deepEqual(pasteObject({ ...items.object, cut: true }, "a", null, ["Box"]),
     { ...items.object.object, name: "Box 2" });
   assert.deepEqual(pasteRoom({ ...items.room, cut: true }, "a", ["Ruang"]), { ...items.room.room, name: "Ruang 2" });
-  assert.deepEqual(pasteLink({ ...items.link, cut: true }, 1, ["a", "b"], ["Tangga"]),
-    { ok: true, body: { ...items.link.link, name: "Tangga 2" } });
 });
 
 test("cut item pasted in another area behaves like a copy", async () => {
@@ -181,4 +148,13 @@ test("replacing the cut flag preserves a newer clipboard item", async () => {
   writeClipboard(storage, items.object);
   assert.equal(replaceClipboard(storage, cut, afterPaste(cut)), false);
   assert.deepEqual(readClipboard(storage), items.object);
+});
+
+test("readClipboard ignores legacy link items", async () => {
+  const { readClipboard } = await import("./editorClipboard.ts");
+  const legacy = { v: 1, kind: "link", map_set_id: 1, link: { name: "Tangga", kind: "stairs",
+    a: { area_id: "a", x: 1, y: 2, z: 3 }, b: { area_id: "b", x: 4, y: 5, z: 6 },
+    bidirectional: true, cost_factor: 1,
+  } };
+  assert.equal(readClipboard({ getItem: () => JSON.stringify(legacy) }), null);
 });

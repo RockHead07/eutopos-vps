@@ -149,3 +149,19 @@ export function differsFromPublication(
       || row.pois.added > 0 || row.pois.changed > 0 || row.pois.removed > 0,
   );
 }
+
+export function connectorChanges(data: Pick<ContentData, "connectors">, nav: Pick<MapSetNav, "connectors"> | null) {
+  const old = new Map(nav?.connectors?.map(c => [c.id, c]));
+  let added = 0, changed = 0;
+  for (const c of data.connectors) {
+    const prev = old.get(c.id);
+    if (!prev) added++;
+    else if (prev.name !== c.name || prev.kind !== c.kind || prev.points.length !== c.points.length ||
+      c.points.some((p, i) => {
+        const q = prev.points[i];
+        return p.floor_id !== q.floor_id || p.x !== q.x || p.y !== q.y || (p.floor_id === null && p.z !== q.z);
+      })) changed++;
+    old.delete(c.id);
+  }
+  return { added, changed, removed: old.size };
+}

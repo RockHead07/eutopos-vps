@@ -7,7 +7,7 @@ import { AlertDialog, AlertDialogCancel, AlertDialogContent, AlertDialogDescript
 import { ApiError, mapsetApi, mapsetContentApi as api, type ContentData, type ContentCheck,
   type ContentIssue, type FloorInput, type MapSetNav } from "@/lib/api";
 import { useT, useFormatNumber } from "@/lib/i18n";
-import { differsFromPublication, floorInputs, issuePoint, publicationDiff } from "@/lib/mapset/problems";
+import { connectorChanges, differsFromPublication, floorInputs, issuePoint, publicationDiff } from "@/lib/mapset/problems";
 import type { Vec3 } from "@/lib/mapset/pose";
 import type { useFloorBake } from "./useFloorBake";
 
@@ -48,13 +48,17 @@ export function useCheck(id: number, data: ContentData | null, all: ReturnType<t
 
 export function Issues({ data, issues, inputs, focus }: {
   data: ContentData; issues: ContentIssue[]; inputs: FloorInput[];
-  focus?(floor: string, point: Vec3): void;
+  focus?(floor: string, point: Vec3, connectorId?: string): void;
 }) {
   const t = useT();
   const number = useFormatNumber();
   function message(i: ContentIssue, label: string) {
     const name = i.name ?? i.area_id ?? "";
     switch (i.kind) {
+      case "connector_floor_empty": return t("editor3d.mapset.issueConnectorEmpty", { name });
+      case "connector_height_order": return t("editor3d.mapset.issueConnectorHeight", { name });
+      case "connector_off_walkable": return t("editor3d.mapset.issueConnectorOff", { name, floor: label });
+      case "connector_slope": return t("editor3d.mapset.issueConnectorSlope", { name, deg: number(i.slope_deg!, 1) });
       case "target_far": return t("editor3d.mapset.issueFar", { name, distance: number(i.distance_m!, 1) });
       case "target_disconnected": return t("editor3d.mapset.issueDisconnected", { name });
       case "island": return t("editor3d.mapset.issueIsland", { area: number(i.area_m2!, 1), label });
@@ -78,7 +82,7 @@ export function Issues({ data, issues, inputs, focus }: {
         const point = issuePoint(data, i, inputs);
         return <div key={index} className="flex items-center gap-2">
           <span>{message(i, f.name)}</span>
-          {focus && point && f.id && <Button size="sm" variant="ghost" onClick={() => focus(f.id!, point)}>
+          {focus && point && f.id && <Button size="sm" variant="ghost" onClick={() => focus(f.id!, point, i.connector_id)}>
             <Crosshair />{t("editor3d.ui.focusProblem")}
           </Button>}
         </div>;
@@ -87,8 +91,9 @@ export function Issues({ data, issues, inputs, focus }: {
   })}</>;
 }
 
-export function PublishContentDialog({ id, data, inputs, check, publish, close }: {
+export function PublishContentDialog({ id, data, inputs, check, publish, close, focus }: {
   id: number; data: ContentData; inputs: FloorInput[]; check: ContentCheck;
+  focus(floor: string, point: Vec3, connectorId?: string): void;
   publish(): void; close(): void;
 }) {
   const t = useT();
@@ -113,7 +118,9 @@ export function PublishContentDialog({ id, data, inputs, check, publish, close }
           <p>{t("editor3d.mapset.areaDelta", { added: number(row.area.added, 2), removed: number(row.area.removed, 2) })}</p>
           <p>POI · {t("editor3d.mapset.roomsDelta", row.pois)}</p>
         </li>)}
-        <Issues data={data} inputs={inputs} issues={[...check.blocking, ...check.warnings]} />
+        {(first || nav) && <li>{t("editor3d.mapset.connectorDelta", connectorChanges(data, nav))}</li>}
+        <Issues data={data} inputs={inputs} issues={[...check.blocking, ...check.warnings]}
+          focus={(...args) => { close(); focus(...args); }} />
       </ul>
       <AlertDialogFooter>
         <AlertDialogCancel>{t("editor3d.cancel")}</AlertDialogCancel>
@@ -123,8 +130,9 @@ export function PublishContentDialog({ id, data, inputs, check, publish, close }
   </AlertDialog>;
 }
 
-export function Publishing({ id, data, review, busy, write, notify }: {
+export function Publishing({ id, data, review, busy, write, notify, focus }: {
   id: number; data: ContentData; review: ReturnType<typeof useCheck>; busy: boolean;
+  focus(floor: string, point: Vec3, connectorId?: string): void;
   write(action: () => Promise<unknown>): Promise<boolean>; notify(message: string): void;
 }) {
   const t = useT();
@@ -134,7 +142,7 @@ export function Publishing({ id, data, review, busy, write, notify }: {
     <Button size="sm" disabled={busy || !check || !floors} onClick={() => setConfirm(floors)}>
       {t("editor3d.publishConfirm")}
     </Button>
-    {check && floors && confirm === floors && <PublishContentDialog id={id} data={data}
+    {check && floors && confirm === floors && <PublishContentDialog id={id} data={data} focus={focus}
       inputs={floors} check={check} close={() => setConfirm(null)} publish={() => {
         setConfirm(null);
         void write(async () => {

@@ -1,6 +1,9 @@
 # Penghubung lantai dan panah di tangga (desain 2 dari 2)
 
-Tanggal: 17 Desember 2026. Status: disetujui pemilik repo, rencana belum ditulis. Dasar: `main` `3d3192a`.
+Tanggal: 17 Desember 2026. Status: disetujui pemilik repo. Dasar: `main` `a660b65`.
+Rencana: `docs/plans/2026-12-17-penghubung-1-server-editor.md`, `-2-rute-antar-lantai.md`, dan `-3-panah-tangga.md`.
+Dikoreksi saat rencana ditulis: cara menyetel tinggi saat tiba otomatis (bagian 9), tombol "Saya masih di ..." (bagian 8), dan letak
+sakelar panah di tahap 3 (bagian 10).
 Bergantung pada `docs/specs/2026-12-17-pengaman-salah-lantai-design.md` (desain 1).
 Menggantikan butir "rute lewat tangga" di daftar bukan tujuan pada `docs/specs/2026-12-15-mapset-konten-gedung-design.md`, dan
 `nav_link` pada `docs/specs/2026-12-07-mapset-multi-lantai-design.md`.
@@ -140,11 +143,13 @@ Rute adalah daftar bagian: jalan di satu lantai, lalu penghubung, lalu jalan lag
 ```text
 1. Jalan        panah ke mulut tangga        "Ke Ruang X, 42 m. Lewat Tangga timur."
 2. Sampai       panah berhenti               "Naik ke Lantai 10 tanpa melihat HP."
-                                             [ Saya sudah di Lantai 10 ]
+                                             [ Saya sudah di Lantai 10 ]  [ Saya masih di Lantai 9 ]
 3. Tombol       rute lanjut dari ujung tangga, lalu dikoreksi foto
 ```
 
-"Sampai" berarti 1,5 m atau kurang dari titik henti.
+"Sampai" berarti 1,5 m atau kurang dari titik henti. Sejak saat itu foto tidak dikirim. Bila pengguna menjauh lebih dari 3 m mendatar
+sementara tingginya masih dalam 0,7 m dari lantai asal, ia dianggap tidak jadi naik dan rute biasa berlanjut. "Saya masih di Lantai 9"
+melokalisasi ulang di lantai asal, untuk keadaan pelacakan putus di depan tangga.
 
 **Mode panah (hanya tangga)**
 
@@ -170,9 +175,11 @@ tinggi HP pengguna (median tinggi HP dari fix yang diterima, atau 1,5 m). Selisi
 seperti koreksi biasa. Bila selisihnya lebih dari 1,0 m, panah disembunyikan dan pengguna diarahkan ke tombol lantai.
 
 **Tiba** bila kemajuan 1 m atau kurang dari titik henti terakhir dan tinggi meleset paling banyak 1,0 m. Lantai berganti otomatis.
-Kembali ke titik awal memulihkan lantai asal dengan cara yang sama.
+Kembali ke titik awal memulihkan lantai asal dengan cara yang sama. Saat itu pengguna masih di anak tangga, jadi tinggi disetel ke
+**tinggi garis penghubung di titik kemajuan**, bukan ke tinggi lantai. Pada enam jejak uji, menyetel ke lantai membuat tinggi
+meleset 0,30 sampai 0,64 m, sedangkan menyetel ke garis paling banyak 0,21 m.
 
-**Penempatan saat tiba**, lewat tombol maupun otomatis:
+**Penempatan saat tiba lewat tombol.** Tiba otomatis selalu memakai cara pada paragraf sebelumnya.
 
 | Keadaan | Penempatan |
 | --- | --- |
@@ -207,7 +214,8 @@ Tiga tiket, masing-masing bisa dirilis sendiri:
 
 1. **Penghubung di server dan editor.** Bagian 4 sampai 6, kecuali uji rute lintas lantai. Pengunjung belum melihat perubahan.
 2. **Rute antar lantai, mode teks.** Bagian 7, mode teks di bagian 8, dan tabel penempatan di bagian 9.
-3. **Panah di tangga.** Sisanya. Sakelar tetap mati sampai uji lapangan lulus.
+3. **Panah di tangga.** Sisanya, termasuk sakelar di pengaturan MapSet, supaya admin tidak melihat sakelar yang belum berfungsi.
+   Kolom dan API-nya sudah ada sejak tahap 1. Sakelar tetap mati sampai uji lapangan lulus.
 
 ## 11. Selesai berarti
 
