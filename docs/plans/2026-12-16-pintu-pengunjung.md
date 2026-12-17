@@ -1,5 +1,7 @@
 # Pintu khusus pengunjung (rencana implementasi)
 
+**Status:** dieksekusi, merged sebagai PR #158 (2026-12-17). Belum diaktifkan di PC lab.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans (recommended) or superpowers:subagent-driven-development to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Halaman navigasi `/nav/` bisa dibuka pengunjung tanpa login lewat domain lain, tanpa ikut membuka dashboard, unggahan, atau rute internal.

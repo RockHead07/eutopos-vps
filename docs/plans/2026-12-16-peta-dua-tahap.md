@@ -1,5 +1,7 @@
 # Peta berpose dua tahap dan deteksi lompatan visual (rencana implementasi)
 
+**Status:** dieksekusi, merged sebagai PR #157 (2026-12-17) dan ter-deploy. Dibangun ulang di PC lab: dua peta yang dulu ditolak kini lolos.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans (recommended) or superpowers:subagent-driven-development to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Koreksi kecil ARCore saat memindai diperbaiki oleh rekonstruksi, dan lompatan posisi yang nyata selalu ditolak.

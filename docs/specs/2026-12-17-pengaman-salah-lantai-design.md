@@ -1,6 +1,6 @@
 # Pengaman salah lantai (desain 1 dari 2)
 
-Tanggal: 17 Desember 2026. Status: disetujui pemilik repo. Dasar: `main` `3d3192a`.
+Tanggal: 17 Desember 2026. Status: disetujui pemilik repo, terpasang lewat PR #159. Dasar: `main` `3d3192a`.
 Melengkapi `docs/specs/2026-12-15-mapset-konten-gedung-design.md`. Harus selesai sebelum lantai kedua dilayani, dan sebelum
 `docs/specs/2026-12-17-penghubung-lantai-design.md` (desain 2).
 

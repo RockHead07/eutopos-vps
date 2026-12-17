@@ -1,5 +1,7 @@
 # Pengaman salah lantai (rencana implementasi)
 
+**Status:** dieksekusi, merged sebagai PR #159 (2026-12-17) dan ter-deploy. Belum diuji di ponsel: pertanyaan lantai di dalam AR dan lama jawaban GPU dengan pembanding.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans (recommended) or superpowers:subagent-driven-development to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Jawaban lokalisasi hanya datang dari lantai yang dipilih pengunjung, dan peta lantai baru tidak bisa tertumpuk di lantai lain.

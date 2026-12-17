@@ -10,7 +10,10 @@
 
 **Spec:** `docs/specs/2026-12-17-penghubung-lantai-design.md`, mode panah di bagian 8 dan seluruh bagian 9. Bila bertentangan, spec yang menang.
 
-**Prasyarat:** rencana 1 dan 2 sudah masuk `main`.
+**Prasyarat:** rencana 1 dan 2 sudah masuk `main`, dan uji lapangan mode teks sudah dijalankan.
+
+**Diubah 17 Desember 2026, sebelum dikerjakan:** aturan lama "pelacakan putus berarti panah hilang" hanya bertahan pada 1 dari 3 jejak turun nyata.
+Sekarang panah berhenti sementara, dan lantai tidak lagi berganti sendiri setelah pelacakan pernah putus.
 
 ## Global Constraints
 
@@ -18,6 +21,8 @@
 - Foto tidak dikirim sejak sampai di titik henti sampai tiba.
 - Angka awal: jendela 1 m ke belakang dan 3 m ke depan; bordes dihitung 0,3 m dari kedua ujungnya, paling sedikit 0,5 detik; selisih tinggi paling banyak 1,0 m; keluar jalur lebih dari 2,5 m selama 2 detik; tiba 1 m sebelum ujung; kembali hanya dihitung setelah pernah maju lebih dari 2 m; panah diangkat 0,15 m di ruas miring.
 - Saat tiba otomatis, tinggi disetel ke garis penghubung di titik kemajuan, bukan ke tinggi lantai.
+- Pelacakan putus: panah hilang pada frame yang sama. Bila posisi kembali 1,0 m atau kurang dari posisi terakhir sebelum putus, panah tampil lagi. Lebih dari itu, atau ruang referensi di-reset: `lost`.
+- Setelah pelacakan pernah putus, lantai **tidak pernah** berganti sendiri pada perjalanan itu. Pengguna menekan tombol, dan penempatannya `reset`.
 - Angka di atas boleh disetel hanya bila `periksa_tangga.ts` menuntutnya, dan perubahannya dilaporkan. Kriteria di alat itu tidak diubah.
 - Repo publik: tanpa jejak nyata atau bentuk tangga gedung di tes maupun dokumen. Komentar berbahasa Indonesia tanpa em dash. Commit lokal per task, tanpa atribusi AI.
 
@@ -25,7 +30,7 @@
 
 1. Dua ruas yang bersebelahan (tangga U): kemajuan tidak boleh melompat ke ruas di sebelahnya. Jejak nyata yang ada tidak membedakannya, jadi tes buatan yang menjaganya. Task 1.
 2. Pengguna berbalik arah di tengah tangga, lalu kembali ke lantai asal: lantai asal pulih. Task 1 dan 3.
-3. Pelacakan putus di tengah tangga: panah hilang saat itu juga, bukan menggantung di posisi lama. Task 3.
+3. Pelacakan putus di tengah tangga: panah hilang saat itu juga. Bila HP pulih dengan posisi beku sementara pengguna tetap berjalan, lantai tidak boleh berganti sendiri. Task 1 dan 3.
 4. Koreksi tinggi di bordes: panah bergeser halus, bukan meloncat. Task 3.
 5. Admin mematikan sakelar saat pengunjung sedang di tangga: sesi yang berjalan selesai seperti biasa, pemuatan berikutnya memakai mode teks. Task 4.
 
@@ -49,11 +54,13 @@
 
 ```ts
 export type StairPath = { points: Vec3[]; at: number[]; totalM: number };   // at[i] = jarak 3D dari awal sampai titik i
-export type StairState = { s: number; farthestM: number; offsetZ: number; flat: { sinceMs: number; errors: number[] } | null; offSinceMs: number | null };
-export type StairStep = { state: StairState; event: null | "arrived" | "returned" | "lost"; reason?: "height" | "off_path" };
+export type StairState = { s: number; farthestM: number; offsetZ: number; flat: { sinceMs: number; errors: number[] } | null; offSinceMs: number | null; broken: boolean };
+export type StairStep = { state: StairState; event: null | "arrived" | "returned" | "confirm" | "lost"; reason?: "height" | "off_path" };
 export function stairPath(points: readonly Vec3[]): StairPath;
 export function pathHeightAt(path: StairPath, s: number): number;
 export function startStairs(): StairState;
+/** Pelacakan pulih. null bila posisi berpindah lebih dari 1 m. Selain itu `broken` menjadi benar, hitungan bordes dan keluar jalur diulang. */
+export function resumeStairs(state: StairState, beforeM: Vec3, afterM: Vec3): StairState | null;
 /** footM = posisi HP di M dikurangi tinggi HP, memakai penyelarasan saat naik dimulai, tanpa offsetZ. */
 export function stepStairs(path: StairPath, state: StairState, footM: Vec3, nowMs: number): StairStep;
 ```
@@ -70,12 +77,15 @@ export function stepStairs(path: StairPath, state: StairState, footM: Vec3, nowM
 | `turning back restores the first floor` | Maju 3 m lalu mundur: satu `returned`. Berdiri di awal tanpa pernah maju 2 m: tidak ada peristiwa |
 | `arrival settles on the line, not on the floor` | Saat `arrived`, `footM.z + offsetZ` sama dengan `pathHeightAt(path, s)`, dan bukan 4 |
 | `stairs without a landing still arrive` | Garis lurus dua titik |
+| `a short break resumes, a long jump does not` | Pindah 0,9 m: `s` tetap, `broken` benar, `flat` dan `offSinceMs` kosong. Pindah 1,1 m: `null` |
+| `after a break the floor never changes by itself` | Setelah `resumeStairs`, naik sampai ujung memberi `confirm`, bukan `arrived`. Berbalik ke awal juga `confirm`, bukan `returned` |
+| `a break on the landing restarts the half second` | Putus di tengah bordes: `offsetZ` tidak berubah sampai 0,5 detik baru terkumpul |
 | `state is never mutated` | Objek `state` yang dibekukan tidak menimbulkan galat |
 
 - [ ] **Step 2:** `node --test "lib/**/*.test.ts"` dari `web/`. Expected: gagal, modul belum ada.
-- [ ] **Step 3: Implementasi.** Titik terdekat dicari dalam 3D, hanya di antara `s - 1` dan `s + 3`. Ruas dianggap bordes bila beda tingginya 0,01 m atau kurang. Koreksinya adalah median selisih sejak masuk bordes.
+- [ ] **Step 3: Implementasi.** Titik terdekat dicari dalam 3D, hanya di antara `s - 1` dan `s + 3`. Ruas dianggap bordes bila beda tingginya 0,01 m atau kurang. Koreksinya adalah median selisih sejak masuk bordes. Bila `broken` benar, syarat `arrived` dan `returned` yang terpenuhi memberi `confirm` dan `offsetZ` tidak disetel ke garis.
 - [ ] **Step 4:** Jalankan lagi. Expected: semua lulus.
-- [ ] **Step 5: Jejak nyata.** `node D:/riset-multilantai/alat/periksa_tangga.ts` dari akar worktree. Expected: enam baris `ok` dan baris terakhir `LULUS`. Tiap baris menuntut tiba di ujung yang benar, melewati ketiga ruas berurutan, dan tinggi meleset paling banyak 0,3 m.
+- [ ] **Step 5: Jejak nyata.** `node D:/riset-multilantai/alat/periksa_tangga.ts` dari akar worktree. Expected: enam baris `ok` dan baris terakhir `LULUS`. Dua baris tanpa putus harus `arrived` dengan tinggi meleset paling banyak 0,3 m. Empat baris yang pelacakannya putus dua kali harus `confirm`. Semuanya di ujung yang benar dan melewati ketiga ruas berurutan.
 - [ ] **Step 6:** Commit `feat(nav): ikuti kemajuan di tangga`.
 
 ---
@@ -111,11 +121,15 @@ export function flowChevrons3(points: readonly Vec3[] | null, o: FlowOptions): F
 - [ ] **Step 1: Menuju tangga.** Dalam mode panah, garis panah adalah bagian jalan sekarang disambung garis tangganya, jadi ujungnya tampak naik atau turun sebelum pengguna sampai.
 - [ ] **Step 2: Konfirmasi.** Sampai di titik henti: `stage` `ask`, panah tersembunyi, foto berhenti. `rideWithArrows` memulai `startStairs` dengan penyelarasan saat itu. `rideWithoutArrows` pindah ke `text` untuk penghubung ini saja.
 - [ ] **Step 3: Di tangga.** Tiap frame memanggil `stepStairs`. Garis panah adalah sisa tangga disambung awal bagian jalan berikutnya. Perubahan `offsetZ` dihaluskan dengan `BLEND_MS` yang sudah ada. Mesh penghalang lantai dimatikan, oklusi kedalaman kamera tetap. `leftStop` tidak diperiksa.
+  - Pose hilang atau `emulated`: panah disembunyikan pada frame yang sama dan `stepStairs` tidak dipanggil. `stage` tetap `arrows`, tanpa teks tambahan, tombol lantai tetap ada. Posisi kaki terakhir disimpan.
+  - Pose kembali: `resumeStairs` dengan posisi kaki terakhir dan yang baru. `null` berarti `lost`.
+  - `watchCrossing` dari rencana 2 tetap mencatat tiap putus dan pulih. Jangan membuat pencatat kedua.
 - [ ] **Step 4: Selesai.**
   - `arrived` dan `returned`: penyelarasan digeser tegak sebesar `offsetZ`, lalu memakai jalur yang sama dengan `keep` di rencana 2 tanpa menyetel tinggi ke lantai. Lantai aktif menjadi tujuan atau asal penghubung.
-  - `lost`, pelacakan putus, atau reset ruang referensi: `stage` `lost`, panah hilang pada frame yang sama, dan tombol lantai selalu berakhir dengan `reset`.
+  - `confirm`: panah hilang, `stage` `text`, kedua tombol lantai tampil, dan tombolnya berakhir dengan `reset`.
+  - `lost`, atau reset ruang referensi: `stage` `lost`, panah hilang pada frame yang sama, dan tombol lantai selalu berakhir dengan `reset`.
   - Tombol lantai dan "Saya masih di ..." tetap ada selama di tangga.
-  - Log `pindah` mendapat `cara: "otomatis" | "tombol"`, `mode: "pindah"`, `panduan: "panah" | "teks"`, dan `koreksiBordesM`.
+  - Log `pindah` mendapat `cara: "otomatis" | "tombol"`, `mode: "pindah"`, `panduan: "panah" | "teks"`, dan `koreksiBordesM`. `putus` sudah ada sejak rencana 2.
 - [ ] **Step 5: Teks.**
 
 | Kunci `arNav.` | id | en |
@@ -127,7 +141,7 @@ export function flowChevrons3(points: readonly Vec3[] | null, o: FlowOptions): F
 
 Selama `stage` `arrows`, HUD tidak menampilkan teks selain tombol lantai.
 
-- [ ] **Step 6:** Tes web, `tsc`, build. Lihat di browser, mode `v2-tangga-panah`, dengan "Jalankan" yang kini juga menyusuri tangga setelah "Lanjut dengan panah". Satu tangkapan layar untuk tiap keadaan: menuju tangga, konfirmasi, di ruas pertama, di bordes, dan setelah lantai berganti sendiri. Ulangi ke arah turun. `v2-tangga` harus tetap sama seperti rencana 2.
+- [ ] **Step 6:** Tes web, `tsc`, build. Lihat di browser, mode `v2-tangga-panah`, dengan "Jalankan" yang kini juga menyusuri tangga setelah "Lanjut dengan panah". Di pratinjau kamera harus diam selama `ask`, sebab kamera pratinjau rencana 2 langsung berjalan terus ke tangga. Satu tangkapan layar untuk tiap keadaan: menuju tangga, konfirmasi, di ruas pertama, di bordes, dan setelah lantai berganti sendiri. Ulangi ke arah turun. `v2-tangga` harus tetap sama seperti rencana 2.
 - [ ] **Step 7:** Commit `feat(nav): mode panah di tangga`.
 
 ---
@@ -156,6 +170,6 @@ Selama `stage` `arrows`, HUD tidak menampilkan teks selain tombol lantai.
 
 - [ ] **Step 1:** `periksa_tangga.ts` sekali lagi. Expected: `LULUS`.
 - [ ] **Step 2:** Suite server penuh dengan `web/out` hasil build, `ruff check`, `ruff format --check`, tes web, dan `tsc`.
-- [ ] **Step 3:** `git diff --stat origin/main..HEAD -- server spike tests deploy pyproject.toml uv.lock web/package.json web/package-lock.json` kosong.
+- [ ] **Step 3:** `git diff --stat <SHA dasar>..HEAD -- server spike tests deploy pyproject.toml uv.lock web/package.json web/package-lock.json` kosong.
 
-**Tidak bisa dibuktikan di laptop:** pelacakan WebXR di tangga, naik tangga sungguhan (jejak "naik" hanya jejak turun yang dibalik), dan keterbacaan panah. Uji lapangan menurut spec bagian 11 butir 6: 5 naik dan 5 turun dengan pendamping, lantai tiba benar 10 dari 10, dan pergeseran pada fix pertama setelah tiba 1 m atau kurang pada paling sedikit 8 dari 10. Sampai itu lulus, sakelar tetap mati.
+**Tidak bisa dibuktikan di laptop:** pelacakan WebXR di tangga, naik tangga sungguhan (jejak "naik" hanya jejak turun yang dibalik), dan keterbacaan panah. Uji lapangan menurut spec bagian 11 butir 6: 5 naik dan 5 turun dengan pendamping, lantai tiba benar 10 dari 10 (otomatis, atau lewat tombol bila pelacakan pernah putus), dan pergeseran pada fix pertama setelah tiba 1 m atau kurang pada paling sedikit 8 dari 10. Sampai itu lulus, sakelar tetap mati.

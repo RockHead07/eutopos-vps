@@ -37,6 +37,24 @@ Riwayat: 2026-09-20 tidak ada pengembangan sebelum ACC; 2026-09-25 pengecualian 
 lantai 10; 2026-09-29 dicabut dengan penghalang per pekerjaan di atas; 2026-09-30 judul diterima.
 Kode uji coba ada di `spike/`, data di `data/` (tidak masuk git).
 
+**Posisi terakhir navigasi gedung (2026-12-17, PR #155 sampai #160):** bagian di bawahnya adalah riwayat Oktober.
+- **MapSet per gedung:** satu MapSet memuat semua lantai. Lantai, POI, objek, dan penghubung berada di satu kerangka gedung (M), disunting sebagai
+  draf dengan undo, lalu diterbitkan sekaligus. Spesifikasi: `docs/specs/2026-12-15-mapset-konten-gedung-design.md`.
+- **Pengaman salah lantai (#159):** lantai di gedung yang sama bisa sangat mirip, jadi jumlah inlier **tidak bisa** menentukan lantai. Klien mengirim
+  `area_ids` lantai terpilih dan hanya peta itu yang boleh menjawab. Lantai lain paling jauh menjadi pembanding (`reason: other_floor`).
+  Registrasi otomatis hanya mencoba peta selantai, dan usulan pose lintas lantai ditolak.
+- **Penghubung lantai (#160):** tangga dan lift adalah objek (`connector`) di editor, ikut terbit dan ada di `GET /v2/nav`. Tangga **tidak dipetakan**.
+  `stair_guidance` (`text` atau `arrows`) tidak ikut draf dan bawaannya `text`, karena pembimbing menolak navigasi AR di tangga. Sakelarnya belum ada di editor.
+- **Peta dari Capture (#157):** rekonstruksi berpose dua tahap dan penolakan lompatan visual. Satu pemindaian per lantai. Pemindaian yang melewati
+  tangga belum bisa menjadi satu peta.
+- **Pintu pengunjung (#158):** `/nav/` tanpa login lewat kontainer `visitor`, belum diaktifkan di PC lab.
+- **Isi tangga dari pemindaian, sisi server:** satu kali jalan di tangga dengan Capture menghasilkan usulan pose lantai dan bentuk tangga (tabel
+  `stair_survey`, migrasi `0015`). Usulannya selalu menunggu persetujuan admin. Tombolnya di editor belum ada.
+- **Belum:** rute antar lantai mode teks (`docs/plans/2026-12-17-penghubung-2-rute-antar-lantai.md`) dan panah di tangga (`-3-panah-tangga.md`, ditunda
+  sampai uji lapangan mode teks). Belum ada uji ponsel untuk dua lantai, dan belum ada akurasi dalam meter.
+- **Rollback setelah migrasi tidak otomatis:** container menjalankan `alembic upgrade head` saat mulai, dan kode lama tidak mengenal revisi baru.
+  Turunkan migrasinya dulu dengan image baru, baru kembali ke kode lama.
+
 **Posisi terakhir (2026-10-16):**
 - Spike: pipeline, pengukuran latensi hangat, dan penilai galat meter jalan di data contoh (laptop dan
   PC lab). Rincian: `docs/spike-plan.md`.
@@ -407,4 +425,9 @@ Skill global yang juga relevan: `ponytail` (anti over-engineering), `engineering
 | `docs/specs/2026-11-09-splat-pipeline-design.md` | Tahap splat otomatis: rancangan, keputusan akhir (bagian 10), dan angka terukur (bagian 11) |
 | `docs/plans/2026-11-09-splat-pipeline.md` | Rencana 10 tugas dan status pelaksanaannya |
 | `docs/splat-pipeline-measurements.md` | Pengukuran dua latihan penuh di PC lab: waktu, VRAM, RAM, kualitas, dampak ke produksi, batas |
+| `docs/contract.md` | Kontrak API yang dipakai klien: `/localize`, `/v2/localize`, `/v2/nav`, penghalang, dan contoh jawabannya |
+| `docs/specs/2026-12-15-mapset-konten-gedung-design.md` | Isi gedung di satu MapSet: lantai, POI, objek, draf, dan terbitan |
+| `docs/specs/2026-12-17-pengaman-salah-lantai-design.md` | Pembatasan jawaban ke lantai terpilih, beserta pengukuran dua lantai yang mirip |
+| `docs/specs/2026-12-17-penghubung-lantai-design.md` | Tangga dan lift sebagai objek, rute antar lantai, dan panah di tangga |
+| `docs/specs/2026-12-17-isi-tangga-dari-pemindaian-design.md` | Pose lantai dan bentuk tangga dari satu kali jalan di tangga, tanpa meteran |
 | `docs/splat-prune.md` | Pemangkasan Gaussian L1 pada SOG: cara kerja dan ukuran |

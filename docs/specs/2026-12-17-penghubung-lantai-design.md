@@ -1,7 +1,9 @@
 # Penghubung lantai dan panah di tangga (desain 2 dari 2)
 
-Tanggal: 17 Desember 2026. Status: disetujui pemilik repo. Dasar: `main` `a660b65`.
+Tanggal: 17 Desember 2026. Status: disetujui pemilik repo. Tahap 1 terpasang lewat PR #160, tahap 2 dan 3 belum. Dasar: `main` `a660b65`.
 Rencana: `docs/plans/2026-12-17-penghubung-1-server-editor.md`, `-2-rute-antar-lantai.md`, dan `-3-panah-tangga.md`.
+Diubah 17 Desember setelah diputar ulang dengan putusnya pelacakan: gangguan di tangga dan tiba otomatis (bagian 9), kriteria 4 dan 6
+(bagian 11), dan persiapan tanpa meteran (bagian 12).
 Dikoreksi saat rencana ditulis: cara menyetel tinggi saat tiba otomatis (bagian 9), tombol "Saya masih di ..." (bagian 8), dan letak
 sakelar panah di tahap 3 (bagian 10).
 Bergantung pada `docs/specs/2026-12-17-pengaman-salah-lantai-design.md` (desain 1).
@@ -179,6 +181,14 @@ Kembali ke titik awal memulihkan lantai asal dengan cara yang sama. Saat itu pen
 **tinggi garis penghubung di titik kemajuan**, bukan ke tinggi lantai. Pada enam jejak uji, menyetel ke lantai membuat tinggi
 meleset 0,30 sampai 0,64 m, sedangkan menyetel ke garis paling banyak 0,21 m.
 
+**Pelacakan putus di mode panah.** Pada dua dari tiga pemindaian tangga nyata, pelacakan putus dua kali di tangga, masing-masing 10 sampai
+36 detik, dan posisi kembali dengan pergeseran 0,12 sampai 0,37 m. Aturan awal (putus berarti panah hilang) hanya bertahan pada satu dari
+tiga jejak. Karena itu panah disembunyikan selama putus, lalu tampil lagi bila posisi kembali 1 m atau kurang dari posisi terakhir.
+
+Setelah pernah putus, lantai tidak pernah berganti sendiri. Bila HP mengira pengguna diam sementara ia terus berjalan, simulasi pada jejak
+yang sama menyatakan tiba dengan posisi meleset sampai 4 m, atau mengira pengguna kembali ke lantai asal. Pengguna menekan tombol lantai, lalu
+posisinya dicari ulang dengan foto. Risiko yang tersisa: sesudah putus, panah bisa tampil bergeser sepanjang tangga.
+
 **Penempatan saat tiba lewat tombol.** Tiba otomatis selalu memakai cara pada paragraf sebelumnya.
 
 | Keadaan | Penempatan |
@@ -195,7 +205,8 @@ drift terukur, jadi ambangnya tidak diubah.
 
 | Kejadian | Akibat |
 | --- | --- |
-| Pelacakan putus di tangga | Panah hilang. "Posisi hilang. Lanjutkan sampai Lantai 10, lalu tekan tombol." |
+| Pelacakan putus di tangga, mode panah | Panah tersembunyi, tampil lagi bila posisi kembali dalam 1 m. Di ujung tangga pengguna menekan tombol lantai |
+| Posisi kembali lebih dari 1 m, atau ruang referensi di-reset | Panah hilang. "Posisi hilang. Lanjutkan sampai Lantai 10, lalu tekan tombol." |
 | Lebih dari 2,5 m dari garis selama 2 detik | Sama, dengan tombol untuk lantai asal dan lantai tujuan |
 | Pengguna menekan lantai yang bukan tujuan penghubung | Lokalisasi dari awal di lantai itu, rute dihitung ulang |
 | Halaman dimuat ulang di tangga | Pengguna memilih lantai seperti biasa |
@@ -222,19 +233,20 @@ Tiga tiket, masing-masing bisa dirilis sendiri:
 1. Pengunjung MapSet tanpa penghubung melihat perilaku yang sama seperti setelah desain 1.
 2. Undo, terbit, pulihkan, dan `DELETE /content` mencakup penghubung. Sakelar tidak ikut pulih.
 3. Tes rute: dua lantai, tiga lantai lewat dua tangga, lift tiga lantai, titik henti tak terjangkau, dan tanpa penghubung.
-4. **Pemutaran ulang jejak nyata** (data privat, tidak masuk repo): tiga jejak turun diputar maju dan mundur. Keenamnya harus
-   terdeteksi tiba di lantai yang benar, tanpa pernah pindah ruas yang salah, dan dengan tinggi meleset paling banyak 0,3 m di ujung
-   terhadap posisi dari peta lantai tujuan. Bentuk penghubung diambil dari satu jejak, jadi hasil jejak itu dilaporkan terpisah.
+4. **Pemutaran ulang jejak nyata** (data privat, tidak masuk repo): tiga jejak turun diputar maju dan mundur, termasuk putusnya
+   pelacakan. Keenamnya harus sampai di ujung yang benar tanpa pernah pindah ruas yang salah. Jejak tanpa putus tiba sendiri, dengan tinggi
+   meleset paling banyak 0,3 m terhadap posisi dari peta lantai tujuan. Jejak yang pernah putus meminta tombol. Bentuk penghubung diambil dari satu jejak, jadi hasil jejak itu dilaporkan terpisah.
    Jejak mundur bukan bukti naik tangga yang sebenarnya.
 5. **Uji lapangan mode teks:** 5 naik dan 5 turun. Rute tampil paling lama 2 detik setelah tombol, 10 dari 10.
-6. **Uji lapangan mode panah:** 5 naik dan 5 turun, dengan pendamping. Lantai tiba benar 10 dari 10. Pergeseran pada fix pertama
+6. **Uji lapangan mode panah:** 5 naik dan 5 turun, dengan pendamping. Lantai tiba benar 10 dari 10, otomatis atau
+   lewat tombol bila pelacakan pernah putus. Pergeseran pada fix pertama
    setelah tiba 1 m atau kurang pada paling sedikit 8 dari 10. Bila gagal, sakelar tetap mati dan mode teks yang dipakai.
 
 Angka 1 m, 8 dari 10, dan 2 detik ditetapkan sekarang, sebelum uji, supaya tidak disesuaikan dengan hasil.
 
 ## 12. Persiapan lapangan
 
-- Ukur tinggi antar lantai dan posisi bordes dengan meteran. Perkiraan dari pemindaian: 3,98 sampai 4,27 m.
+- Tinggi antar lantai dan bentuk tangga diambil dari pemindaian tangga (`2026-12-17-isi-tangga-dari-pemindaian-design.md`), tanpa meteran.
 - Area depan tangga harus masuk peta di kedua lantai. Pada pasangan lantai pertama, peta lantai bawah sudah mencakupnya. Peta lantai
   atas berhenti sekitar 2 m sebelum mulut tangga: cukup untuk uji pertama, sebaiknya dipindai ulang sebelum dipakai pengunjung.
 
@@ -245,6 +257,8 @@ asalkan perubahannya dilaporkan. Kriteria di bagian 11 tidak boleh diubah.
 
 ## 14. Yang belum diketahui
 
+- Seberapa sering pelacakan WebXR putus di tangga pada kecepatan jalan biasa. Angka di bagian 9 berasal dari aplikasi Capture saat memindai
+  pelan. Log uji mode teks mencatat lama putus dan pergeserannya (`tracking_pulih`), dan dibaca sebelum tahap 3 dikerjakan.
 - Drift WebXR saat menaiki tangga, dan pengaruh cahaya jendela besar di ruang tangga.
 - Apakah pengguna benar-benar berhenti 0,5 detik di bordes. Bila tidak, koreksi tinggi hanya terjadi saat tiba.
 - Apakah panah terbaca di tangga saat HP dipegang rendah.
