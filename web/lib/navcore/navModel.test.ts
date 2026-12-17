@@ -109,3 +109,24 @@ test("floors without served maps are hidden", () => {
   assert.deepEqual(floors.map(f => f.floorId), ["origin"]);
   assert.equal(floors[0].grid, null);
 });
+
+test("connectors to hidden floors are dropped", () => {
+  const raw = v2();
+  raw.floors = ["A", "B", "C"].map(floor_id => ({ floor_id, area_ids: floor_id === "C" ? [] : [floor_id] }));
+  const points = ["A", "B", "C"].map((floor_id, z) => ({ floor_id, x: 0, y: 1, z }));
+  const lift = { id: "L", name: "Lift", kind: "elevator", points };
+  raw.connectors = [lift, { ...lift, id: "M", points: points.slice(1) },
+    { ...lift, id: "T", kind: "stairs", points: [points[0], points[2]] }];
+  raw.stair_guidance = "arrows";
+  const model = modelFromNavV2(raw);
+  assert.deepEqual(model.connectors, [{ ...lift, points: [
+    { floorId: "A", x: 0, y: 1, z: 0 }, { floorId: "B", x: 0, y: 1, z: 1 },
+  ] }]);
+  assert.equal(model.stairGuidance, "arrows");
+  delete raw.connectors;
+  delete raw.stair_guidance;
+  for (const old of [modelFromNavV2(raw), modelFromNavgraph(v1())]) {
+    assert.deepEqual(old.connectors, []);
+    assert.equal(old.stairGuidance, "text");
+  }
+});

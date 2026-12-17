@@ -10,8 +10,15 @@ export type NavMember = {
 export type NavFloor = {
   floorId: string; label: string; floorZ: number | null; areaIds: string[]; grid: WalkGrid | null; targets: NavTarget[];
 };
+export type NavConnector = {
+  id: string; name: string; kind: "stairs" | "elevator"; points: { floorId: string | null; x: number; y: number; z: number }[];
+};
+type RawConnector = Omit<NavConnector, "points"> & {
+  points: { floor_id: string | null; x: number; y: number; z: number }[];
+};
 type Issue = Record<string, unknown>;
 export type NavModel = {
+  connectors: NavConnector[]; stairGuidance: "text" | "arrows";
   version: 1 | 2; mapSetRevision: string | null; floors: NavFloor[]; members: NavMember[]; issues: Issue[];
 };
 
@@ -56,11 +63,12 @@ export function modelFromNavgraph(raw: unknown): NavModel {
   const floor = readFloor({
     floor_id: "v1", label: "", floor_z: member.floorZ, area_ids: member.areaId ? [member.areaId] : [], walkable: graph.walkable,
   }, [member]);
-  return { version: 1, mapSetRevision: null, floors: [floor], members: [member], issues: [] };
+  return { version: 1, connectors: [], stairGuidance: "text", mapSetRevision: null, floors: [floor], members: [member], issues: [] };
 }
 
 export function modelFromNavV2(raw: unknown): NavModel {
-  const data = raw as { contract_version: number; map_set_revision: string; floors: RawFloor[]; members: RawMember[]; issues?: Issue[] };
+  const data = raw as { connectors?: RawConnector[]; stair_guidance?: string;
+    contract_version: number; map_set_revision: string; floors: RawFloor[]; members: RawMember[]; issues?: Issue[] };
   if (data?.contract_version !== 2 || !Array.isArray(data.floors) || !Array.isArray(data.members)) {
     throw new Error("Kontrak navigasi MapSet tidak sah");
   }
@@ -72,7 +80,16 @@ export function modelFromNavV2(raw: unknown): NavModel {
   const floors = data.floors.filter(f => f.area_ids.length > 0).map(f => readFloor(f, members));
   const issues = [...(data.issues ?? []), ...data.floors.flatMap(f =>
     (f.issues ?? []).map(issue => ({ ...issue, floor_id: f.floor_id })))];
-  return { version: 2, mapSetRevision: data.map_set_revision, floors, members, issues };
+  const visible = new Set(floors.map(f => f.floorId));
+  const connectors: NavConnector[] = [];
+  for (const c of data.connectors ?? []) {
+    const points = c.points.filter(p => p.floor_id === null || visible.has(p.floor_id))
+      .map(({ floor_id, x, y, z }) => ({ floorId: floor_id, x, y, z }));
+    if (points.length < 2 || (c.kind === "stairs" && points.length !== c.points.length)) continue;
+    connectors.push({ id: c.id, name: c.name, kind: c.kind, points });
+  }
+  const stairGuidance = data.stair_guidance === "arrows" ? "arrows" : "text";
+  return { version: 2, mapSetRevision: data.map_set_revision, floors, members, issues, connectors, stairGuidance };
 }
 
 export async function loadNavModel(get: (url: string) => Promise<Response>, forceV1 = false): Promise<NavModel> {
