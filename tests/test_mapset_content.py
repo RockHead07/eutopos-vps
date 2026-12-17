@@ -1,3 +1,4 @@
+from types import SimpleNamespace
 from uuid import uuid4
 
 import numpy as np
@@ -81,3 +82,24 @@ def test_decode_floor_grid():
     ]:
         with pytest.raises(ValueError):
             content.decode_floor_grid({**encoded, **bad})
+
+
+def test_floor_height_conflict_is_a_warning():
+    def conflicts(heights, skipped=None):
+        floors, members = [], []
+        for i, (key, z) in enumerate(heights.items()):
+            grid = walkable.Grid((0, 0), 0.1, 2, 1, np.array([[True, True]]))
+            floors.append(SimpleNamespace(floor=SimpleNamespace(id=key), floor_z=z, grid=grid))
+            members.append(
+                dict(entry_id=i, area_id=key, floor_id=key, usable=key != skipped, reason="missing")
+            )
+        blocking, warnings = content.content_issues(floors, [], members)
+        assert not blocking
+        return [w for w in warnings if w["kind"] == "floor_height_conflict"]
+
+    assert conflicts({"B": 1.99, "A": 0}) == [
+        {"kind": "floor_height_conflict", "floor_id": "B", "other_floor_id": "A"}
+    ]
+    assert conflicts({"A": 0, "B": 2.0}) == []
+    assert conflicts({"A": 0, "B": 1.99}, skipped="B") == []
+    assert len(conflicts({"A": 0, "B": 0, "C": 0})) == 2

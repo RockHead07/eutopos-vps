@@ -7,7 +7,7 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
-from sqlalchemy import delete, or_
+from sqlalchemy import delete, or_, update
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import select
 
@@ -31,6 +31,7 @@ from server.db import (
     MapJob,
     MapSet,
     MapSetEntry,
+    MapSetFloor,
     MapSetPose,
     MapSetRegistration,
     MapVersion,
@@ -60,6 +61,7 @@ class MapSetIn(BaseModel):
 class EntryIn(BaseModel):
     area_id: str
     label: Name
+    floor_id: str | None = None
 
 
 class RegisterIn(BaseModel):
@@ -341,11 +343,23 @@ def delete_map_set(group_id: int, s: uploads.DB) -> None:
 def add_entry(group_id: int, body: EntryIn, user: uploads.User, s: uploads.DB) -> dict:
     group = _get(s, MapSet, group_id, "map set")
     version, _ = _eligible(s, group.building_id, body.area_id)
-    entry = MapSetEntry(map_set_id=group_id, area_id=body.area_id, label=body.label)
+    if body.floor_id is not None:
+        s.execute(
+            update(MapSet)
+            .where(MapSet.id == group_id)
+            .values(content_revision=MapSet.content_revision + 1)
+        )
+        floor = s.get(MapSetFloor, body.floor_id)
+        if floor is None or floor.map_set_id != group_id:
+            raise HTTPException(404, "floor not found")
+    entry = MapSetEntry(
+        map_set_id=group_id, area_id=body.area_id, label=body.label, floor_id=body.floor_id
+    )
     try:
         s.add(entry)
         s.flush()
-        _queue(s, entry, version.id, user)
+        if entry.floor_id is None or mapset_registration.same_floor_entries(s, entry):
+            _queue(s, entry, version.id, user)
     except IntegrityError as exc:
         s.rollback()
         raise HTTPException(409, "area already belongs to a map set") from exc
@@ -474,6 +488,8 @@ def _registration_out(row):
 def register_entry(entry_id: int, body: RegisterIn, user: uploads.User, s: uploads.DB) -> dict:
     entry = _get(s, MapSetEntry, entry_id, "entry")
     _require_non_origin(s, entry)
+    if entry.floor_id is not None and not mapset_registration.same_floor_entries(s, entry):
+        raise HTTPException(409, "no_same_floor_target")
     if body.map_version_id is None:
         version, _ = _current(s, entry.area_id)
     else:
@@ -600,7 +616,13 @@ def apply_pose(pose_id: int, body: RevisionIn, user: uploads.User, s: uploads.DB
     entry = _get(s, MapSetEntry, target.entry_id, "entry")
     _require_non_origin(s, entry)
     lock_area(s, entry.area_id)
+    s.refresh(entry)
     s.refresh(target)
+    reference_id = target.stats.get("reference_entry_id")
+    if entry.floor_id is not None and reference_id is not None:
+        reference = s.get(MapSetEntry, reference_id)
+        if reference and reference.floor_id is not None and reference.floor_id != entry.floor_id:
+            raise HTTPException(409, "proposal is from another floor")
     latest = _latest_proposed(s, entry.id)
     if latest is None or latest.id != pose_id:
         raise HTTPException(409, "pose is not the latest proposal")

@@ -2,6 +2,7 @@
 
 import math
 from dataclasses import asdict, dataclass
+from itertools import pairwise
 from uuid import UUID, uuid4
 
 import numpy as np
@@ -28,6 +29,7 @@ from server.db import (
 )
 from server.mapset_math import Pose4
 
+MIN_FLOOR_GAP_M = 2.0
 CATEGORIES = frozenset(
     {
         "classroom",
@@ -599,6 +601,15 @@ def content_issues(floors, pois, members) -> tuple[list[dict], list[dict]]:
         if f.grid is not None:
             f.issues = mapset_grid.floor_issues(f.grid, [], [], _targets(pois, key))
             warnings.extend(dict(issue, floor_id=key) for issue in f.issues)
+    usable = {m["floor_id"] for m in members if m["usable"]}
+    heights = sorted(
+        (f.floor_z, f.floor.id) for f in floors if f.floor.id in usable and f.floor_z is not None
+    )
+    for (low, other), (high, current) in pairwise(heights):
+        if high - low < MIN_FLOOR_GAP_M:
+            warnings.append(
+                dict(kind="floor_height_conflict", floor_id=current, other_floor_id=other)
+            )
     return blocking, warnings
 
 
