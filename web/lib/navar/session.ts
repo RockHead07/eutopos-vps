@@ -490,7 +490,7 @@ export function createNavSession(opts: {
       return `Lokalisasi diterima. Rute ke ${target.name} tidak ditemukan di grid walkable.`;
     }
     const distanceM = route.lengthM + remainingAfterWalk;
-    if (model.connectors.length) emit({ distanceM, arrived: false });
+    if (model.connectors.length && !state.arrived) emit({ distanceM });
     return `Lokalisasi diterima. Rute ${distanceM.toFixed(1)} m ke ${target.name}.`;
   }
 
@@ -591,7 +591,7 @@ export function createNavSession(opts: {
       setRootAlignment(markers.root, targetAlignment);
     }
     const note = work.measure("rute_pertama", () => placeMarkers(targetAlignment, areaId, mapVersion));
-    return `${note} [${g.decision}, ${g.trust}, dukungan ${g.support}]`;
+    return note ? `${note} [${g.decision}, ${g.trust}, dukungan ${g.support}]` : "";
   }
 
   // Putus tracking dan pindah lantai sama-sama membatalkan semua frame yang masih diproses.
@@ -1136,7 +1136,7 @@ export function createNavSession(opts: {
     markers.pin.hide();
     occlusion.setEnabled(false);
     depth.update(null, null);
-    if (!destroyed) emit({ phase: xr.isAvailable(pc.XRTYPE_AR) ? "ready" : "unsupported", note: "Sesi berakhir." });
+    if (!destroyed) emit({ phase: xr.isAvailable(pc.XRTYPE_AR) ? "ready" : "unsupported", waitingForFloor: waiting(), note: "Sesi berakhir." });
   }
 
   xr.on(`available:${pc.XRTYPE_AR}`, (supported: boolean) => {
