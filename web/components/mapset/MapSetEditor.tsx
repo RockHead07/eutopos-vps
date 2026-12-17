@@ -18,11 +18,12 @@ import { useMapSetContent } from "./useMapSetContent";
 import { useFloorBake } from "./useFloorBake";
 import { memberCutFloorZ } from "@/lib/mapset/floorBake";
 import { cellOn, decodeBits } from "@/lib/walkable";
-import { api, mapsetContentApi, ApiError, mapsetApi, type MapSetEntry, type MapSetPose } from "@/lib/api";
+import { api, mapsetContentApi, ApiError, mapsetApi, type MapSetEntry, type MapSetPose, type StairSurvey } from "@/lib/api";
 import { afterPaste, clipboardStorage, readClipboard, replaceClipboard, writeClipboard, type ClipboardItem } from "@/lib/editorClipboard";
 import { useFormatNumber, useT, type TranslationKey } from "@/lib/i18n";
 import { applyPose, inversePose, IDENTITY, samePose, stagePoseDraft, type Pose4, type PoseDraft, type Vec3 } from "@/lib/mapset/pose";
-import { movePoint, newConnector, touches, type Connector, type ConnectorPoint } from "@/lib/mapset/connector";
+import { movePoint, newConnector, resolvePoints, touches, type Connector, type ConnectorPoint } from "@/lib/mapset/connector";
+import { matchingConnector, surveyActions, surveyConnector, surveyPreviewHeights } from "@/lib/mapset/stairSurvey";
 import { affectedEntries, aloneOnFloor, canSavePose, isStaleRevision, memberColor, memberMeshState, originReloadState, readyAfterRemoval, registrationMatchesProposal, versionSwitch } from "@/lib/mapset/status";
 import { usePoll } from "@/lib/usePoll";
 import { Issues, Publishing, useCheck } from "./PublishContentDialog";
@@ -36,6 +37,7 @@ import { MapSetHierarchy } from "./MapSetHierarchy";
 import { MemberPhoto, MapSetInspector } from "./MapSetInspector";
 import { MapSetViewport, type MapSetSelection, type MapSetTool, type MemberView } from "./MapSetViewport";
 import { RegistrationPanel, VersionActions } from "./RegistrationPanel";
+import { StairSurveyPanel } from "./StairSurveyPanel";
 
 const ORIGIN: Vec3 = [0, 0, 0];
 const poseTools = [
@@ -74,6 +76,13 @@ export function MapSetEditor({ id, initialFloor, onBack }: { id: number; initial
   const [tool, setTool] = useState<MapSetTool>("select");
   const [firstEnd, setFirstEnd] = useState<ConnectorPoint | null>(null);
   const [connectorKind, setConnectorKind] = useState<Connector["kind"]>("stairs");
+  const [surveyOpen, setSurveyOpen] = useState(false);
+  const [surveyUpper, setSurveyUpper] = useState("");
+  const [surveyLower, setSurveyLower] = useState("");
+  const [surveyJobIds, setSurveyJobIds] = useState<number[]>([]);
+  const [surveySubmitting, setSurveySubmitting] = useState(false);
+  const [surveySubmitError, setSurveySubmitError] = useState<string | null>(null);
+  const [surveyPollingFast, setSurveyPollingFast] = useState(false);
   const [drafts, setDrafts] = useState<Partial<Record<number, PoseDraft>>>({});
   const hasDrafts = Object.keys(drafts).length > 0;
 
@@ -120,8 +129,37 @@ export function MapSetEditor({ id, initialFloor, onBack }: { id: number; initial
   const objects = useMemo(() => data?.objects.filter(o => o.floor_id === floorId) ?? [], [data?.objects, floorId]);
   const pois = useMemo(() => data?.pois.filter(p => p.floor_id === floorId) ?? [], [data?.pois, floorId]);
   const connector = selection?.kind === "connector" ? data?.connectors.find(c => c.id === selection.id) : undefined;
+  const stairScans = usePoll(() => mapsetApi.stairScans(id), 30000, [id, surveyOpen], { enabled: surveyOpen });
+  const latestSurvey = usePoll(() => mapsetApi.latestStairSurvey(id), surveyPollingFast ? 2000 : 30000, [id, surveyOpen], { enabled: surveyOpen });
+  const survey = latestSurvey.data ?? null;
+  const surveyActive = survey?.status === "queued" || survey?.status === "running";
+  useEffect(() => { setSurveyPollingFast(surveyActive); }, [surveyActive]);
+  const prevSurvey = useRef<{ id: number; status: StairSurvey["status"] } | null>(null);
+  useEffect(() => {
+    if (!survey) return;
+    const prev = prevSurvey.current;
+    if (prev && prev.id === survey.id && (prev.status === "queued" || prev.status === "running") && survey.status === "done") {
+      snapshot.refresh();
+      void draft.reload();
+    }
+    prevSurvey.current = { id: survey.id, status: survey.status };
+  }, [survey, snapshot.refresh, draft.reload]);
+  const surveyState = useMemo(() => survey && detail ? surveyActions(survey, detail.entries) : { pose: false, shape: false }, [survey, detail]);
+  const surveyPoseEntry = surveyOpen && survey?.status === "done" && surveyState.pose &&
+    survey.summary.entry_id != null && survey.summary.pose
+    ? { entryId: survey.summary.entry_id, pose: survey.summary.pose } : null;
+  const surveyPreview = useMemo(() => {
+    if (!surveyOpen || survey?.status !== "done") return null;
+    const trace = survey.summary.trace ?? [];
+    const pts = survey.summary.connector
+      ? resolvePoints({ id: "preview", name: "", kind: "stairs", points: survey.summary.connector }, surveyPreviewHeights(survey, heights))
+      : null;
+    if (!pts && !trace.length) return null;
+    return { points: pts, trace };
+  }, [surveyOpen, survey, heights]);
   const visible = inputs.filter(m => m.floor_id && (ghosts || m.floor_id === floorId ||
-    m.floor_id === firstEnd?.floor_id || (connector && touches(connector, m.floor_id))));
+    m.floor_id === firstEnd?.floor_id || (connector && touches(connector, m.floor_id)) ||
+    (surveyOpen && survey?.status === "done" && (m.floor_id === survey.upper_floor_id || m.floor_id === survey.lower_floor_id || m.entry_id === surveyPoseEntry?.entryId))));
   const { assets } = useMemberAssets(visible.map(m => ({
     id: m.entry_id, versionId: detail?.entries.find(e => e.id === m.entry_id)?.published_version?.id ?? null,
   })));
@@ -187,12 +225,14 @@ export function MapSetEditor({ id, initialFloor, onBack }: { id: number; initial
   function select(next: MapSetSelection | null) {
     items.setPending(null);
     if (tool === "connector" || tool === "room" || tool === "object" || tool === "photo" || (tool === "route" && next)) chooseTool("select");
+    if (next && next.kind !== "set") setSurveyOpen(false);
     setSelection(next ?? { kind: "set" });
   }
 
   function chooseTool(next: MapSetTool) {
     items.setPending(null);
     if (next === "object" || next === "room" || next === "connector") setSelection({ kind: "set" });
+    if (next === "route" || next === "room" || next === "object" || next === "photo") setSurveyOpen(false);
     setFirstEnd(null);
     setStart(undefined);
     setTarget("");
@@ -398,12 +438,15 @@ export function MapSetEditor({ id, initialFloor, onBack }: { id: number; initial
       }));
     })} />;
   const members: MemberView[] = detail.entries.filter(e => visible.some(m => m.entry_id === e.id)).map((entry, index) => {
-    const asset = assets[entry.id], mem = visible.find(m => m.entry_id === entry.id), pose = drafts[entry.id]?.pose ?? entry.applied ?? IDENTITY;
+    const asset = assets[entry.id], mem = visible.find(m => m.entry_id === entry.id);
+    const previewPose = surveyPoseEntry?.entryId === entry.id ? surveyPoseEntry.pose : null;
+    const pose = previewPose ?? drafts[entry.id]?.pose ?? entry.applied ?? IDENTITY;
+    const ghost = !!previewPose || mem?.floor_id !== floorId;
     return {
       entryId: entry.id, areaId: entry.area_id, mesh: asset?.mesh ?? null, pose,
-      color: memberColor(index), visible: isolated === null ? !hidden.has(entry.id) : isolated === entry.id,
-      locked: entry.is_origin, revision: entry.revision, ghost: mem?.floor_id !== floorId,
-      floorZ: asset?.floorZ, cutFloorZ: memberCutFloorZ(asset?.metadata?.floor_z, entry.id, mem?.floor_id, mem?.pose?.tz ?? pose.tz, bake.all), pivotG: asset?.pivotG ?? ORIGIN,
+      color: previewPose ? "#facc15" : memberColor(index), visible: isolated === null ? !hidden.has(entry.id) : isolated === entry.id,
+      locked: entry.is_origin, revision: entry.revision, ghost,
+      floorZ: asset?.floorZ, cutFloorZ: memberCutFloorZ(asset?.metadata?.floor_z, entry.id, mem?.floor_id, previewPose?.tz ?? mem?.pose?.tz ?? pose.tz, bake.all), pivotG: asset?.pivotG ?? ORIGIN,
     };
   });
   const missing = new Set(detail.entries.filter((entry) => {
@@ -463,6 +506,46 @@ export function MapSetEditor({ id, initialFloor, onBack }: { id: number; initial
     if (!canEdit || busy || !window.confirm(t("editor3d.mapset.removeLinkConfirm", { name: c.name }))) return;
     draft.edit([{ op: "delete", kind: "connector", id: c.id }], c.name);
     select(null);
+  }
+
+  async function startSurvey() {
+    if (!canEdit || busy || surveySubmitting) return;
+    setSurveySubmitting(true);
+    setSurveySubmitError(null);
+    try {
+      const created = await mapsetApi.createStairSurvey(id, {
+        upper_floor_id: surveyUpper, lower_floor_id: surveyLower, job_ids: surveyJobIds,
+      });
+      prevSurvey.current = { id: created.id, status: created.status };
+      setSurveyPollingFast(true);
+      latestSurvey.refresh();
+    } catch (err) {
+      setSurveySubmitError((err as Error).message);
+    } finally {
+      setSurveySubmitting(false);
+    }
+  }
+
+  function applySurveyPose(row: StairSurvey) {
+    if (!detail || row.result_pose_id === null) return;
+    const entry = (row.summary.entry_id != null ? detail.entries.find(e => e.id === row.summary.entry_id) : undefined)
+      ?? detail.entries.find(e => e.proposed?.id === row.result_pose_id);
+    if (!entry) return;
+    void write(async () => {
+      if (drafts[entry.id] && !window.confirm(t("editor3d.mapset.discardDraft"))) return false;
+      await mapsetApi.applyPose(row.result_pose_id!, entry.revision);
+    }, entry.id, true);
+  }
+
+  function applySurveyShape(row: StairSurvey) {
+    if (!canEdit || busy || writing.current || !data || !row.summary.connector?.length) return;
+    const existing = matchingConnector(row.summary.connector, data.connectors);
+    const label = t("editor3d.mapset.stairs");
+    let n = 1;
+    while (data.connectors.some(c => c.name === `${label} ${n}`)) n++;
+    const next = surveyConnector(row.summary.connector, existing, { id: crypto.randomUUID(), name: `${label} ${n}` });
+    setSurveyOpen(false);
+    saveConnector(next, null);
   }
 
   function focusProblem(key: string, point: Vec3, connectorId?: string) {
@@ -577,6 +660,7 @@ export function MapSetEditor({ id, initialFloor, onBack }: { id: number; initial
           floorZ,
         } : undefined}
         connectors={data.connectors.filter(c => c === connector || touches(c, floorId))} heights={heights}
+        surveyPreview={surveyPreview}
         frames={registration?.summary.frames ?? null} selected={selection} tint={tint}
       tool={tool} canEdit={canEdit && !busy} onSelect={select} onFlyingChange={(value) => { flying.current = value; }} onPoseChange={(entryId, pose, _done, revision) => changePose(entryId, pose, revision)}
         onConnectorMove={(key, index, point) => {
@@ -585,7 +669,16 @@ export function MapSetEditor({ id, initialFloor, onBack }: { id: number; initial
         onPoiMove={(key, [x, y]) => { if (poi?.id === key) items.save({ ...poi, x, y }); }}
         hiddenObjects={items.hidden} onObjectChange={items.save} onPick={pickPoint} />
     </>}
-    right={tool === "photo" && selected ? <MemberPhoto area={selected.area_id} point={photo} /> :
+    right={surveyOpen ? <StairSurveyPanel floors={floors} entries={detail.entries} connectors={data.connectors}
+      scans={stairScans.data ?? null} scansLoading={stairScans.loading} scansError={stairScans.error}
+      survey={survey} surveyError={surveySubmitError ?? latestSurvey.error}
+      upperFloorId={surveyUpper} lowerFloorId={surveyLower} jobIds={surveyJobIds}
+      canEdit={canEdit} busy={busy} submitting={surveySubmitting}
+      onUpperChange={setSurveyUpper} onLowerChange={setSurveyLower}
+      onToggleJob={jobId => setSurveyJobIds(prev => prev.includes(jobId) ? prev.filter(x => x !== jobId) : [...prev, jobId])}
+      onStart={() => void startSurvey()} onApplyPose={applySurveyPose} onApplyShape={applySurveyShape}
+      onClose={() => setSurveyOpen(false)} /> :
+      tool === "photo" && selected ? <MemberPhoto area={selected.area_id} point={photo} /> :
       tool === "route" ? <MapSetRoutePanel start={start} floor={floorId} floors={floors} pois={data.pois}
       target={target} result={result} onStart={key => {
         const p = pois.find(p => p.id === key);
@@ -680,6 +773,8 @@ export function MapSetEditor({ id, initialFloor, onBack }: { id: number; initial
         </select>
         <p role="status">{firstEnd ? t("editor3d.mapset.connectorSecond") :
           t("editor3d.mapset.connectorFirst", { kind: t(`editor3d.mapset.${connectorKind}`).toLowerCase() })}</p>
+        <Button size="sm" variant="outline" disabled={busy}
+          onClick={() => { setFirstEnd(null); setSurveyOpen(true); }}>{t("editor3d.mapset.survey.open")}</Button>
       </>}
       {detail.entries.map((entry) => {
         const asset = assets[entry.id];

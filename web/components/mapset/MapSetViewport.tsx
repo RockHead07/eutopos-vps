@@ -44,6 +44,7 @@ type Props = {
   members: MemberView[];
   connectors: Connector[];
   heights: Heights;
+  surveyPreview?: { points: Vec3[] | null; trace: Vec3[] } | null;
   frames: RegistrationFrame[] | null;
   selected: MapSetSelection | null;
   tint: boolean;
@@ -175,9 +176,13 @@ export function MapSetViewport(props: Props) {
     let detach: (() => void) | undefined;
     let pins: pc.StandardMaterial | undefined;
     let connectorSurface: pc.StandardMaterial | undefined;
+    let proposalStairSurface: pc.StandardMaterial | undefined;
+    let proposalTraceSurface: pc.StandardMaterial | undefined;
     let frameMaterials: Record<ReturnType<typeof residualClass>, pc.StandardMaterial> | undefined;
     let frameLayer: pc.Entity | undefined;
+    let surveyLayer: pc.Entity | undefined;
     let renderedFrames: RegistrationFrame[] | null = null;
+    let renderedSurvey: Props["surveyPreview"] | undefined;
     let disposed = false;
     const records = new Map<number, Rendered>();
     const hits = new Map<pc.MeshInstance, number>();
@@ -218,6 +223,13 @@ export function MapSetViewport(props: Props) {
       const connectorMaterial = connectorSurface = flatMaterial(new pc.Color(0.12, 0.76, 0.95), 0.9);
       connectorMaterial.depthTest = false;
       connectorMaterial.update();
+      // Usulan tangga dan jejak pemindaian: terlihat menembus mesh lantai, tidak bisa diklik.
+      const proposalStairMaterial = proposalStairSurface = flatMaterial(new pc.Color(0.98, 0.82, 0.15), 0.95);
+      proposalStairMaterial.depthTest = false;
+      proposalStairMaterial.update();
+      const proposalTraceMaterial = proposalTraceSurface = flatMaterial(new pc.Color(0.95, 0.92, 0.72), 0.8);
+      proposalTraceMaterial.depthTest = false;
+      proposalTraceMaterial.update();
       const colors = frameMaterials = {
         good: flatMaterial(new pc.Color(0.22, 0.9, 0.52)),
         fair: flatMaterial(new pc.Color(1, 0.74, 0.2)),
@@ -385,7 +397,7 @@ export function MapSetViewport(props: Props) {
         return node;
       }
 
-      function join(bar: pc.Entity, a: pc.Entity, b: pc.Entity) {
+      function join(bar: pc.Entity, a: pc.Entity, b: pc.Entity, thickness = 0.12) {
         const start = a.getPosition();
         const delta = new pc.Vec3().sub2(b.getPosition(), start);
         const length = delta.length();
@@ -394,7 +406,24 @@ export function MapSetViewport(props: Props) {
         bar.setPosition(new pc.Vec3().lerp(start, b.getPosition(), 0.5));
         bar.setRotation(new pc.Quat().setFromDirections(pc.Vec3.UP, delta.normalize()));
         // Silinder bawaan PlayCanvas tingginya satu satuan.
-        bar.setLocalScale(0.12, length, 0.12);
+        bar.setLocalScale(thickness, length, thickness);
+      }
+
+      function addSurveySegment(parent: pc.Entity, a: Vec3, b: Vec3, thickness: number, material: pc.StandardMaterial, bucket: number) {
+        const start = point(...a), end = point(...b);
+        const delta = new pc.Vec3().sub2(end, start);
+        const length = delta.length();
+        if (length <= 1e-4) return;
+        const bar = new pc.Entity();
+        bar.addComponent("render", { type: "cylinder", material });
+        bar.setPosition(new pc.Vec3().lerp(start, end, 0.5));
+        bar.setRotation(new pc.Quat().setFromDirections(pc.Vec3.UP, delta.normalize()));
+        // Silinder bawaan PlayCanvas tingginya satu satuan.
+        bar.setLocalScale(thickness, length, thickness);
+        const inst = bar.render!.meshInstances[0];
+        inst.drawBucket = bucket;
+        inst.pick = false;
+        parent.addChild(bar);
       }
 
       function syncConnectors(connectors: Connector[], heights: Heights, tool: MapSetTool) {
@@ -508,8 +537,36 @@ export function MapSetViewport(props: Props) {
       }
 
       function sync() {
-        const { members, tint, frames, selected, tool, canEdit, connectors, heights } = current.current;
+        const { members, tint, frames, surveyPreview, selected, tool, canEdit, connectors, heights } = current.current;
         if (dragging && interrupted(dragging)) discardDrag();
+        if (surveyPreview !== renderedSurvey) {
+          renderedSurvey = surveyPreview;
+          surveyLayer?.destroy();
+          surveyLayer = undefined;
+          if (surveyPreview) {
+            surveyLayer = new pc.Entity("Stair survey preview");
+            engine.root.addChild(surveyLayer);
+            for (let i = 1; i < surveyPreview.trace.length; i++) {
+              addSurveySegment(surveyLayer, surveyPreview.trace[i - 1], surveyPreview.trace[i], 0.04, proposalTraceMaterial, 125);
+            }
+            const pts = surveyPreview.points;
+            if (pts && pts.length >= 2) {
+              for (let i = 1; i < pts.length; i++) {
+                addSurveySegment(surveyLayer, pts[i - 1], pts[i], 0.11, proposalStairMaterial, 126);
+              }
+              for (const p of pts) {
+                const ball = new pc.Entity();
+                ball.addComponent("render", { type: "sphere", material: proposalStairMaterial });
+                ball.setLocalScale(0.28, 0.28, 0.28);
+                position(ball, p);
+                const inst = ball.render!.meshInstances[0];
+                inst.drawBucket = 126;
+                inst.pick = false;
+                surveyLayer.addChild(ball);
+              }
+            }
+          }
+        }
         if (frames !== renderedFrames) {
           renderedFrames = frames;
           frameLayer?.destroy();
@@ -763,9 +820,12 @@ export function MapSetViewport(props: Props) {
       releaseGrid?.();
       pins?.destroy();
       frameLayer?.destroy();
+      surveyLayer?.destroy();
       if (frameMaterials) for (const material of Object.values(frameMaterials)) material.destroy();
       for (const { balls, bars } of connectorNodes.values()) for (const node of [...balls, ...bars]) node.destroy();
       connectorSurface?.destroy();
+      proposalStairSurface?.destroy();
+      proposalTraceSurface?.destroy();
       app?.destroy();
     };
   }, []);

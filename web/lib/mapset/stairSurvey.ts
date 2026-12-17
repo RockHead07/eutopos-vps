@@ -1,5 +1,6 @@
 import type { MapSetEntry, StairScan, StairScanResult, StairScanSide, StairSummary, StairSurvey } from "../api.ts";
-import type { Connector, ConnectorPoint } from "./connector.ts";
+import type { TranslationKey } from "../i18n/en.ts";
+import type { Connector, ConnectorPoint, Heights } from "./connector.ts";
 
 export type { StairScan, StairScanResult, StairScanSide, StairSummary, StairSurvey };
 
@@ -53,4 +54,54 @@ export function surveyActions(survey: StairSurvey, entries: MapSetEntry[]): { po
   const shape = Array.isArray(survey.summary?.connector) && survey.summary.connector.length >= 2 &&
     hasPosed(survey.upper_floor_id) && hasPosed(survey.lower_floor_id);
   return { pose, shape };
+}
+
+export function surveyErrorKey(error: string | null): TranslationKey | null {
+  switch (error) {
+    case null: return null;
+    case "no_reference_floor":
+    case "no_usable_scan":
+    case "scans_disagree":
+    case "map_unavailable":
+    case "interrupted":
+    case "error":
+      return `editor3d.mapset.survey.error.${error}`;
+    default:
+      return "editor3d.mapset.survey.error.unknown";
+  }
+}
+
+export function surveyScanKey(status: StairScanResult["status"]): TranslationKey | null {
+  switch (status) {
+    case "ok": return null;
+    case "no_level_change":
+    case "floor_not_recognized":
+    case "tracking_lost":
+    case "no_crossing":
+      return `editor3d.mapset.survey.scan.${status}`;
+  }
+}
+
+export function surveyWarningKey(warning: string): TranslationKey | null {
+  switch (warning) {
+    case "single_scan":
+    case "no_landing":
+    case "tracking_gap":
+      return `editor3d.mapset.survey.warning.${warning}`;
+    default:
+      return null;
+  }
+}
+
+/** Tinggi lantai untuk pratinjau tangga usulan sebelum pose lantai lain diterapkan. */
+export function surveyPreviewHeights(survey: StairSurvey, heights: Heights): Heights {
+  const map = new Map(heights);
+  const rise = survey.summary?.rise_m;
+  if (typeof rise === "number" && Number.isFinite(rise)) {
+    const upper = map.get(survey.upper_floor_id);
+    const lower = map.get(survey.lower_floor_id);
+    if (upper === undefined && lower !== undefined) map.set(survey.upper_floor_id, lower + rise);
+    else if (lower === undefined && upper !== undefined) map.set(survey.lower_floor_id, upper - rise);
+  }
+  return map;
 }

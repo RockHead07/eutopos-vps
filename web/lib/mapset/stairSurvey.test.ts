@@ -2,7 +2,10 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { MapSetEntry } from "../api.ts";
 import type { Connector, ConnectorPoint } from "./connector.ts";
-import { canSurvey, matchingConnector, surveyActions, surveyConnector, type StairSurvey } from "./stairSurvey.ts";
+import {
+  canSurvey, matchingConnector, surveyActions, surveyConnector, surveyErrorKey, surveyPreviewHeights,
+  surveyScanKey, surveyWarningKey, type StairSurvey,
+} from "./stairSurvey.ts";
 
 const pt = (floor_id: string | null, x: number, y: number, z: number | null = null): ConnectorPoint => ({ floor_id, x, y, z });
 const entry = (id: number, floor_id: string | null, extra = {}) =>
@@ -64,4 +67,40 @@ test("surveyActions enables pose only for the latest proposal and shape only whe
   // Perhitungan belum selesai atau tanpa bentuk tangga.
   assert.deepEqual(surveyActions({ ...survey, status: "running" }, [topPosed, botProposed]), { pose: false, shape: false });
   assert.deepEqual(surveyActions({ ...survey, summary: { ...survey.summary, connector: null } }, [topPosed, botPosed]), { pose: false, shape: false });
+});
+
+test("survey message keys cover every error, scan status and warning", () => {
+  for (const code of ["no_reference_floor", "no_usable_scan", "scans_disagree", "map_unavailable", "interrupted", "error"]) {
+    assert.equal(surveyErrorKey(code), `editor3d.mapset.survey.error.${code}`);
+  }
+  assert.equal(surveyErrorKey("something_new"), "editor3d.mapset.survey.error.unknown");
+  assert.equal(surveyErrorKey(null), null);
+
+  for (const status of ["no_level_change", "floor_not_recognized", "tracking_lost", "no_crossing"] as const) {
+    assert.equal(surveyScanKey(status), `editor3d.mapset.survey.scan.${status}`);
+  }
+  assert.equal(surveyScanKey("ok"), null);
+
+  for (const warn of ["single_scan", "no_landing", "tracking_gap"]) {
+    assert.equal(surveyWarningKey(warn), `editor3d.mapset.survey.warning.${warn}`);
+  }
+  assert.equal(surveyWarningKey("other"), null);
+});
+
+test("surveyPreviewHeights estimates the unposed floor height from rise_m", () => {
+  const base: StairSurvey = {
+    id: 1, status: "done", progress: 1, error: null,
+    upper_floor_id: "top", lower_floor_id: "bot", job_ids: [101], result_pose_id: 2,
+    summary: { rise_m: 4.06 },
+  };
+  const fromBottom = surveyPreviewHeights(base, new Map([["bot", 0]]));
+  assert.equal(fromBottom.get("top"), 4.06);
+  assert.equal(fromBottom.get("bot"), 0);
+
+  const fromTop = surveyPreviewHeights(base, new Map([["top", 8]]));
+  assert.ok(Math.abs(fromTop.get("bot")! - 3.94) < 1e-9);
+
+  const known = surveyPreviewHeights(base, new Map([["top", 5], ["bot", 1]]));
+  assert.equal(known.get("top"), 5);
+  assert.equal(known.get("bot"), 1);
 });
