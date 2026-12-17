@@ -230,7 +230,7 @@ export const id: Record<TranslationKey, string> = {
   "editor3d.mapset.connectors": "Penghubung ({n})",
   "editor3d.mapset.connectorFirst": "Klik area jalan di mulut {kind}.",
   "editor3d.mapset.connectorSecond": "Pilih lantai tujuan, lalu klik area jalan di sana.",
-  "editor3d.mapset.connectorHeight": "Beda tinggi {m} m. Bandingkan dengan meteran.",
+  "editor3d.mapset.connectorHeight": "Beda tinggi {m} m.",
   "editor3d.mapset.connectorSegment": "Ruas {n}: naik {rise} m, kemiringan {deg} derajat",
   "editor3d.mapset.connectorLanding": "Bordes: datar {run} m",
   "editor3d.mapset.connectorAddPoint": "Tambah titik",

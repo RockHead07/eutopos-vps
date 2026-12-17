@@ -27,7 +27,7 @@ import { affectedEntries, aloneOnFloor, canSavePose, isStaleRevision, memberColo
 import { usePoll } from "@/lib/usePoll";
 import { Issues, Publishing, useCheck } from "./PublishContentDialog";
 import { decodeWalkable } from "@/lib/navcore/route";
-import { draftRoute } from "@/lib/mapset/routeTest";
+import { draftConnectors, draftRoute } from "@/lib/mapset/routeTest";
 import { MapSetRoutePanel } from "./MapSetRoutePanel";
 import { useMemberAssets } from "./useMemberAssets";
 import { ConnectorInspector } from "./ConnectorInspector";
@@ -96,10 +96,23 @@ export function MapSetEditor({ id, initialFloor, onBack }: { id: number; initial
   const bake = useFloorBake({ floorId, floorIds, members: inputs, objects: data?.objects ?? [], params: data?.params });
   const review = useCheck(id, data, bake.all, canEdit && !hasDrafts && draft.saveState === "saved", draft.reload);
   const goal = data?.pois.find(p => p.id === target);
-  const routeGrid = useMemo(() => bake.result && decodeWalkable(bake.result.grid), [bake.result]);
+  const heights = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const f of floors) {
+      const z = bake.all[f.id]?.result?.floorZ ?? inputs.find(m => m.floor_id === f.id && m.usable)?.floor_z ?? f.floor_z;
+      if (z != null) map.set(f.id, z);
+    }
+    return map;
+  }, [floors, bake.all, inputs]);
+  const routeFloors = useMemo(() => floors.map(f => ({
+    floorId: f.id,
+    grid: bake.all[f.id]?.result ? decodeWalkable(bake.all[f.id].result!.grid) : null,
+  })), [floors, bake.all]);
+  const navConnectors = useMemo(() => draftConnectors(data?.connectors ?? [], heights), [data?.connectors, heights]);
   const floorZ = bake.result?.floorZ ?? inputs.find(m => m.floor_id === floorId && m.usable)?.floor_z ?? active?.floor_z ?? 0;
   const result = useMemo(() => tested && start && goal
-    ? draftRoute(routeGrid, floorZ, floorId, [start[0], start[1]], goal) : null, [routeGrid, floorZ, floorId, start, goal, tested]);
+    ? draftRoute(routeFloors, navConnectors, floorZ, floorId, [start[0], start[1]], goal) : null,
+    [routeFloors, navConnectors, floorZ, floorId, start, goal, tested]);
   const walkable = useMemo(() => bake.result && ({
     grid: bake.result.grid, bits: decodeBits(bake.result.grid.bits),
     top: Math.max(...bake.result.members.map(m => m.floorZ)),
@@ -107,11 +120,6 @@ export function MapSetEditor({ id, initialFloor, onBack }: { id: number; initial
   const objects = useMemo(() => data?.objects.filter(o => o.floor_id === floorId) ?? [], [data?.objects, floorId]);
   const pois = useMemo(() => data?.pois.filter(p => p.floor_id === floorId) ?? [], [data?.pois, floorId]);
   const connector = selection?.kind === "connector" ? data?.connectors.find(c => c.id === selection.id) : undefined;
-  const heights = new Map<string, number>();
-  for (const f of floors) {
-    const z = bake.all[f.id]?.result?.floorZ ?? inputs.find(m => m.floor_id === f.id && m.usable)?.floor_z ?? f.floor_z;
-    if (z != null) heights.set(f.id, z);
-  }
   const visible = inputs.filter(m => m.floor_id && (ghosts || m.floor_id === floorId ||
     m.floor_id === firstEnd?.floor_id || (connector && touches(connector, m.floor_id))));
   const { assets } = useMemberAssets(visible.map(m => ({
@@ -557,7 +565,17 @@ export function MapSetEditor({ id, initialFloor, onBack }: { id: number; initial
         issues={review.marked}
         canEdit={canEdit && !busy} ghosts={ghosts} onGhosts={setGhosts} onSelect={switchFloor} edit={draft.edit} />
       <MapSetViewport key={floorId} members={members} focus={focus} floorZ={floorZ} walkable={walkable} pois={pois} objects={objects}
-        route={tool === "route" && start ? { start, points: result?.status === "ok" ? result.points : [], floorZ } : undefined}
+        route={tool === "route" && start ? {
+          start,
+          points: result?.status === "ok" ? result.points : [],
+          walks: result?.status === "ok" && result.legs
+            ? result.legs.flatMap(l => l.kind === "walk" && l.floorId === floorId ? [l.points] : [])
+            : undefined,
+          rides: result?.status === "ok" && result.legs
+            ? result.legs.flatMap(l => l.kind === "ride" ? [l.path] : [])
+            : undefined,
+          floorZ,
+        } : undefined}
         connectors={data.connectors.filter(c => c === connector || touches(c, floorId))} heights={heights}
         frames={registration?.summary.frames ?? null} selected={selection} tint={tint}
       tool={tool} canEdit={canEdit && !busy} onSelect={select} onFlyingChange={(value) => { flying.current = value; }} onPoseChange={(entryId, pose, _done, revision) => changePose(entryId, pose, revision)}

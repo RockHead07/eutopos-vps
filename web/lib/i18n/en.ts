@@ -226,7 +226,7 @@ export const en = {
   "editor3d.mapset.connectors": "Connectors ({n})",
   "editor3d.mapset.connectorFirst": "Click the walkable area at the {kind} entrance.",
   "editor3d.mapset.connectorSecond": "Choose the other floor, then click its walkable area.",
-  "editor3d.mapset.connectorHeight": "Height difference {m} m. Compare it with a tape measure.",
+  "editor3d.mapset.connectorHeight": "Height difference {m} m.",
   "editor3d.mapset.connectorSegment": "Flight {n}: rises {rise} m, slope {deg} degrees",
   "editor3d.mapset.connectorLanding": "Landing: flat {run} m",
   "editor3d.mapset.connectorAddPoint": "Add point",
