@@ -1,5 +1,7 @@
 # Pose lantai dan bentuk tangga dari pemindaian (rencana implementasi)
 
+**Status:** Task 0 sampai 3 (server) selesai. Task 4 sampai 6 (editor) belum.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans (recommended) or superpowers:subagent-driven-development to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Admin memilih satu sampai lima pemindaian tangga, lalu mendapat usulan pose lantai dan bentuk tangga tanpa mengukur apa pun.
