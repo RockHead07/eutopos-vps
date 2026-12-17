@@ -7,13 +7,14 @@ from fastapi import APIRouter
 from sqlmodel import Session, select
 from starlette.routing import Mount
 
-from server import auth, db
+from server import auth, db, mapset_registration
 from server.app import app
-from tests.test_mapset_api import ADMIN, add_member
+from tests.test_mapset_api import ADMIN, JSON, add_member
 from tests.test_mapset_api import client as client
 from tests.test_mapset_grid import rect
 from tests.test_mapset_nav import _seed_nav, _set_pose
 from tests.test_mapset_nav import nav_env as nav_env
+from tests.test_mapset_registration import RELATION, FakeLocalizer, fake_frames, registered
 from tests.test_mapset_serving import change_alignment
 from tests.test_mapset_serving import maps as maps
 from tests.test_occluder import write_occluder_mesh
@@ -511,3 +512,127 @@ def test_setup_merges_near_renamed_poi(building):
     data = c.post(URL + "/setup", json=body).json()
     assert sorted(p["name"] for p in data["pois"]) == ["Lift", "Lift 2"]
     assert data["import"]["3"]["merged"] == ["lift"]
+
+
+def prepare_third(c, *, split=False):
+    setup(c)
+    assert c.delete("/api/map-set-entries/3", headers=JSON).status_code == 204
+    if split:
+        assert ops(c, assign(2, B)).status_code == 200
+    return c.get(URL).json()["revision"]
+
+
+def add_third(c, **data):
+    return c.post("/api/map-sets/1/entries", json=dict(area_id="third", label="Third", **data))
+
+
+def test_add_entry_on_empty_floor(building):
+    c = building
+    revision = prepare_third(c)
+    r = add_third(c, floor_id=B)
+    assert r.status_code == 201
+    assert r.json()["registration"] is None
+    detail = c.get(URL).json()
+    assert next(m for m in detail["members"] if m["area_id"] == "third")["floor_id"] == B
+    assert detail["revision"] == revision + 1
+
+
+def target_areas(c, monkeypatch, **data):
+    monkeypatch.setattr(mapset_registration, "read_map_frames", fake_frames)
+    row, _ = registered(
+        c, add_third(c, **data).json(), loader=lambda *a, **kw: FakeLocalizer(RELATION)
+    )
+    assert row.status == "done"
+    return [item["target_area_id"] for item in row.summary["per_target"]]
+
+
+def test_add_entry_registers_on_its_floor(building, monkeypatch):
+    prepare_third(building, split=True)
+    assert target_areas(building, monkeypatch, floor_id=A) == ["origin"]
+
+
+def test_add_entry_without_floor_tries_all(building, monkeypatch):
+    revision = prepare_third(building, split=True)
+    assert target_areas(building, monkeypatch) == ["origin", "member"]
+    assert building.get(URL).json()["revision"] == revision
+
+
+def test_add_entry_rejects_unknown_floor(building):
+    c = building
+    prepare_third(c)
+    key = other_group(c)
+    data = setup_body()
+    data["floors"] = [dict(id=E, name="Other", order_index=0, entry_ids=[key])]
+    assert c.post("/api/map-sets/2/content/setup", json=data).status_code == 200
+    for floor in (str(UUID(int=999)), E):
+        assert add_third(c, floor_id=floor).status_code == 404
+        assert all(m["area_id"] != "third" for m in c.get(URL).json()["members"])
+
+
+def test_register_alone_on_floor(building):
+    c = building
+    setup(c)
+    with Session(c.engine) as s:
+        ids = s.exec(select(db.MapSetRegistration.id)).all()
+    r = c.post("/api/map-set-entries/3/register", json={})
+    assert r.status_code == 409 and r.json()["detail"] == "no_same_floor_target"
+    with Session(c.engine) as s:
+        assert s.exec(select(db.MapSetRegistration.id)).all() == ids
+
+
+def test_queued_registration_without_floor_mate(building, monkeypatch):
+    c = building
+    third = c.get("/api/map-sets/1").json()["entries"][2]
+    assert third["registration"]["status"] == "queued"
+    setup(c)
+    monkeypatch.setattr(
+        mapset_registration, "read_map_frames", lambda *a, **kw: pytest.fail("read frames")
+    )
+    row, pose = registered(c, third, loader=None)
+    assert row.status == "failed" and row.error == "no_same_floor_target"
+    assert pose is None
+
+
+def stored_proposal(c):
+    with Session(c.engine) as s:
+        applied = s.exec(
+            select(db.MapSetPose).where(
+                db.MapSetPose.entry_id == 3, db.MapSetPose.status == "applied"
+            )
+        ).one()
+        pose = db.MapSetPose(
+            entry_id=3,
+            map_version_id=applied.map_version_id,
+            align_hash=applied.align_hash,
+            tx=0,
+            ty=0,
+            tz=0,
+            yaw_deg=0,
+            status="proposed",
+            source="registration",
+            stats={"reference_entry_id": 1},
+            created_by=ADMIN,
+        )
+        s.add(pose)
+        s.commit()
+        return f"/api/map-set-poses/{pose.id}/apply"
+
+
+def test_apply_rejects_other_floor_proposal(building):
+    c = building
+    setup(c)
+    url = stored_proposal(c)
+    before = c.get("/api/map-sets/1").json()["entries"][2]
+    body = {"revision": before["revision"]}
+    r = c.post(url, json=body)
+    assert r.status_code == 409 and r.json()["detail"] == "proposal is from another floor"
+    assert c.get("/api/map-sets/1").json()["entries"][2]["applied"] == before["applied"]
+    assert ops(c, assign(3, A)).status_code == 200
+    assert c.post(url, json=body).status_code == 200
+
+
+def test_apply_without_floor_is_unchanged(building):
+    c = building
+    setup(c)
+    assert ops(c, assign(3, None)).status_code == 200
+    assert c.post(stored_proposal(c), json={"revision": 1}).status_code == 200

@@ -335,7 +335,7 @@ def synthetic_results(member, nums, offset):
     return results
 
 
-def post_multi(client, a, b):
+def post_multi(client, a, b, **data):
     for member, nums, offset in zip(app.state.map_set.members, [a, b], [6, 0], strict=True):
         results = iter(synthetic_results(member, nums, offset))
         member.localizer.localize_query = lambda q, camera, results=results: next(results)
@@ -343,7 +343,7 @@ def post_multi(client, a, b):
     return client.post(
         "/v2/localize-multi",
         files=files,
-        data={"frames": json.dumps(multi_meta(len(a))), "hint_area_id": "gone"},
+        data={"frames": json.dumps(multi_meta(len(a))), "hint_area_id": "gone", **data},
     )
 
 
@@ -407,3 +407,71 @@ def test_v2_multi_mode_and_invalid_frames(client, monkeypatch):
     assert r.status_code == 422 and "images" in r.json()["detail"]
     monkeypatch.delenv("EUTOPOS_MAPSET")
     assert post_multi(client, [99, 0], [0, 80]).status_code == 404
+
+
+def test_v2_allowed_floor_answers_alone(client):
+    r = post(client, area_ids=["origin"]).json()
+    assert r["status"] == "ok" and r["area_id"] == "origin"
+    assert [c["area_id"] for c in r["candidates"]] == ["origin"]
+    assert r["other_area_id"] is None
+
+
+def test_v2_compare_reports_stronger_floor(client):
+    r = post(client, area_ids=["origin"], compare_floors=True).json()
+    assert r["status"] == "failed" and r["reason"] == "other_floor"
+    assert r["other_area_id"] == "member" and r["inliers"] == 92
+    assert r["pose_building"] is r["pose_model"] is r["area_id"] is r["map_version"] is None
+
+
+def test_v2_without_area_ids_has_no_new_keys(client):
+    counts(99, 50)
+    assert "other_area_id" not in post(client).json()
+    assert post(client, compare_floors=True).json()["reason"] == "ambiguous_member"
+
+
+def test_v2_unserved_area_ids(client):
+    assert post(client, area_ids=["gone", "origin"]).json()["area_id"] == "origin"
+    r = post(client, area_ids=["gone"])
+    assert r.status_code == 409 and r.json()["detail"] == "floor is not served"
+    assert post(client, area_ids=[str(i) for i in range(9)]).status_code == 422
+
+
+def test_v2_skips_extraction_for_other_floors(client):
+    a, b = [m.localizer for m in app.state.map_set.members]
+    b.feature_key = (1024, 1024, 512, 0.2)
+    post(client, area_ids=["origin"])
+    assert (a.extractions, b.extractions) == (1, 0)
+
+
+def test_v2_multi_allowed_floor_answers_alone(client):
+    r = post_multi(client, [100, 80, 70], [300] * 3, area_ids=["origin"]).json()
+    assert r["status"] == "ok" and r["area_id"] == "origin"
+    assert [c["area_id"] for c in r["candidates"]] == ["origin"]
+    assert r["other_area_id"] is None
+
+
+def test_v2_multi_compare_reports_stronger_floor(client):
+    r = post_multi(
+        client, [100, 80, 70], [300] * 3, area_ids=["origin"], compare_floors=True
+    ).json()
+    assert r["status"] == "not_found" and r["reason"] == "other_floor"
+    assert r["other_area_id"] == "member" and r["alignment"] is None
+    assert all(frame["pose_building"] is None for frame in r["frames"])
+
+
+def test_v2_logs_floor_filter(client, monkeypatch, tmp_path):
+    url = f"sqlite:///{tmp_path / 'log.db'}"
+    monkeypatch.setenv("DATABASE_URL", url)
+    engine = localize_log._engine(url)
+    try:
+        SQLModel.metadata.create_all(engine)
+        post(client, compare_floors=True)
+        post(client, area_ids=["origin"], compare_floors=True)
+        post_multi(client, [100, 80, 70], [300] * 3, area_ids=["origin"])
+        with Session(engine) as s:
+            a, b, c = s.exec(select(LocalizeRequest).order_by(LocalizeRequest.id)).all()
+            assert "area_ids" not in a.t_s and "compare_floors" not in a.t_s
+            assert b.t_s["area_ids"] == ["origin"] and b.t_s["compare_floors"] is True
+            assert c.t_s["area_ids"] == ["origin"] and c.t_s["compare_floors"] is False
+    finally:
+        engine.dispose()

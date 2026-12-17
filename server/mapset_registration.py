@@ -66,6 +66,16 @@ class Target:
     pose: Pose4
 
 
+def same_floor_entries(s: Session, entry: MapSetEntry) -> list[MapSetEntry]:
+    """Tanpa lantai, semua anggota lain tetap boleh menjadi acuan."""
+    query = select(MapSetEntry).where(
+        MapSetEntry.map_set_id == entry.map_set_id, MapSetEntry.id != entry.id
+    )
+    if entry.floor_id is not None:
+        query = query.where(MapSetEntry.floor_id == entry.floor_id)
+    return list(s.exec(query.order_by(MapSetEntry.id)).all())
+
+
 def _targets(s: Session, entries: Sequence[MapSetEntry]) -> list[Target]:
     targets = []
     for entry in entries:
@@ -206,6 +216,7 @@ def run_registration(
 ) -> None:
     targets = []
     skipped = []
+    alone = False
     with Session(engine) as s:
         claimed = s.execute(
             update(MapSetRegistration)
@@ -223,14 +234,11 @@ def run_registration(
         if entry is None or version is None:
             map_dir, align = None, None
         else:
+            entries = same_floor_entries(s, entry)
+            alone = entry.floor_id is not None and not entries
             map_dir = Path(version.path)
-            align = alignment.version_alignment(s, version, navgraph.maps_root())
+            align = None if alone else alignment.version_alignment(s, version, navgraph.maps_root())
             if align is not None:
-                entries = s.exec(
-                    select(MapSetEntry)
-                    .where(MapSetEntry.map_set_id == entry.map_set_id, MapSetEntry.id != entry.id)
-                    .order_by(MapSetEntry.id)
-                ).all()
                 try:
                     targets = _targets(s, entries)
                 except FileNotFoundError:
@@ -241,6 +249,9 @@ def run_registration(
                             {"area_id": other.area_id, "freshness": mapset.freshness(s, other)}
                             for other in entries
                         ]
+    if alone:
+        _finish(engine, registration_id, error="no_same_floor_target")
+        return
     if map_dir is None or targets is None or (align is None and not map_dir.is_dir()):
         _finish(engine, registration_id, error="map_unavailable")
         return

@@ -100,3 +100,12 @@ test("member pose maps G to M in XR axes", () => {
   const xr = applyAlignment(memberPoseToXr(b.pose), gToXr([3.55, 0.45, 1.2]));
   [3.55, 1.27, -3.55].forEach((v, i) => assert.ok(Math.abs(xr[i] - v) < 1e-9));
 });
+
+test("floors without served maps are hidden", () => {
+  const raw = v2();
+  raw.floors.push({ ...raw.floors[0], floor_id: "empty", area_ids: [] });
+  raw.floors[0].walkable.bits = "broken";
+  const { floors } = modelFromNavV2(raw);
+  assert.deepEqual(floors.map(f => f.floorId), ["origin"]);
+  assert.equal(floors[0].grid, null);
+});

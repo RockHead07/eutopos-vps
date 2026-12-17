@@ -203,9 +203,19 @@ export default function NavPage() {
               <div className="mt-2 space-y-2">
                 <p>{t("arNav.youAreOn", { floor: active.label })}</p>
                 {nav?.waitingForFloor && <p role="status">{t("arNav.goToFloor", { floor: destination.label })}</p>}
-                {suggested && <p role="status">{t("arNav.otherFloor", { floor: suggested.label })}</p>}
+                {suggested && <>
+                  <p role="status">{t("arNav.otherFloor", { floor: suggested.label })}</p>
+                  <div className="flex flex-wrap gap-2">
+                    <Button className="h-auto min-h-11 max-w-full whitespace-normal" onClick={() => chooseFloor(suggested.floorId)}>
+                      {t("arNav.yesOnFloor", { floor: suggested.label })}
+                    </Button>
+                    <Button className="h-auto min-h-11 max-w-full whitespace-normal" variant="secondary" onClick={() => sessionRef.current?.keepFloor()}>
+                      {t("arNav.noOnFloor", { floor: active.label })}
+                    </Button>
+                  </div>
+                </>}
                 <div className="flex flex-wrap gap-2">
-                  {floors.filter(f => f !== active).map(f => (
+                  {floors.filter(f => f !== active && f !== suggested).map(f => (
                     <Button key={f.floorId} className="h-auto min-h-11 max-w-full whitespace-normal"
                       variant={nav?.waitingForFloor && f === destination ? "default" : "secondary"}
                       onClick={() => chooseFloor(f.floorId)}>

@@ -3,9 +3,6 @@ import type { NavMember, NavModel } from "./navModel.ts";
 export type FixOrigin = { areaId: string | null; mapVersion: number | null; mapSetRevision: string | null };
 export type GateReason = "peta_berubah" | "peta_tidak_dikenal" | "tanpa_area_jalan" | "lantai_lain";
 export type FixGate = { ok: true; member: NavMember } | { ok: false; reason: GateReason; member: NavMember | null };
-export type OtherFloor = { floorId: string; count: number };
-export const OTHER_FLOOR_STREAK = 2;
-
 export function memberOf(model: NavModel, origin: FixOrigin): NavMember | null {
   if (model.version === 1) return model.members[0];
   return model.members.find(m => m.areaId === origin.areaId && m.mapVersion === origin.mapVersion) ?? null;
@@ -27,17 +24,6 @@ export function gateFix(model: NavModel, floorId: string, origin: FixOrigin): Fi
 export function gateAfterQuality(model: NavModel, floorId: string, origin: FixOrigin, qualityOk: boolean): FixGate | null {
   if (!qualityOk && (origin.mapSetRevision === null || origin.mapSetRevision === model.mapSetRevision)) return null;
   return gateFix(model, floorId, origin);
-}
-
-export function nextOtherFloor(previous: OtherFloor | null, gate: FixGate): OtherFloor | null {
-  if (gate.ok) return null;
-  const floorId = gate.member?.floorId;
-  if (gate.reason !== "lantai_lain" || floorId == null) return previous;
-  return { floorId, count: previous?.floorId === floorId ? previous.count + 1 : 1 };
-}
-
-export function suggestedFloorId(other: OtherFloor | null): string | null {
-  return other && other.count >= OTHER_FLOOR_STREAK ? other.floorId : null;
 }
 
 export function hintAreaId(model: NavModel, floorId: string, lastAreaId: string | null): string | null {

@@ -149,6 +149,11 @@ export const en = {
   "editor3d.mapset.readOnly": "Read-only view",
 
   // Inspector MapSet
+  "editor3d.mapset.floorLater": "Decide later",
+  "editor3d.mapset.aloneOnFloor": "First map on this floor. Set its position and height under Pose. To change its version, remove this map, publish the new version, then add it again.",
+  "editor3d.mapset.proposalOtherFloor": "This proposal was computed against another floor, so it cannot be applied.",
+  "editor3d.mapset.registration.no_same_floor_target": "No other map on this floor to register against",
+  "editor3d.mapset.issueFloorHeight": "Less than 2 m above {floor}. Check the pose of its map.",
   "editor3d.mapset.addMember": "Add member",
   "editor3d.mapset.memberArea": "Member area",
   "editor3d.mapset.memberLabel": "Member label",
@@ -1323,7 +1328,9 @@ export const en = {
   "arNav.youAreOn": "Location: {floor}",
   "arNav.imOnFloor": "I am on {floor}",
   "arNav.goToFloor": "Your destination is on {floor}. Change floors without looking at your phone, then press the button below.",
-  "arNav.otherFloor": "The camera seems to be on {floor}. If so, press its button.",
+  "arNav.otherFloor": "The camera seems to be on {floor}. Is that right?",
+  "arNav.yesOnFloor": "Yes, I am on {floor}",
+  "arNav.noOnFloor": "No, I am on {floor}",
   "arNav.noTargets": "This area has no destinations yet.",
   "arNav.chooseTarget": "Choose a destination",
   "arNav.start": "Start AR",

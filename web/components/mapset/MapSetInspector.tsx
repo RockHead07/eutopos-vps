@@ -10,7 +10,7 @@ import { Button } from "@/components/ui/button";
 import { mapsetApi, type MapSetDetail, type MapSetEntry, type MapSetPose } from "@/lib/api";
 import { useFormatDate, useFormatNumber, useT } from "@/lib/i18n";
 import { rotateAboutPivot, type Pose4, type Vec3 } from "@/lib/mapset/pose";
-import { entryStatus } from "@/lib/mapset/status";
+import { aloneOnFloor, canSavePose, entryStatus } from "@/lib/mapset/status";
 import { usePoll } from "@/lib/usePoll";
 
 const axes = [
@@ -39,7 +39,7 @@ function MemberAxisField({ revision, onCommit, ...props }: Omit<ComponentProps<t
 }
 
 export function MapSetInspector({
-  detail, entry, pose, pivotG, dirty, availableAreas, canEdit, busy, actions, originLoading,
+  detail, entry, pose, pivotG, dirty, floors, floorId, availableAreas, canEdit, busy, actions, originLoading,
   onChange, onSave, onReset, onRename, onRemove, onRevert, onAdd, onPhoto, onExit,
 }: {
   detail: MapSetDetail;
@@ -47,6 +47,8 @@ export function MapSetInspector({
   pose: Pose4;
   pivotG: Vec3;
   dirty: boolean;
+  floors: { id: string; name: string }[];
+  floorId: string;
   availableAreas: string[];
   canEdit: boolean;
   busy: boolean;
@@ -58,7 +60,7 @@ export function MapSetInspector({
   onRename(name: string): void;
   onRemove(): void;
   onRevert(pose: MapSetPose): void;
-  onAdd(area: string, label: string): Promise<boolean>;
+  onAdd(area: string, label: string, floorId?: string): Promise<boolean>;
   onPhoto(): void;
   onExit(): void;
 }) {
@@ -84,7 +86,7 @@ export function MapSetInspector({
       {adding && <form className="editor-form mt-2" onSubmit={(event) => {
         event.preventDefault();
         const data = new FormData(event.currentTarget);
-        void onAdd(String(data.get("area")), String(data.get("label")).trim()).then((ok) => {
+        void onAdd(String(data.get("area")), String(data.get("label")).trim(), String(data.get("floor") ?? "") || undefined).then((ok) => {
           if (ok) setAdding(false);
         });
       }}>
@@ -96,6 +98,12 @@ export function MapSetInspector({
         </label>
         <label className="editor-form-field">{t("editor3d.mapset.memberLabel")}
           <input className="editor-field" name="label" maxLength={100} required />
+        </label>
+        <label className="editor-form-field">{t("editor3d.mapset.floor")}
+          <select key={floorId} className="editor-field" name="floor" defaultValue={floorId} disabled={busy}>
+            <option value="">{t("editor3d.mapset.floorLater")}</option>
+            {floors.map(f => <option key={f.id} value={f.id}>{f.name}</option>)}
+          </select>
         </label>
         {eligible.loading && <p role="status">{t("generic.loading")}</p>}
         {eligible.error && <p role="alert" className="editor-panel-error">{eligible.error}</p>}
@@ -151,7 +159,7 @@ export function MapSetInspector({
           onCommit={(value, revision) => onChange(rotateAboutPivot(pose, pivotG, value), revision)} />
       </fieldset>
       {editable && <div className="editor-panel-actions flex-wrap">
-        <Button size="sm" disabled={!dirty} onClick={onSave}>{t("area.save")}</Button>
+        <Button size="sm" disabled={!canSavePose(entry, dirty, aloneOnFloor(entry, detail.entries))} onClick={onSave}>{t("area.save")}</Button>
         <Button size="sm" variant="outline" disabled={!dirty} onClick={onReset}>{t("editor3d.mapset.reset")}</Button>
         <Button size="sm" variant="outline" onClick={onRemove}>{t("editor3d.mapset.removeMember")}</Button>
       </div>}

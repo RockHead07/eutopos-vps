@@ -740,7 +740,7 @@ export const mapsetApi = {
     call<MapSetDetail>(mapsetBuilding(buildingId), post(body)),
   get: (id: number) => call<MapSetDetail>(mapset(id)),
   remove: (id: number) => call<void>(mapset(id), { method: "DELETE" }),
-  addEntry: (id: number, body: { area_id: string; label: string }) =>
+  addEntry: (id: number, body: { area_id: string; label: string; floor_id?: string }) =>
     call<MapSetEntry>(`${mapset(id)}/entries`, post(body)),
   renameEntry: (entryId: number, label: string) =>
     call<MapSetEntry>(mapsetEntry(entryId), { method: "PATCH", body: JSON.stringify({ label }) }),
@@ -906,7 +906,7 @@ export type ContentData = Content & {
 export type SetupFloor = { id: string; name: string; order_index: number; entry_ids: number[] };
 export type Assignment = { op: "assign"; entry_id: number; floor_id: string | null; import_content: boolean };
 export type ContentIssue = {
-  kind: string; floor_id: string | null; area_id?: string; reason?: string; target_id?: string;
+  kind: string; floor_id: string | null; other_floor_id?: string; area_id?: string; reason?: string; target_id?: string;
   name?: string; distance_m?: number; x?: number; y?: number; area_m2?: number;
 };
 export type ContentCheck = { blocking: ContentIssue[]; warnings: ContentIssue[] };

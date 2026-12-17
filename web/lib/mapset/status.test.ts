@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { ApiError, type MapSetEntry, type Version } from "../api.ts";
 import {
-  affectedEntries, entryStatus, isStaleRevision, memberMeshState, originNeedsAcknowledge,
+  affectedEntries, aloneOnFloor, canSavePose, entryStatus, proposalFromOtherFloor, isStaleRevision, memberMeshState, originNeedsAcknowledge,
   originReloadState, readyAfterRemoval, registrationMatchesProposal, registrationMessage, residualClass, versionChoices, versionSwitch,
 } from "./status.ts";
 
@@ -77,4 +77,33 @@ test("memberMeshState and originReloadState", () => {
   assert.equal(originReloadState({ reloading: true, reload_error: null }), "loading");
   assert.equal(originReloadState({ reloading: false, reload_error: "x" }), "failed");
   assert.equal(originReloadState({ reloading: false, reload_error: null }), "done");
+});
+
+const at = (id: number, floor_id: string | null, extra = {}) =>
+  ({ id, floor_id, is_origin: false, freshness: "ok", applied: { id: id * 10 }, proposed: null, ...extra }) as unknown as MapSetEntry;
+
+test("floor rules for members", () => {
+  const a = at(1, "A"), b = at(2, "A"), c = at(3, "B"), d = at(4, null);
+  const all = [a, b, c, d];
+  assert.deepEqual(all.map(e => aloneOnFloor(e, all)), [false, false, true, false]);
+  const proposal = (floor: string | null, reference: number) =>
+    proposalFromOtherFloor(at(9, floor, { proposed: { stats: { reference_entry_id: reference } } }), all);
+  assert.deepEqual([proposal("B", 1), proposal("A", 1), proposal(null, 1), proposal("A", 4), proposal("A", 99)],
+    [true, false, false, false, false]);
+  assert.equal(proposalFromOtherFloor(c, all), false);
+});
+
+test("a lone member can save its pose again when it is stale", () => {
+  const stale = at(3, "B", { freshness: "alignment_changed" });
+  assert.equal(canSavePose(stale, false, true), true);
+  assert.equal(canSavePose(stale, false, false), false);
+  assert.equal(canSavePose(at(3, "B"), false, true), false);
+  assert.equal(canSavePose(at(3, "B"), true, false), true);
+  assert.equal(canSavePose({ ...stale, applied: null }, false, true), false);
+});
+
+test("bulk registration skips lone members and explains missing targets", () => {
+  const stale = { freshness: "reference_changed" };
+  assert.deepEqual(affectedEntries([at(1, "A", stale), at(2, "A"), at(3, "B", stale)]), [1]);
+  assert.equal(registrationMessage("no_same_floor_target"), "editor3d.mapset.registration.no_same_floor_target");
 });

@@ -23,7 +23,7 @@ import { afterPaste, clipboardStorage, pasteLink, readClipboard, replaceClipboar
 import { useFormatNumber, useT, type TranslationKey } from "@/lib/i18n";
 import { applyPose, inversePose, IDENTITY, samePose, stagePoseDraft, type Pose4, type PoseDraft, type Vec3 } from "@/lib/mapset/pose";
 import { LINK_SNAP_M, endpointFromM, floorLinkProblems } from "@/lib/mapset/links";
-import { affectedEntries, isStaleRevision, memberColor, memberMeshState, originReloadState, readyAfterRemoval, registrationMatchesProposal, versionSwitch } from "@/lib/mapset/status";
+import { affectedEntries, aloneOnFloor, canSavePose, isStaleRevision, memberColor, memberMeshState, originReloadState, readyAfterRemoval, registrationMatchesProposal, versionSwitch } from "@/lib/mapset/status";
 import { usePoll } from "@/lib/usePoll";
 import { Issues, Publishing, useCheck } from "./PublishContentDialog";
 import { decodeWalkable } from "@/lib/navcore/route";
@@ -241,8 +241,11 @@ export function MapSetEditor({ id, initialFloor, onBack }: { id: number; initial
 
   function save(entry: MapSetEntry) {
     const draft = drafts[entry.id];
-    if (!draft || entry.is_origin) return;
-    void write(() => mapsetApi.savePose(entry.id, draft.pose, draft.revision), entry.id, true);
+    if (!detail || !canSavePose(entry, !!draft, aloneOnFloor(entry, detail.entries))) return;
+    const pose = draft?.pose ?? entry.applied;
+    if (!pose) return;
+    const { tx, ty, tz, yaw_deg } = pose;
+    void write(() => mapsetApi.savePose(entry.id, { tx, ty, tz, yaw_deg }, draft?.revision ?? entry.revision), entry.id, true);
   }
 
   function revert(entry: MapSetEntry, pose: MapSetPose) {
@@ -629,7 +632,7 @@ export function MapSetEditor({ id, initialFloor, onBack }: { id: number; initial
       pose={selected ? drafts[selected.id]?.pose ?? selected.applied ?? IDENTITY : IDENTITY}
       pivotG={selected ? assets[selected.id]?.pivotG ?? ORIGIN : ORIGIN}
       dirty={!!selected && drafts[selected.id] !== undefined}
-      availableAreas={availableAreas} canEdit={canEdit} busy={busy} originLoading={originPending?.entryId === selected?.id && !!originPending}
+      floors={floors} floorId={floorId} availableAreas={availableAreas} canEdit={canEdit} busy={busy} originLoading={originPending?.entryId === selected?.id && !!originPending}
         actions={canEdit && (selected ? <>
           <select aria-label={t("editor3d.mapset.floor")} className="editor-field" disabled={busy || draft.saveState !== "saved"}
             value={inputs.find(m => m.entry_id === selected.id)?.floor_id ?? ""}
@@ -637,8 +640,10 @@ export function MapSetEditor({ id, initialFloor, onBack }: { id: number; initial
             <option value="">{t("editor3d.mapset.unplaced")}</option>
             {floors.map(f => <option key={f.id} value={f.id}>{f.name}</option>)}
           </select>
-          <VersionActions key={selected.id} entry={selected} versions={versions.data ?? []}
-            disabled={busy || originPending?.entryId === selected.id} onChoose={(target) => chooseVersion(selected, target)} /></> :
+          {!selected.is_origin && aloneOnFloor(selected, detail.entries)
+            ? <p>{t("editor3d.mapset.aloneOnFloor")}</p>
+            : <VersionActions key={selected.id} entry={selected} versions={versions.data ?? []}
+              disabled={busy || originPending?.entryId === selected.id} onChoose={(target) => chooseVersion(selected, target)} />}</> :
         <Button size="sm" variant="outline" className="mt-2" disabled={busy || affected.length === 0} onClick={() => registerAffected(affected)}>
           {t("editor3d.mapset.registerAffected", { count: number(affected.length) })}
         </Button>)}
@@ -654,12 +659,12 @@ export function MapSetEditor({ id, initialFloor, onBack }: { id: number; initial
           floors: floors.length, pois: data.pois.length, objects: data.objects.length, publications: data.publications.length,
         }))) void write(() => mapsetContentApi.clear(id, data.revision));
       }}
-      onAdd={(area_id, label) => write(async () => {
-        const entry = await mapsetApi.addEntry(id, { area_id, label });
+      onAdd={(area_id, label, floor_id) => write(async () => {
+        const entry = await mapsetApi.addEntry(id, { area_id, label, floor_id });
         select({ kind: "entry", entryId: entry.id });
       })} />}
     bottom={<MapSetBottom count={count}
-      registration={<RegistrationPanel entry={selected} registration={registration} error={watched.error}
+      registration={<RegistrationPanel entries={detail.entries} entry={selected} registration={registration} error={watched.error}
         canApply={canEdit && !busy && !!selected && !["queued", "running"].includes(selected.registration?.status ?? "")}
         onApply={() => { if (selected) apply(selected); }} />}
       problems={<ul>

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { gateFix, gateNote, hintAreaId, nextOtherFloor, suggestedFloorId, type FixOrigin } from "./floorGate.ts";
+import { gateFix, gateNote, hintAreaId, type FixOrigin } from "./floorGate.ts";
 import { modelFromNavgraph, modelFromNavV2 } from "./navModel.ts";
 
 const raw = JSON.parse(readFileSync(new URL("../../../tests/fixtures/nav_v2_response.json", import.meta.url), "utf8"));
@@ -53,20 +53,6 @@ test("rejects a member without walkable area", () => {
 
 test("v1 always passes", () => {
   assert.deepEqual(gateFix(v1, "v1", origin("unrelated")), { ok: true, member: v1.members[0] });
-});
-
-test("suggests another floor after two fixes in a row", () => {
-  const first = nextOtherFloor(null, check("upper"));
-  assert.equal(suggestedFloorId(first), null);
-  assert.equal(suggestedFloorId(nextOtherFloor(first, check("upper"))), "upper");
-  assert.equal(nextOtherFloor(first, check("empty")), first);
-  const reset = nextOtherFloor(first, check("member"));
-  assert.equal(reset, null);
-  assert.equal(suggestedFloorId(nextOtherFloor(reset, check("upper"))), null);
-  const different = gateFix(model, "upper", origin("origin"));
-  const alternate = nextOtherFloor(first, different);
-  assert.equal(suggestedFloorId(alternate), null);
-  assert.equal(suggestedFloorId(nextOtherFloor(alternate, check("upper"))), null);
 });
 
 test("hint prefers the last member on the active floor", () => {

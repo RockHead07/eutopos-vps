@@ -1,13 +1,14 @@
 """Pemilihan anggota berdasarkan bukti visual dan jarak di kerangka M."""
 
 import math
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from typing import Literal
 
 MAX_CANDIDATES = 4
 DISAGREE_M = 1.0
 MARGIN = 2.0
+OTHER_FLOOR_RATIO = 2.0
 
 
 def shortlist(
@@ -50,3 +51,40 @@ def choose(answers: Sequence[Answer]) -> Choice:
         ):
             return Choice(index, "ambiguous_member")
     return Choice(index, None)
+
+
+@dataclass(frozen=True)
+class FloorChoice:
+    index: int
+    reason: Literal["low_inliers", "ambiguous_member", "other_floor"] | None
+    other_index: int | None
+
+
+def floor_shortlist(
+    scores: Sequence[tuple[str, float]],
+    allowed: Collection[str],
+    hint: str | None,
+    *,
+    compare: bool,
+    limit: int = MAX_CANDIDATES,
+) -> list[str]:
+    selected = shortlist([pair for pair in scores if pair[0] in allowed], hint, limit)
+    if compare and len(selected) < limit:
+        others = [pair for pair in scores if pair[0] not in allowed]
+        selected.extend(shortlist(others, None, limit - len(selected)))
+    return selected
+
+
+def choose_on_floor(answers: Sequence[Answer], allowed: Collection[str]) -> FloorChoice:
+    indices = [i for i, a in enumerate(answers) if a.area_id in allowed]
+    choice = choose([answers[i] for i in indices])
+    index = indices[choice.index]
+    rivals = (
+        i
+        for i, a in enumerate(answers)
+        if a.area_id not in allowed and a.ok and a.position_m is not None
+    )
+    other = max(rivals, key=lambda i: answers[i].inliers, default=None)
+    if other is not None and answers[other].inliers >= OTHER_FLOOR_RATIO * answers[index].inliers:
+        return FloorChoice(index, "other_floor", other)
+    return FloorChoice(index, choice.reason, None)

@@ -1,7 +1,7 @@
 """Lokalisasi pada satu cuplikan MapSet per permintaan."""
 
 import time
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from typing import Annotated, Literal
 
 import numpy as np
@@ -23,7 +23,7 @@ from server.localize_common import (
     single_response,
 )
 from server.localizer import QueryFeatures
-from server.mapset_select import Answer, choose, shortlist
+from server.mapset_select import Answer, choose, choose_on_floor, floor_shortlist, shortlist
 from server.mapset_serving import Member, ServedSet, serving_map_set, snapshot
 
 router = APIRouter(prefix="/v2")
@@ -41,6 +41,25 @@ class LocalizeV2Response(LocalizeResponse):
     map_set_revision: str
     reason: Literal["low_inliers", "ambiguous_member"] | None
     candidates: list[MapSetCandidate]
+
+
+class FilteredLocalizeV2Response(LocalizeV2Response):
+    reason: Literal["low_inliers", "ambiguous_member", "other_floor"] | None
+    other_area_id: str | None
+
+
+@dataclass(frozen=True)
+class FloorFilter:
+    area_ids: list[str]
+    compare_floors: bool
+
+
+def _floor_filter(served, area_ids, compare_floors) -> FloorFilter | None:
+    if area_ids is None:
+        return None
+    if not any(m.plan.area_id in area_ids for m in served.members):
+        raise HTTPException(409, "floor is not served")
+    return FloorFilter(area_ids, compare_floors)
 
 
 def health(state) -> dict | None:
@@ -73,13 +92,20 @@ def _ready(request: Request) -> ServedSet:
 
 
 def set_candidates(
-    served: ServedSet, images: list[np.ndarray], hint: str | None, *, timings: dict | None = None
+    served: ServedSet,
+    images: list[np.ndarray],
+    hint: str | None,
+    *,
+    timings: dict | None = None,
+    floor: FloorFilter | None = None,
 ) -> list[tuple[Member, list[QueryFeatures]]]:
     """Ekstrak sekali per konfigurasi, termasuk untuk peta dengan ambang ALIKED lama."""
     features = {}
     scores = []
     by_area = {}
     for member in served.members:
+        if floor and not floor.compare_floors and member.plan.area_id not in floor.area_ids:
+            continue
         loc = member.localizer
         key = loc.feature_key
         if key not in features:
@@ -93,10 +119,15 @@ def set_candidates(
         area = member.plan.area_id
         scores.append((area, float(np.max(loc.global_scores(desc)))))
         by_area[area] = (member, queries)
-    return [by_area[area] for area in shortlist(scores, hint)]
+    selected = (
+        floor_shortlist(scores, floor.area_ids, hint, compare=floor.compare_floors)
+        if floor
+        else shortlist(scores, hint)
+    )
+    return [by_area[area] for area in selected]
 
 
-def _v2_fields(served, answers, hint, reason, entry, timings, start):
+def _v2_fields(served, answers, hint, reason, entry, timings, start, floor, choice):
     candidates = [
         MapSetCandidate(area_id=a.area_id, status="ok" if a.ok else "failed", inliers=a.inliers)
         for a in answers
@@ -109,6 +140,11 @@ def _v2_fields(served, answers, hint, reason, entry, timings, start):
             "candidates": {a.area_id: a.inliers for a in answers},
         },
     )
+    extra = {}
+    if floor:
+        entry["map_set_log"].update(asdict(floor))
+        other = choice.other_index
+        extra["other_area_id"] = answers[other].area_id if other is not None else None
     timings["total"] = time.perf_counter() - start
     return dict(
         contract_version=MAPSET_CONTRACT_VERSION,
@@ -116,18 +152,19 @@ def _v2_fields(served, answers, hint, reason, entry, timings, start):
         map_set_revision=served.revision,
         reason=reason,
         candidates=candidates,
+        **extra,
         t_s={k: round(v, 3) for k, v in timings.items()},
     )
 
 
-def _single(state, served, image, intrinsics, prior, hint, entry):
+def _single(state, served, image, intrinsics, prior, hint, entry, floor):
     prior_xy, radius = _parse_prior(*prior)
     rgb, data, given = _read_photo(image, *intrinsics, entry)
     answers, responses = [], []
     timings = {"match": 0.0}
     with state.lock:
         start = time.perf_counter()
-        for member, queries in set_candidates(served, [rgb], hint, timings=timings):
+        for member, queries in set_candidates(served, [rgb], hint, timings=timings, floor=floor):
             plan, loc = member.plan, member.localizer
             camera, source = camera_for(loc, rgb, data, *intrinsics, given)
             kwargs = {}
@@ -140,15 +177,17 @@ def _single(state, served, image, intrinsics, prior, hint, entry):
             position = tuple(resp.pose_building.position) if resp.pose_building else None
             answers.append(Answer(plan.area_id, result.ok, result.inliers, position))
             responses.append(resp)
-    choice = choose(answers)
+    choice = choose_on_floor(answers, floor.area_ids) if floor else choose(answers)
     best = responses[choice.index].model_dump()
     if choice.reason:
         best.update(
             status="failed", pose_model=None, pose_building=None, area_id=None, map_version=None
         )
     entry.update(area_id=best["area_id"], map_version=best["map_version"])
-    best.update(_v2_fields(served, answers, hint, choice.reason, entry, timings, start))
-    return LocalizeV2Response(**best)
+    best.update(
+        _v2_fields(served, answers, hint, choice.reason, entry, timings, start, floor, choice)
+    )
+    return FilteredLocalizeV2Response(**best) if floor else LocalizeV2Response(**best)
 
 
 @router.post("/localize")
@@ -164,7 +203,9 @@ def localize(
     prior_y: Annotated[float | None, Form()] = None,
     prior_radius_m: Annotated[float | None, Form()] = None,
     hint_area_id: Annotated[str | None, Form()] = None,
-) -> LocalizeV2Response:
+    area_ids: Annotated[list[str] | None, Form(max_length=8)] = None,
+    compare_floors: Annotated[bool, Form()] = False,
+) -> FilteredLocalizeV2Response | LocalizeV2Response:
     entry = {}
     return _logged_localize(
         entry,
@@ -176,6 +217,7 @@ def localize(
             (prior_x, prior_y, prior_radius_m),
             hint_area_id,
             entry,
+            _floor_filter(served, area_ids, compare_floors),
         ),
     )
 
@@ -188,13 +230,18 @@ class MultiLocalizeV2Response(MultiLocalizeResponse):
     candidates: list[MapSetCandidate]
 
 
-def _multi(state, served, uploads, frames, hint, entry):
+class FilteredMultiLocalizeV2Response(MultiLocalizeV2Response):
+    reason: Literal["no_consensus", "ambiguous_member", "other_floor"] | None
+    other_area_id: str | None
+
+
+def _multi(state, served, uploads, frames, hint, entry, floor):
     rgbs, raw_bytes, meta = read_multi(uploads, frames, entry, v2=True)
     timings = {"match": 0.0}
     answers, outcomes, totals = [], [], []
     with state.lock:
         start = time.perf_counter()
-        for member, queries in set_candidates(served, rgbs, hint, timings=timings):
+        for member, queries in set_candidates(served, rgbs, hint, timings=timings, floor=floor):
             plan, loc = member.plan, member.localizer
             cameras, sources = multi_cameras(loc, rgbs, raw_bytes, meta)
             results = [loc.localize_query(q, cam) for q, cam in zip(queries, cameras, strict=True)]
@@ -215,7 +262,7 @@ def _multi(state, served, uploads, frames, hint, entry):
             votes = outcome.agreeing_inliers if ok else total
             answers.append(Answer(plan.area_id, ok, votes, outcome.position_m))
 
-    choice = choose(answers)
+    choice = choose_on_floor(answers, floor.area_ids) if floor else choose(answers)
     reason = "no_consensus" if choice.reason == "low_inliers" else choice.reason
     best = outcomes[choice.index].response.model_dump()
     if reason:
@@ -230,8 +277,9 @@ def _multi(state, served, uploads, frames, hint, entry):
         for frame in best["frames"]:
             frame["pose_building"] = None
     entry.update(area_id=best["area_id"], map_version=best["map_version"])
-    best.update(_v2_fields(served, answers, hint, reason, entry, timings, start))
-    return MultiLocalizeV2Response(**best), *totals[choice.index]
+    best.update(_v2_fields(served, answers, hint, reason, entry, timings, start, floor, choice))
+    response = FilteredMultiLocalizeV2Response if floor else MultiLocalizeV2Response
+    return response(**best), *totals[choice.index]
 
 
 @router.post("/localize-multi")
@@ -246,9 +294,20 @@ def localize_multi(
     image_4: Annotated[UploadFile | None, File()] = None,
     image_5: Annotated[UploadFile | None, File()] = None,
     hint_area_id: Annotated[str | None, Form()] = None,
-) -> MultiLocalizeV2Response:
+    area_ids: Annotated[list[str] | None, Form(max_length=8)] = None,
+    compare_floors: Annotated[bool, Form()] = False,
+) -> FilteredMultiLocalizeV2Response | MultiLocalizeV2Response:
     entry = {}
     uploads = [image_0, image_1, image_2, image_3, image_4, image_5]
     return _logged_localize_multi(
-        entry, lambda: _multi(request.app.state, served, uploads, frames, hint_area_id, entry)
+        entry,
+        lambda: _multi(
+            request.app.state,
+            served,
+            uploads,
+            frames,
+            hint_area_id,
+            entry,
+            _floor_filter(served, area_ids, compare_floors),
+        ),
     )
