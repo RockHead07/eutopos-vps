@@ -8,8 +8,8 @@ import {
   finishCapture, nextCaptureAfterTrackingJump, type PoseSample, type Speeds,
 } from "@/lib/navcore/capture";
 import {
-  applyAlignment, blendAlignment, colmapForwardG, gToXr, headingDeg, intrinsicsFromProjection, solveYawTranslation,
-  unityAlignmentToXr, xrPoseToUnity, xrToG, type Alignment, type Intrinsics, type Quat, type Vec2, type Vec3,
+  applyAlignment, blendAlignment, cameraGapM, shiftAlignment, yawDiffDeg, colmapForwardG, gToXr, headingDeg, intrinsicsFromProjection, solveYawTranslation,
+  unityAlignmentToXr, xrPoseToUnity, xrForward, xrToG, type Alignment, type Intrinsics, type Quat, type Vec2, type Vec3,
 } from "@/lib/navcore/frame";
 import {
   correctionIntervalMs, QUALITY, createJumpGuard, exceedsDeadband, FAST_INTERVAL_MS, fixQuality, median, strongestFrameAgrees,
@@ -17,8 +17,12 @@ import {
 } from "@/lib/navcore/guard";
 import { POI_PIN } from "@/lib/navcore/poi";
 import { gateAfterQuality, gateNote, hintAreaId, memberOf, type FixOrigin } from "@/lib/navcore/floorGate";
-import { floorFields, nextFloorCheck, startFloorCheck, suggestedFloor, type FloorEvent } from "@/lib/navcore/floorCheck";
+import { floorFields, nextFloorCheck, startFloorCheck, settledFloorCheck, suggestedFloor, type FloorEvent } from "@/lib/navcore/floorCheck";
 import { memberPoseToXr, type NavModel, type NavTarget } from "@/lib/navcore/navModel";
+import { floorsConnected, planItinerary, type RideLeg } from "@/lib/navcore/itinerary";
+import {
+  DEFAULT_EYE_M, leftStop, placeOnFloor, reachedStop, startTrackingWatch, watchTracking, type TrackingWatch,
+} from "@/lib/navcore/transfer";
 import { planRoute, type Route, type WalkGrid } from "@/lib/navcore/route";
 import { parseRouteStyle, resolveStyleName, styleAssetUrl } from "@/lib/navcore/routeStyle";
 import { createChevronLayer, type ChevronLayer } from "./chevrons";
@@ -51,6 +55,8 @@ export type NavState = {
   phase: NavPhase;
   floorId: string;
   waitingForFloor: boolean;
+  via: { name: string; kind: "stairs" | "elevator"; toFloorId: string } | null;
+  transfer: { name: string; kind: "stairs" | "elevator"; fromFloorId: string; toFloorId: string; up: boolean } | null;
   suggestedFloorId: string | null;
   note: string;
   inliers: string | null;
@@ -153,8 +159,8 @@ function frameStatsOf(rgba: Uint8Array, width: number, height: number): { sharpn
   return { sharpness: Math.round(laplacianVariance(gray, w, h)), luma: Math.round(meanLuma(gray)) };
 }
 
-function routeRemainingM(route: Route | null): number | null {
-  return route ? route.lengthM : null;
+function distance3(a: Vec3, b: Vec3): number {
+  return Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
 }
 
 export type NavSession = {
@@ -171,6 +177,8 @@ export type NavSession = {
   markGroundTruth(point: NavTarget): string;
   setFloor(floorId: string): void;
   keepFloor(): void;
+  stayOnFloor(): void;
+  walk(): void;
   /** Entri log sesi sejauh ini (sama dengan isi "Unduh log"), untuk panel log ala terminal. */
   readLog(): readonly Record<string, unknown>[];
   destroy(): void;
@@ -193,10 +201,18 @@ export function createNavSession(opts: {
   let floorCheck = startFloorCheck();
   const work = createWorkTimer(() => performance.now());
   const log: LogEntry[] = [];
+  const waiting = () => active.floorId !== target.floorId &&
+    !floorsConnected(model.connectors, active.floorId, target.floorId);
+  let ride: RideLeg | null = null;
+  let remainingAfterWalk = 0;
+  let crossing: { ride: RideLeg; start: number; tracked: boolean; watch: TrackingWatch } | null = null;
+  let placed: Alignment | null = null;
+  let previewing = false;
+  let walking: Vec3[] = [];
   const state: NavState = {
     phase: "checking", note: "", inliers: null, latencyMs: null, fps: null, distanceM: null, arrived: false, logEntries: 0,
     occlusion: "memeriksa", occluderTriangles: null,
-    floorId: active.floorId, waitingForFloor: active.floorId !== target.floorId, suggestedFloorId: null,
+    floorId: active.floorId, waitingForFloor: waiting(), via: null, transfer: null, suggestedFloorId: null,
   };
   const emit = (patch: Partial<NavState>) => {
     Object.assign(state, patch, { logEntries: log.length });
@@ -435,17 +451,64 @@ export function createNavSession(opts: {
       return "Navgraph dan tinggi lantai belum tersedia untuk versi peta ini.";
     }
     const floor = floorZ as number;
-    pin.place(gToXr([target.x, target.y, floor + POI_PIN.tipHeightM]), target.name);
+    const user = cameraG(camera, alignment);
+    let goal: Vec2 = [target.x, target.y];
+    let route: Route | null = null;
+    const across = active.floorId !== target.floorId;
+    if (grid && model.connectors.length) {
+      const current = markers.nav;
+      // Pertahankan pilihan penghubung ketika koreksi VPS hanya mengubah posisi awal.
+      if (current) {
+        goal = current.goal;
+        route = planRoute(grid, user, goal);
+      }
+      if (!route) {
+        const trip = planItinerary(model.floors, model.connectors, { floorId: active.floorId, point: user },
+          { floorId: target.floorId, point: [target.x, target.y] });
+        const first = trip?.legs[0], next = trip?.legs[1];
+        ride = next?.kind === "ride" ? next : null;
+        remainingAfterWalk = trip?.legs.slice(1).reduce((sum, leg) => sum + leg.lengthM, 0) ?? 0;
+        if (first?.kind === "walk") {
+          route = first;
+          goal = first.points[first.points.length - 1];
+        } else goal = [target.x, target.y];
+        emit({ via: ride ? { name: ride.connector.name, kind: ride.connector.kind, toFloorId: ride.toFloorId } : null });
+      }
+    } else if (grid && !across) route = planRoute(grid, user, goal);
+    if (across && !route) {
+      markers.nav = null;
+      hideChevrons(markers);
+      emit({ waitingForFloor: true, via: null, distanceM: null });
+      loadFloor();
+      return "";
+    }
+    const name = ride?.connector.name ?? target.name;
+    pin.place(gToXr([...goal, floor + POI_PIN.tipHeightM]), name);
     occlusion.setEnabled(true);
     if (!grid) return "Lokalisasi diterima. Grid walkable rusak, hanya pin yang tampil.";
-    const goal: Vec2 = [target.x, target.y];
-    const route = planRoute(grid, cameraG(camera, alignment), goal);
-    markers.nav = { grid, goal, floor, route, planAt: route ? route.points[0] : null };
+    // Rute yang gagal juga mencatat posisinya, supaya dicari lagi tiap 1 m dan bukan tiap frame.
+    markers.nav = { grid, goal, floor, route, planAt: route ? route.points[0] : user };
     if (!route) {
       hideChevrons(markers);
       return `Lokalisasi diterima. Rute ke ${target.name} tidak ditemukan di grid walkable.`;
     }
-    return `Lokalisasi diterima. Rute ${route.lengthM.toFixed(1)} m ke ${target.name}.`;
+    const distanceM = route.lengthM + remainingAfterWalk;
+    if (model.connectors.length && !state.arrived) emit({ distanceM });
+    return `Lokalisasi diterima. Rute ${distanceM.toFixed(1)} m ke ${target.name}.`;
+  }
+
+  function enterTransfer(run: Run, leg: RideLeg, now: number) {
+    crossing = { ride: leg, start: now, tracked: true, watch: startTrackingWatch() };
+    run.epoch++;
+    run.batch = [];
+    run.blend = null;
+    markers.pin.hide();
+    hideChevrons(markers);
+    minimap?.draw(null, null, null);
+    occlusion.setEnabled(false);
+    const { connector, fromFloorId, toFloorId, up } = leg;
+    emit({ transfer: { name: connector.name, kind: connector.kind, fromFloorId, toFloorId, up },
+      suggestedFloorId: null, note: "", distanceM: null, arrived: false });
   }
 
   // Dipanggil tiap frame: hitung ulang rute bila bergeser 1 m, lalu taruh chevron yang mengalir ke tujuan.
@@ -453,7 +516,11 @@ export function createNavSession(opts: {
     const nav = markers.nav;
     if (!nav || !alignment) return;
     const user = cameraG(camera, alignment);
-    const arrived = Math.hypot(user[0] - nav.goal[0], user[1] - nav.goal[1]) < ARRIVED_M;
+    if (ride && reachedStop(xrToG(applyAlignment(alignment, cameraPos(camera))), ride.path[0])) {
+      enterTransfer(run, ride, nowMs);
+      return;
+    }
+    const arrived = !ride && Math.hypot(user[0] - nav.goal[0], user[1] - nav.goal[1]) < ARRIVED_M;
     if (arrived) {
       hideChevrons(markers);
       if (!state.arrived) {
@@ -466,11 +533,16 @@ export function createNavSession(opts: {
     if (!nav.planAt || Math.hypot(user[0] - nav.planAt[0], user[1] - nav.planAt[1]) > REPLAN_M) {
       nav.route = work.measure("rute_ulang", () => planRoute(nav.grid, user, nav.goal));
       nav.planAt = user;
+      if (!nav.route && model.connectors.length) {
+        markers.nav = null;
+        note(placeMarkers(alignment, lastAreaId, null));
+        return;
+      }
     }
     if (nowMs - run.lastHudMs >= HUD_INTERVAL_MS) {
       run.lastHudMs = nowMs;
       const remaining = nav.route
-        ? Math.max(0, routeRemainingM(nav.route)! - Math.hypot(user[0] - nav.route.points[0][0], user[1] - nav.route.points[0][1]))
+        ? remainingAfterWalk + Math.max(0, nav.route.lengthM - Math.hypot(user[0] - nav.route.points[0][0], user[1] - nav.route.points[0][1]))
         : null;
       emit({ distanceM: remaining, arrived: false });
     }
@@ -522,11 +594,16 @@ export function createNavSession(opts: {
       setRootAlignment(markers.root, targetAlignment);
     }
     const note = work.measure("rute_pertama", () => placeMarkers(targetAlignment, areaId, mapVersion));
-    return `${note} [${g.decision}, ${g.trust}, dukungan ${g.support}]`;
+    return note ? `${note} [${g.decision}, ${g.trust}, dukungan ${g.support}]` : "";
   }
 
   // Putus tracking dan pindah lantai sama-sama membatalkan semua frame yang masih diproses.
   function resetPosition(run: Run) {
+    placed = null;
+    ride = null;
+    remainingAfterWalk = 0;
+    walking = [];
+    state.via = null;
     run.epoch++;
     run.guard.reset();
     run.heights = [];
@@ -544,6 +621,12 @@ export function createNavSession(opts: {
   }
 
   function trackingBreak(run: Run, reason: string) {
+    if (crossing) {
+      crossing.tracked = false;
+      run.breaks++;
+      record({ time: new Date().toISOString(), mode: "tracking", status: reason, breaks: run.breaks });
+      return;
+    }
     if (state.waitingForFloor) return;
     if (!floorCheck.denied) floorCheck = startFloorCheck();
     resetPosition(run);
@@ -552,19 +635,93 @@ export function createNavSession(opts: {
     emit({ suggestedFloorId: null, note: `Tracking berubah (${reason}). Melokalisasi ulang.`, distanceM: null, arrived: false });
   }
 
+  // Tiap putus dan pulih dicatat, supaya uji lapangan memberi tahu seberapa sering dan seberapa jauh posisi bergeser.
+  function watchCrossing(run: Run, pose: ViewerPose | null, now: number) {
+    if (!crossing) return;
+    const { watch, event } = watchTracking(crossing.watch, pose && !pose.emulated ? pose.position : null, now);
+    crossing.watch = watch;
+    if (event?.kind === "lost") trackingBreak(run, "tracking_hilang");
+    else if (event) {
+      record({ time: new Date().toISOString(), mode: "tracking", status: "tracking_pulih", putusS: event.lostS, geserM: event.movedM });
+    }
+  }
+
+  function resumeHere(run: Run, relocalize: boolean) {
+    crossing = null;
+    walking = [];
+    if (relocalize) {
+      resetPosition(run);
+      lastAreaId = null;
+      floorCheck = startFloorCheck();
+      record({ time: new Date().toISOString(), mode: "lantai", status: active.label, floorId: active.floorId });
+    }
+    run.nextCapture = 0;
+    emit({ transfer: null, distanceM: null, suggestedFloorId: null, note: "" });
+    if (run.shown) note(placeMarkers(run.shown, lastAreaId, null));
+  }
+
   function setFloor(floorId: string) {
     const floor = model.floors.find(f => f.floorId === floorId);
     if (!floor || floor === active) return;
+    const run = session;
+    const trip = crossing;
+    const leg = trip?.ride;
+    const stop = leg?.path.at(-1);
+    const destination = leg?.toFloorId === floorId;
+    const before = run?.shown;
+    const eyeM = median(run?.heights ?? []) ?? DEFAULT_EYE_M;
+    const pose = { position: cameraPos(camera), rotation: cameraRotation() };
+    const placement = before && destination && stop && trip ? placeOnFloor({
+      user: xrToG(applyAlignment(before, pose.position)), stop, eyeM, tracked: trip.tracked, ride: trip.ride.connector.kind,
+    }) : { kind: "reset" as const };
+    const alignment = before && placement.kind !== "reset" ? shiftAlignment(before, placement.shiftM) : null;
+    crossing = null;
     active = floor;
     lastAreaId = null;
-    floorCheck = startFloorCheck();
-    if (session) resetPosition(session);
-    emit({
-      floorId, waitingForFloor: floorId !== target.floorId, suggestedFloorId: null,
-      note: "", distanceM: null, arrived: false, inliers: null, latencyMs: null,
-    });
-    if (session) record({ time: new Date().toISOString(), mode: "lantai", status: floor.label, floorId });
+    floorCheck = alignment ? settledFloorCheck() : startFloorCheck();
+    if (run) {
+      const heights = run.heights;
+      resetPosition(run);
+      run.lastPose = null;
+      if (alignment) {
+        run.heights = heights;
+        run.guard.evaluate({ proposed: alignment, camPosXr: pose.position,
+          camYawDeg: headingDeg(xrForward(pose.rotation)), inliers: 1 });
+        run.shown = placed = alignment;
+        setRootAlignment(markers.root, alignment);
+      }
+    }
+    emit({ floorId, waitingForFloor: waiting(), via: null, transfer: null, suggestedFloorId: null,
+      note: "", distanceM: null, arrived: false, inliers: null, latencyMs: null });
+    if (run && trip) {
+      record({ time: new Date().toISOString(), mode: "pindah", status: trip.ride.connector.name, floorId,
+        cara: "tombol", penempatan: placement.kind, durasiS: (performance.now() - trip.start) / 1000, putus: trip.watch.losses,
+        proposed: alignment, pose });
+    } else if (run) record({ time: new Date().toISOString(), mode: "lantai", status: floor.label, floorId });
     loadFloor();
+    if (!run || state.waitingForFloor) return;
+    if (previewing && destination && stop && !alignment) {
+      camera.setPosition(...gToXr([stop[0], stop[1], stop[2] + DEFAULT_EYE_M]));
+      run.shown = { yawDeg: 0, translation: [0, 0, 0] };
+      setRootAlignment(markers.root, run.shown);
+    }
+    if (run.shown) {
+      note(placeMarkers(run.shown, null, null));
+      if (previewing) lookAhead();
+      renderTick(run, performance.now(), 0);
+    }
+  }
+
+  function cameraRotation(): Quat {
+    const q = camera.getRotation();
+    return [q.x, q.y, q.z, q.w];
+  }
+
+  function logPlacement(entry: LogEntry, g: GuardResult, position: Vec3) {
+    if (!placed || !g.applied || (g.decision !== "accepted" && g.decision !== "confirmed")) return;
+    entry.geserSetelahPindahM = cameraGapM(placed, g.applied, position);
+    entry.putarSetelahPindahDeg = yawDiffDeg(placed.yawDeg, g.applied.yawDeg);
+    placed = null;
   }
 
   function originOf(result: VpsResult): FixOrigin {
@@ -708,6 +865,7 @@ export function createNavSession(opts: {
         entry.guard = guardSummary(g);
         rememberHeight(run, g, quality);
         entry.accepted = g.decision === "accepted" || g.decision === "confirmed";
+        logPlacement(entry, g, last.position);
         note(applyGuard(run, g, result.area_id ?? null, result.map_version ?? null));
         entry.contentUpdate = run.lastApply;
       } else if (session === run && mapSet && result.reason === "ambiguous_member") {
@@ -792,6 +950,7 @@ export function createNavSession(opts: {
         entry.guard = guardSummary(g);
         rememberHeight(run, g, quality);
         entry.accepted = g.decision === "accepted" || g.decision === "confirmed";
+        logPlacement(entry, g, poseXr.position);
         note(applyGuard(run, g, (entry.areaId as string | null), (entry.mapVersion as number | null)));
         entry.contentUpdate = run.lastApply;
         run.intervalMs = correctionIntervalMs(g);
@@ -820,6 +979,11 @@ export function createNavSession(opts: {
 
   // Bagian tampilan per frame (dipakai sesi AR dan pratinjau): penghalusan koreksi, chevron, pin, minimap.
   function renderTick(run: Run, now: number, dtS: number) {
+    if (crossing) {
+      if (crossing.tracked && run.shown && leftStop(xrToG(applyAlignment(run.shown, cameraPos(camera))),
+        crossing.ride.path[0], median(run.heights) ?? DEFAULT_EYE_M)) resumeHere(run, false);
+      return;
+    }
     if (run.blend) {
       const k = (now - run.blend.start) / BLEND_MS;
       run.shown = blendAlignment(run.blend.from, run.blend.to, k);
@@ -827,10 +991,11 @@ export function createNavSession(opts: {
       if (k >= 1) run.blend = null;
     }
     updateChevrons(run, run.shown, now, dtS);
-    if (!run.shown) return;
+    if (!run.shown || crossing || state.waitingForFloor) return;
     const user = cameraG(camera, run.shown);
     if (markers.pin.visible) {
-      work.measure("pin", () => markers.pin.update(now, cameraPos(camera), Math.hypot(user[0] - target.x, user[1] - target.y)));
+      const goal = markers.nav?.goal ?? [target.x, target.y];
+      work.measure("pin", () => markers.pin.update(now, cameraPos(camera), Math.hypot(user[0] - goal[0], user[1] - goal[1])));
     }
     if (minimap && now - lastMinimapMs >= MINIMAP_INTERVAL_MS) {
       lastMinimapMs = now;
@@ -881,7 +1046,13 @@ export function createNavSession(opts: {
     if (frameMs > 50) run.slowFrames++;
     const dtS = Math.min(0.1, frameMs / 1000);
     run.lastFrameMs = now;
+    const pose = currentPose();
+    watchCrossing(run, pose, now);
     renderTick(run, now, dtS);
+    if (crossing || state.waitingForFloor) {
+      watchCrossing(run, pose, now);
+      return;
+    }
     if (screenLoggedFor !== run) {
       // Gambar kamera bisa belum ada di frame pertama: tunggu sampai ada, paling lama 30 frame.
       const cameraImage = (xr.views.get(pc.XREYE_NONE) as unknown as XrViewInternal | null)?._xrView?.camera ?? null;
@@ -894,7 +1065,6 @@ export function createNavSession(opts: {
     work.measure("kedalaman", () => depth.update(
       xr.views.list[0] ?? null, depthInfo && isReadableDepthFormat(depthInfo.format) ? depthInfo.format : null,
     ));
-    const pose = currentPose();
     // Loncatan memajukan jadwal koreksi. Reset penjaga tetap khusus tracking hilang atau ruang referensi reset.
     if (pose && isTrackingJump(run.lastPose, pose)) {
       record({ time: new Date().toISOString(), mode: "tracking", status: "loncatan_pose_dicatat" });
@@ -970,6 +1140,9 @@ export function createNavSession(opts: {
   }
 
   function ended() {
+    crossing = null;
+    if (session) resetPosition(session);
+    state.transfer = null;
     session?.abort.abort();
     session = null;
     hideChevrons(markers);
@@ -977,7 +1150,7 @@ export function createNavSession(opts: {
     markers.pin.hide();
     occlusion.setEnabled(false);
     depth.update(null, null);
-    if (!destroyed) emit({ phase: xr.isAvailable(pc.XRTYPE_AR) ? "ready" : "unsupported", note: "Sesi berakhir." });
+    if (!destroyed) emit({ phase: xr.isAvailable(pc.XRTYPE_AR) ? "ready" : "unsupported", waitingForFloor: waiting(), note: "Sesi berakhir." });
   }
 
   xr.on(`available:${pc.XRTYPE_AR}`, (supported: boolean) => {
@@ -1077,17 +1250,69 @@ export function createNavSession(opts: {
     xr.start(camera.camera!, pc.XRTYPE_AR, pc.XRSPACE_LOCAL, options);
   }
 
+  // Titik kamera pratinjau berada di M, sedangkan kamera PlayCanvas berada di ruang sesi.
+  function previewPosition(p: Vec3, a: Alignment): Vec3 {
+    const v = gToXr(p);
+    return applyAlignment({ yawDeg: -a.yawDeg, translation: [0, 0, 0] },
+      [v[0] - a.translation[0], v[1] - a.translation[1], v[2] - a.translation[2]]);
+  }
+
+  function lookAhead() {
+    const nav = markers.nav, a = session?.shown;
+    if (!nav || !a) return;
+    const here = xrToG(applyAlignment(a, cameraPos(camera)));
+    const next = nav.route?.points.find(p => Math.hypot(p[0] - here[0], p[1] - here[1]) > 0.1) ?? nav.goal;
+    const look = previewPosition([next[0], next[1], nav.floor + 0.7], a);
+    camera.lookAt(...look);
+  }
+
+  function walk() {
+    const nav = markers.nav;
+    if (!previewing || !session?.shown || walking.length || !nav?.route || state.arrived) return;
+    if (!crossing) walking = nav.route.points.slice(1).map(([x, y]) => [x, y, nav.floor + DEFAULT_EYE_M]);
+    if (ride) walking.push(...ride.path.map(([x, y, z]): Vec3 => [x, y, z + DEFAULT_EYE_M]));
+  }
+
+  function advance(run: Run, dt: number) {
+    if (!walking.length || !run.shown) return;
+    const a = run.shown;
+    let budget = 1.5 * dt;
+    let here = xrToG(applyAlignment(a, cameraPos(camera)));
+    while (walking.length && budget > 0) {
+      const goal = walking[0];
+      const length = distance3(here, goal);
+      if (length <= budget) {
+        here = goal;
+        walking.shift();
+        budget -= length;
+      } else {
+        const t = budget / length;
+        here = [here[0] + (goal[0] - here[0]) * t, here[1] + (goal[1] - here[1]) * t, here[2] + (goal[2] - here[2]) * t];
+        budget = 0;
+      }
+    }
+    camera.setPosition(...previewPosition(here, a));
+    const ahead = walking.find(p => Math.hypot(p[0] - here[0], p[1] - here[1]) > 0.1);
+    if (ahead) camera.lookAt(...previewPosition([ahead[0], ahead[1], here[2] - 0.3 * Math.hypot(ahead[0] - here[0], ahead[1] - here[1])], a));
+  }
+
   return {
     start() {
       startXr();
     },
     end() {
-      xr.end();
+      if (previewing) { previewing = false; ended(); }
+      else xr.end();
     },
     setFloor,
+    stayOnFloor() {
+      if (session && crossing) resumeHere(session, true);
+    },
+    walk,
     keepFloor() { checkFloor({ kind: "deny" }); },
     preview(from) {
-      if (session || state.waitingForFloor || from.floorId !== target.floorId || !Number.isFinite(active.floorZ)) return;
+      if (session || state.waitingForFloor || from.floorId !== active.floorId || !Number.isFinite(active.floorZ)) return;
+      previewing = true;
       started();
       const run = session as unknown as Run;
       // Penyelarasan identitas: ruang sesi = gedung bersumbu XR, jadi kamera bisa ditaruh langsung di koordinat G.
@@ -1096,10 +1321,11 @@ export function createNavSession(opts: {
       setRootAlignment(markers.root, alignment);
       const floor = active.floorZ as number;
       camera.camera!.clearColor = new pc.Color(0.12, 0.13, 0.15, 1);
-      camera.setPosition(...gToXr([from.x, from.y, floor + 1.4]));
+      camera.setPosition(...gToXr([from.x, from.y, floor + DEFAULT_EYE_M]));
       const look = gToXr([target.x, target.y, floor + 1.2]);
       camera.lookAt(look[0], look[1], look[2]);
       note(work.measure("rute_pertama", () => placeMarkers(alignment, model.members[0].areaId, model.members[0].mapVersion)));
+      if (model.connectors.length) lookAhead();
       let last = performance.now();
       app.on("update", () => {
         if (session !== run || state.waitingForFloor) return;
@@ -1109,7 +1335,9 @@ export function createNavSession(opts: {
           note(placeMarkers(alignment, model.members[0].areaId, model.members[0].mapVersion));
         }
         const now = performance.now();
-        renderTick(run, now, Math.min(0.1, (now - last) / 1000));
+        const dt = Math.min(0.1, (now - last) / 1000);
+        advance(run, dt);
+        renderTick(run, now, dt);
         last = now;
       });
     },

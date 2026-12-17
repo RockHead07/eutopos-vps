@@ -199,3 +199,19 @@ test("log shows gate rejection and floor changes", () => {
   assert.deepEqual(formatLogEntry({ time, mode: "lantai", status: "Upper" }, T0),
     { atS: 0, tag: "lantai", text: "Upper", tone: "warn" });
 });
+
+test("pindah shows placement, duration and the next fix correction", () => {
+  const event = { time: new Date(T0).toISOString(), mode: "pindah", status: "Tangga Tengah" };
+  const line = formatLogEntry({ ...event, cara: "tombol", penempatan: "keep", durasiS: 38 }, T0);
+  assert.deepEqual(line, { atS: 0, tag: "pindah", text: "Tangga Tengah | tombol | keep | 38,0 s", tone: "ok" });
+  assert.deepEqual(formatLogEntry({ ...event, penempatan: "reset" }, T0),
+    { atS: 0, tag: "pindah", text: "Tangga Tengah | reset", tone: "warn" });
+  assert.match(formatLogEntry({ ...field[3], geserSetelahPindahM: 0.42 }, T0)!.text, /geser setelah pindah 0,42 m/);
+});
+
+test("tracking recovery shows its duration and displacement", () => {
+  const event = { time: new Date(T0).toISOString(), mode: "tracking", status: "tracking_pulih" };
+  assert.deepEqual(formatLogEntry({ ...event, putusS: 14, geserM: 0.12 }, T0),
+    { atS: 0, tag: "tracking", text: "tracking_pulih | putus 14,0 s | geser 0,12 m", tone: "warn" });
+  assert.equal(formatLogEntry({ ...event, status: "tracking_hilang" }, T0)!.text, "tracking_hilang");
+});

@@ -120,8 +120,10 @@ export default function NavPage() {
   const suggested = floors.find(f => f.floorId === nav?.suggestedFloorId);
   const truth = active?.targets.find(t => t.key === truthPoint)
     ?? (target && target.floorId === floorId ? target : active?.targets[0]);
-  const previewFrom = destination?.targets.find(item => item.name === previewFromName && item.key !== target?.key)
-    ?? destination?.targets.find(item => item.key !== target?.key);
+  const transfer = nav?.transfer;
+  const other = floors.find(f => f.floorId === transfer?.toFloorId);
+  const previewFrom = active?.targets.find(item => item.name === previewFromName && item.key !== target?.key)
+    ?? active?.targets.find(item => item.key !== target?.key);
   const phaseText = !target ? t("arNav.chooseTarget")
     : !nav || nav.phase === "checking" ? t("arNav.checking")
     : nav.phase === "unsupported" ? t("arNav.unsupported")
@@ -203,6 +205,20 @@ export default function NavPage() {
               <div className="mt-2 space-y-2">
                 <p>{t("arNav.youAreOn", { floor: active.label })}</p>
                 {nav?.waitingForFloor && <p role="status">{t("arNav.goToFloor", { floor: destination.label })}</p>}
+                {transfer && other && <>
+                  <p role="status" className="font-semibold">{transfer.kind === "elevator"
+                    ? t("arNav.takeLift", { name: transfer.name, floor: other.label })
+                    : t(transfer.up ? "arNav.goUp" : "arNav.goDown", { floor: other.label })}</p>
+                  <div className="flex flex-wrap gap-2">
+                    <Button className="h-auto min-h-11 whitespace-normal" onClick={() => chooseFloor(other.floorId)}>
+                      {t("arNav.imOnFloor", { floor: other.label })}
+                    </Button>
+                    <Button className="h-auto min-h-11 whitespace-normal" variant="secondary" onClick={() => sessionRef.current?.stayOnFloor()}>
+                      {t("arNav.stillOnFloor", { floor: active.label })}
+                    </Button>
+                  </div>
+                </>}
+                {!transfer && nav?.via && <p>{t("arNav.viaStairs", { name: nav.via.name })}</p>}
                 {suggested && <>
                   <p role="status">{t("arNav.otherFloor", { floor: suggested.label })}</p>
                   <div className="flex flex-wrap gap-2">
@@ -215,7 +231,7 @@ export default function NavPage() {
                   </div>
                 </>}
                 <div className="flex flex-wrap gap-2">
-                  {floors.filter(f => f !== active && f !== suggested).map(f => (
+                  {floors.filter(f => f !== active && f !== suggested && f !== other).map(f => (
                     <Button key={f.floorId} className="h-auto min-h-11 max-w-full whitespace-normal"
                       variant={nav?.waitingForFloor && f === destination ? "default" : "secondary"}
                       onClick={() => chooseFloor(f.floorId)}>
@@ -227,7 +243,7 @@ export default function NavPage() {
             )}
             <div className="mt-1 text-lg tabular-nums" role="status">
               {nav?.arrived ? t("arNav.arrived")
-                : nav?.distanceM != null ? t("arNav.distance", { m: nav.distanceM.toFixed(0) }) : ""}
+                : nav?.distanceM != null ? t("arNav.distance", { m: nav.distanceM.toFixed(nav.via ? 1 : 0) }) : ""}
             </div>
             <p className="mt-1 opacity-90">{nav?.note}</p>
             <p className="mt-1 text-xs opacity-70 tabular-nums">
@@ -261,7 +277,9 @@ export default function NavPage() {
                 {debugMessage && <p className="w-full text-xs opacity-90">{debugMessage}</p>}
               </div>
             )}
-            <div className="mt-2 flex gap-2">
+            <div className="mt-2 flex flex-wrap gap-2">
+              {previewEnabled && !nav?.waitingForFloor && !nav?.arrived && !transfer &&
+                <Button size="sm" onClick={() => sessionRef.current?.walk()}>{t("arNav.previewWalk")}</Button>}
               <Button size="sm" variant="secondary" onClick={() => sessionRef.current?.end()}>{t("arNav.end")}</Button>
               <Button size="sm" variant="secondary" onClick={() => sessionRef.current?.downloadLog()}>
                 {t("arNav.downloadLog")}

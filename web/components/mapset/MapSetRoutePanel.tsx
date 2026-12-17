@@ -30,9 +30,25 @@ export function MapSetRoutePanel({ start, floor, floors, target, result, pois, o
         </optgroup>)}
       </select>
       <Button size="sm" disabled={!target || !start} onClick={onTest}>{t("area.testRouteBtn")}</Button>
-      {result && <p role="status">{result.status === "ok" ? t("editor3d.mapset.routeLength", {
-        length: format(result.lengthM, 1), turns: format(Math.max(result.points.length - 2, 0)),
-      }) : result.status === "other_floor" ? t("editor3d.mapset.changeFloor") : t(`editor3d.mapset.route.${result.status}`)}</p>}
+      {result && <>
+        <p role="status">{result.status === "ok" ? t("editor3d.mapset.routeLength", {
+          length: format(result.lengthM, 1),
+          turns: format(result.legs
+            ? result.legs.reduce((sum, leg) => sum + (leg.kind === "walk" ? Math.max(leg.points.length - 2, 0) : 0), 0)
+            : Math.max(result.points.length - 2, 0)),
+        }) : result.status === "other_floor" ? t("editor3d.mapset.changeFloor") : t(`editor3d.mapset.route.${result.status}`)}</p>
+        {result.status === "ok" && result.legs && result.legs.length > 1 && (
+          <ul className="space-y-1 text-sm">
+            {result.legs.map((leg, index) => (
+              <li key={index}>
+                {leg.kind === "walk"
+                  ? `${floors.find(f => f.id === leg.floorId)?.name ?? leg.floorId}, ${format(leg.lengthM, 1)} m`
+                  : leg.connector.name}
+              </li>
+            ))}
+          </ul>
+        )}
+      </>}
     </div>
   </aside>;
 }

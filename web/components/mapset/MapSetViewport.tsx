@@ -39,7 +39,7 @@ type Props = {
   objects: SetObject[];
   floorZ: number;
   walkable: { grid: MapSetGrid; bits: Uint8Array; top: number } | null;
-  route?: { points: XY[]; start: Vec3; floorZ: number };
+  route?: { points: XY[]; start: Vec3; floorZ: number; walks?: XY[][]; rides?: Vec3[][] };
   focus?: Vec3;
   members: MemberView[];
   connectors: Connector[];
@@ -433,12 +433,20 @@ export function MapSetViewport(props: Props) {
       engine.on("update", () => {
         const route = current.current.route;
         if (route) {
-          const { start: [x, y], points } = route;
+          const { start: [x, y], points, walks, rides } = route;
           const z = route.floorZ + 0.05;
           engine.drawLine(point(x - 0.2, y, z), point(x + 0.2, y, z), pathColor, false);
           engine.drawLine(point(x, y - 0.2, z), point(x, y + 0.2, z), pathColor, false);
-          for (let i = 1; i < points.length; i++) {
-            engine.drawLine(point(...points[i - 1], z), point(...points[i], z), pathColor, false);
+          for (const leg of walks ?? [points]) {
+            for (let i = 1; i < leg.length; i++) {
+              engine.drawLine(point(...leg[i - 1], z), point(...leg[i], z), pathColor, false);
+            }
+          }
+          for (const ride of rides ?? []) {
+            for (let i = 1; i < ride.length; i++) {
+              const a = ride[i - 1], b = ride[i];
+              engine.drawLine(point(a[0], a[1], a[2] + 0.05), point(b[0], b[1], b[2] + 0.05), pathColor, false);
+            }
           }
         }
         if (dragging?.selection.kind === "connector") {

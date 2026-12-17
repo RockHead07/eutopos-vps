@@ -112,9 +112,16 @@ export function formatLogEntry(entry: LogEntryLike, t0Ms: number): LogLine | nul
       text,
     ];
     if (network !== null && network > SLOW_NETWORK_S) parts.push("jaringan lambat");
+    const shift = num(entry.geserSetelahPindahM);
+    if (shift !== null) parts.push(`geser setelah pindah ${comma(shift, 2)} m`);
     return { atS, tag: mode, text: parts.join(" | "), tone: TONE[verdict] };
   }
   switch (mode) {
+    case "pindah": {
+      const placement = str(entry.penempatan), duration = num(entry.durasiS);
+      const parts = [status, str(entry.cara), placement, duration === null ? null : formatSeconds(duration)];
+      return { atS, tag: mode, text: parts.filter(Boolean).join(" | "), tone: placement === "reset" ? "warn" : "ok" };
+    }
     case "lantai":
       return { atS, tag: "lantai", text: status, tone: "warn" };
     case "sesi":
@@ -145,8 +152,11 @@ export function formatLogEntry(entry: LogEntryLike, t0Ms: number): LogLine | nul
       const frame = frameMs !== null ? `${frameMs} ms` : status || "-";
       return { atS, tag: "macet", text: `${frame} | ${work.join(", ") || "tanpa kerja JS lambat (render/GPU)"}`, tone: "bad" };
     }
-    case "tracking":
-      return { atS, tag: "tracking", text: status, tone: "warn" };
+    case "tracking": {
+      const lost = num(entry.putusS), moved = num(entry.geserM);
+      const parts = [status, lost === null ? null : `putus ${formatSeconds(lost)}`, moved === null ? null : `geser ${comma(moved, 2)} m`];
+      return { atS, tag: "tracking", text: parts.filter(Boolean).join(" | "), tone: "warn" };
+    }
     case "aset":
       return { atS, tag: "aset", text: status, tone: "warn" };
     case "gaya":

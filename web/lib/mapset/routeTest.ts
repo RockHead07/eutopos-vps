@@ -1,9 +1,11 @@
 import type { XY } from "../api.ts";
-import type { NavFloor, NavModel } from "../navcore/navModel.ts";
+import { floorsConnected, planItinerary, type Itinerary, type RouteFloor, type WalkLeg } from "../navcore/itinerary.ts";
+import type { NavConnector, NavFloor, NavModel } from "../navcore/navModel.ts";
 import { planRoute } from "../navcore/route.ts";
+import { resolvePoints, type Connector, type Heights } from "./connector.ts";
 import type { Vec3 } from "./pose.ts";
 
-export type RouteTest = { status: "ok"; points: XY[]; lengthM: number; floorZ: number }
+export type RouteTest = { status: "ok"; points: XY[]; lengthM: number; floorZ: number; legs?: Itinerary["legs"] }
   | { status: "unreachable" | "no_floor" | "other_floor" | "unsaved_pose" };
 
 export function routeFloor(model: NavModel, areaId: string): NavFloor | null {
@@ -20,11 +22,53 @@ export function testRoute(model: NavModel, start: { areaId: string; point: Vec3 
   return route ? { status: "ok", ...route, floorZ: floor.floorZ } : { status: "unreachable" };
 }
 
-// Gunakan grid hasil pekerja saat ini, termasuk ketika klik awal berada di tambalan.
-export function draftRoute(grid: NonNullable<NavFloor["grid"]> | null, floorZ: number, floorId: string,
-  start: XY, goal: { floor_id: string; x: number; y: number }): RouteTest {
-  if (goal.floor_id !== floorId) return { status: "other_floor" };
-  if (!grid) return { status: "no_floor" };
-  const route = planRoute(grid, start, [goal.x, goal.y]);
-  return route ? { status: "ok", ...route, floorZ } : { status: "unreachable" };
+// Ubah penghubung draf menjadi NavConnector dengan tinggi terisi; lewati bila ada tinggi lantai yang belum diketahui.
+export function draftConnectors(connectors: readonly Connector[], heights: Heights): NavConnector[] {
+  const out: NavConnector[] = [];
+  for (const connector of connectors) {
+    const resolved = resolvePoints(connector, heights);
+    if (!resolved) continue;
+    out.push({
+      id: connector.id,
+      name: connector.name,
+      kind: connector.kind,
+      points: connector.points.map((point, index) => ({
+        floorId: point.floor_id,
+        x: resolved[index][0],
+        y: resolved[index][1],
+        z: resolved[index][2],
+      })),
+    });
+  }
+  return out;
+}
+
+// Gunakan grid hasil pekerja saat ini di semua lantai, lewat perencana lintas lantai yang sama dengan /nav/.
+export function draftRoute(
+  floors: readonly RouteFloor[],
+  connectors: readonly NavConnector[],
+  floorZ: number,
+  floorId: string,
+  start: XY,
+  goal: { floor_id: string; x: number; y: number },
+): RouteTest {
+  const across = goal.floor_id !== floorId;
+  if (across && !floorsConnected(connectors, floorId, goal.floor_id)) return { status: "other_floor" };
+  const startGrid = floors.find(f => f.floorId === floorId)?.grid ?? null;
+  const goalGrid = floors.find(f => f.floorId === goal.floor_id)?.grid ?? null;
+  if (!startGrid || !goalGrid) return { status: "no_floor" };
+  const trip = planItinerary(
+    floors,
+    connectors,
+    { floorId, point: start },
+    { floorId: goal.floor_id, point: [goal.x, goal.y] },
+  );
+  if (!trip) {
+    if (across && floors.some(f => f.grid === null && floorsConnected(connectors, floorId, f.floorId))) {
+      return { status: "no_floor" };
+    }
+    return { status: across ? "other_floor" : "unreachable" };
+  }
+  const activeWalk = trip.legs.find((leg): leg is WalkLeg => leg.kind === "walk" && leg.floorId === floorId);
+  return { status: "ok", points: activeWalk?.points ?? [], lengthM: trip.lengthM, floorZ, legs: trip.legs };
 }

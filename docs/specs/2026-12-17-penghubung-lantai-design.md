@@ -1,6 +1,6 @@
 # Penghubung lantai dan panah di tangga (desain 2 dari 2)
 
-Tanggal: 17 Desember 2026. Status: disetujui pemilik repo. Tahap 1 terpasang lewat PR #160, tahap 2 dan 3 belum. Dasar: `main` `a660b65`.
+Tanggal: 17 Desember 2026. Status: disetujui pemilik repo. Tahap 1 lewat PR #160, tahap 2 lewat PR #162, tahap 3 ditunda. Dasar: `main` `a660b65`.
 Rencana: `docs/plans/2026-12-17-penghubung-1-server-editor.md`, `-2-rute-antar-lantai.md`, dan `-3-panah-tangga.md`.
 Diubah 17 Desember setelah diputar ulang dengan putusnya pelacakan: gangguan di tangga dan tiba otomatis (bagian 9), kriteria 4 dan 6
 (bagian 11), dan persiapan tanpa meteran (bagian 12).

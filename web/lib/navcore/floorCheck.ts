@@ -46,3 +46,7 @@ export function floorFields(model: NavModel, floorId: string, check: FloorCheck)
   if (check.comparing) fields.push(["compare_floors", "true"]);
   return fields;
 }
+
+export function settledFloorCheck(): FloorCheck {
+  return { ...startFloorCheck(), comparing: false };
+}
