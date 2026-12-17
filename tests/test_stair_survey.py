@@ -612,3 +612,90 @@ def test_recover_and_loop(building, tmp_path, monkeypatch):
     with Session(building.engine) as s:
         assert s.get(db.StairSurvey, first_id).status == "failed"
         assert s.get(db.StairSurvey, second_id).status == "done"
+
+
+def test_vertical_pitch_frames_do_not_crash(building, tmp_path):
+    _setup_two_floors(building)
+    _clear_applied_poses(building.engine, 3)
+    job = _add_job(building.engine, "origin", "failed")
+    pts = _stair_walk_points(cap_pose_in_m=IDENTITY)
+    folder = _write_scan(tmp_path, "origin", job.id, pts)
+    # Putar kamera menghadap lurus ke bawah (+Z Unity -> -Y Unity) supaya heading_deg None.
+    down_quat = [math.sqrt(0.5), 0.0, 0.0, math.sqrt(0.5)]
+    lines = []
+    for line in (folder / "capture" / "frames.jsonl").read_text(encoding="utf-8").splitlines():
+        rec = json.loads(line)
+        rec["rotation_xyzw"] = down_quat
+        lines.append(json.dumps(rec))
+    (folder / "capture" / "frames.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    loader = _loader_for_maps(
+        building.engine, {"origin": IDENTITY, "member": None, "third": TRUE_B_POSE.inverse()}
+    )
+    row = _queue_and_run(building.engine, [job.id], loader=loader)
+    assert row.status == "failed"
+    assert row.error == "no_usable_scan"
+    assert row.summary["scans"][0]["status"] == "floor_not_recognized"
+
+
+def test_two_agreeing_scans_share_loaded_localizer(building, tmp_path):
+    _setup_two_floors(building)
+    _clear_applied_poses(building.engine, 3)
+    j1 = _add_job(building.engine, "origin", "done")
+    j2 = _add_job(building.engine, "origin", "done")
+    _write_scan(tmp_path, "origin", j1.id, _stair_walk_points(cap_pose_in_m=IDENTITY))
+    _write_scan(
+        tmp_path,
+        "origin",
+        j2.id,
+        _stair_walk_points(cap_pose_in_m=Pose4(0.15, -0.05, 0.02, 1.5)),
+    )
+
+    loads: dict[str, int] = {}
+    with Session(building.engine) as s:
+        path_to_area = {
+            Path(v.path).resolve(): v.area_id
+            for v in s.exec(select(db.MapVersion).where(db.MapVersion.status == "published"))
+        }
+    cap2 = Pose4(0.15, -0.05, 0.02, 1.5)
+    b2 = Pose4(
+        TRUE_B_POSE.tx + 0.2, TRUE_B_POSE.ty, TRUE_B_POSE.tz + 0.05, TRUE_B_POSE.yaw_deg + 1.0
+    )
+
+    class TwoScanLocalizer:
+        def __init__(self, area):
+            self.area = area
+            self._rel = None
+
+        def global_scores(self, descs):
+            return np.ones(len(descs))
+
+        def localize_features(self, frame):
+            if self.area == "member":
+                return FakeLocalizer(None).localize_features(frame)
+            is_second = (
+                abs(frame.center_g[2] - 5.48) < 0.015 or abs(frame.center_g[2] - 1.48) < 0.015
+            )
+            if self.area == "origin":
+                rel = cap2 if is_second else IDENTITY
+            else:
+                rel = b2.inverse().compose(cap2) if is_second else TRUE_B_POSE.inverse()
+            self._rel = rel
+            return FakeLocalizer(rel).localize_features(frame)
+
+        def to_building(self, frame):
+            return FakeLocalizer(self._rel).to_building(frame)
+
+    def loader(path: Path, **kwargs):
+        area = path_to_area[Path(path).resolve()]
+        loads[area] = loads.get(area, 0) + 1
+        return TwoScanLocalizer(area)
+
+    row = _queue_and_run(building.engine, [j1.id, j2.id], loader=loader)
+    assert row.status == "done"
+    assert row.result_pose_id is not None
+    assert "single_scan" not in row.summary["warnings"]
+    assert len(row.summary["scans"]) == 2
+    assert all(s["status"] == "ok" and s["offset"] is not None for s in row.summary["scans"])
+    # Tiap peta dimuat paling banyak sekali walau ada 2 pemindaian.
+    assert loads == {"origin": 1, "member": 1, "third": 1}

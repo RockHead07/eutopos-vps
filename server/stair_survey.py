@@ -154,7 +154,7 @@ def read_capture(map_dir: Path, *, max_kp: int, resize: int, global_resize: int)
     indexed.sort(
         key=lambda item: (
             not _finite(item[1].get("t_ns")),
-            float(item[1]["t_ns"]) if _finite(item[1].get("t_ns")) else 0.0,
+            item[1]["t_ns"] if _finite(item[1].get("t_ns")) else 0,
             item[0],
         )
     )
@@ -347,19 +347,17 @@ def _gap_between_levels(z_prev: float, z_curr: float, upper: float, lower: float
     return not both_upper and not both_lower
 
 
-def _match_floor_map(
+def _match_frames_with_loc(
     engine,
     survey_id: int,
-    fmap: _FloorMap,
+    loc,
     frames: list[MapFrame],
     count: int,
     completed_ref: list[int],
     total: int,
-    loader,
 ) -> tuple[list[FramePair], Registration]:
     if not frames or count <= 0:
         return [], register_pairs([])
-    loc = loader(fmap.path, align_source=alignment.DbAlign(engine, fmap.version_id).get)
     scores = loc.global_scores(np.stack([frame.global_desc for frame in frames]))
     order = np.argsort(-scores, kind="stable")[:count]
     pairs: list[FramePair] = []
@@ -371,15 +369,50 @@ def _match_floor_map(
     return pairs, register_pairs(pairs)
 
 
+def _match_floor_maps(
+    engine,
+    survey_id: int,
+    floor_maps: list[_FloorMap],
+    scans: list[_PreparedScan],
+    *,
+    side: str,
+    k: int,
+    completed_ref: list[int],
+    total: int,
+    loader,
+) -> None:
+    # Muat lokalizer sekali per peta lalu lepas sebelum peta berikutnya agar hemat GPU/RAM.
+    for fmap in floor_maps:
+        work = [
+            (item, item.upper_frames if side == "upper" else item.lower_frames) for item in scans
+        ]
+        if not any(min(k, len(frames)) > 0 for _, frames in work):
+            continue
+        loc = loader(fmap.path, align_source=alignment.DbAlign(engine, fmap.version_id).get)
+        try:
+            for item, frames in work:
+                count = min(k, len(frames))
+                target_dict = item.upper_results if side == "upper" else item.lower_results
+                target_dict[fmap.entry_id] = _match_frames_with_loc(
+                    engine, survey_id, loc, frames, count, completed_ref, total
+                )
+        finally:
+            del loc
+
+
 def _pick_best_map(
     candidates: list[_FloorMap],
     scans: list[_PreparedScan],
     *,
     side: str,
 ) -> _FloorMap:
+    empty = register_pairs([])
+
     def score(fmap: _FloorMap) -> tuple[int, int, int]:
         results = [
-            (s.upper_results if side == "upper" else s.lower_results)[fmap.entry_id][1]
+            (s.upper_results if side == "upper" else s.lower_results).get(
+                fmap.entry_id, ([], empty)
+            )[1]
             for s in scans
         ]
         passed_inliers = sum(len(r.inlier_names) for r in results if r.passed)
@@ -669,31 +702,28 @@ def run_survey(engine, survey_id: int, *, loader=active_map.load_localizer, k: i
     try:
         if total_steps > 0:
             with gpu_lock(engine):
-                for item in prepared:
-                    u_count = min(k, len(item.upper_frames))
-                    for fmap in upper_maps:
-                        item.upper_results[fmap.entry_id] = _match_floor_map(
-                            engine,
-                            survey_id,
-                            fmap,
-                            item.upper_frames,
-                            u_count,
-                            completed,
-                            total_steps,
-                            loader,
-                        )
-                    l_count = min(k, len(item.lower_frames))
-                    for fmap in lower_maps:
-                        item.lower_results[fmap.entry_id] = _match_floor_map(
-                            engine,
-                            survey_id,
-                            fmap,
-                            item.lower_frames,
-                            l_count,
-                            completed,
-                            total_steps,
-                            loader,
-                        )
+                _match_floor_maps(
+                    engine,
+                    survey_id,
+                    upper_maps,
+                    prepared,
+                    side="upper",
+                    k=k,
+                    completed_ref=completed,
+                    total=total_steps,
+                    loader=loader,
+                )
+                _match_floor_maps(
+                    engine,
+                    survey_id,
+                    lower_maps,
+                    prepared,
+                    side="lower",
+                    k=k,
+                    completed_ref=completed,
+                    total=total_steps,
+                    loader=loader,
+                )
     except FileNotFoundError:
         _finish(engine, survey_id, error="map_unavailable")
         return
