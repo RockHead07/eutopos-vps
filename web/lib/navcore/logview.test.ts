@@ -208,3 +208,10 @@ test("pindah shows placement, duration and the next fix correction", () => {
     { atS: 0, tag: "pindah", text: "Tangga Tengah | reset", tone: "warn" });
   assert.match(formatLogEntry({ ...field[3], geserSetelahPindahM: 0.42 }, T0)!.text, /geser setelah pindah 0,42 m/);
 });
+
+test("tracking recovery shows its duration and displacement", () => {
+  const event = { time: new Date(T0).toISOString(), mode: "tracking", status: "tracking_pulih" };
+  assert.deepEqual(formatLogEntry({ ...event, putusS: 14, geserM: 0.12 }, T0),
+    { atS: 0, tag: "tracking", text: "tracking_pulih | putus 14,0 s | geser 0,12 m", tone: "warn" });
+  assert.equal(formatLogEntry({ ...event, status: "tracking_hilang" }, T0)!.text, "tracking_hilang");
+});

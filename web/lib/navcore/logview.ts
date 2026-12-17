@@ -152,8 +152,11 @@ export function formatLogEntry(entry: LogEntryLike, t0Ms: number): LogLine | nul
       const frame = frameMs !== null ? `${frameMs} ms` : status || "-";
       return { atS, tag: "macet", text: `${frame} | ${work.join(", ") || "tanpa kerja JS lambat (render/GPU)"}`, tone: "bad" };
     }
-    case "tracking":
-      return { atS, tag: "tracking", text: status, tone: "warn" };
+    case "tracking": {
+      const lost = num(entry.putusS), moved = num(entry.geserM);
+      const parts = [status, lost === null ? null : `putus ${formatSeconds(lost)}`, moved === null ? null : `geser ${comma(moved, 2)} m`];
+      return { atS, tag: "tracking", text: parts.filter(Boolean).join(" | "), tone: "warn" };
+    }
     case "aset":
       return { atS, tag: "aset", text: status, tone: "warn" };
     case "gaya":

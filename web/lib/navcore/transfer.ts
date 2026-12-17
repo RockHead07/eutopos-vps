@@ -24,3 +24,25 @@ export function placeOnFloor(input: {
   if (horizontal(user, stop) <= KEEP_M) return { kind: "keep", shiftM: [0, 0, dz] };
   return { kind: "snap", shiftM: [stop[0] - user[0], stop[1] - user[1], dz] };
 }
+
+// Catatan putusnya pelacakan selama pindah lantai. Posisi di ruang sesi, null bila HP hanya menebak.
+export type TrackingWatch = { last: Vec3 | null; lostAtMs: number | null; losses: number };
+export type TrackingEvent = { kind: "lost" } | { kind: "recovered"; lostS: number; movedM: number | null };
+export const startTrackingWatch = (): TrackingWatch => ({ last: null, lostAtMs: null, losses: 0 });
+
+export function watchTracking(
+  watch: TrackingWatch, position: Vec3 | null, nowMs: number,
+): { watch: TrackingWatch; event: TrackingEvent | null } {
+  if (!position) {
+    if (watch.lostAtMs !== null) return { watch, event: null };
+    return { watch: { ...watch, lostAtMs: nowMs, losses: watch.losses + 1 }, event: { kind: "lost" } };
+  }
+  const { last, lostAtMs } = watch;
+  return {
+    watch: { ...watch, last: position, lostAtMs: null },
+    event: lostAtMs === null ? null : {
+      kind: "recovered", lostS: (nowMs - lostAtMs) / 1000,
+      movedM: last && Math.hypot(position[0] - last[0], position[1] - last[1], position[2] - last[2]),
+    },
+  };
+}

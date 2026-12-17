@@ -20,7 +20,9 @@ import { gateAfterQuality, gateNote, hintAreaId, memberOf, type FixOrigin } from
 import { floorFields, nextFloorCheck, startFloorCheck, settledFloorCheck, suggestedFloor, type FloorEvent } from "@/lib/navcore/floorCheck";
 import { memberPoseToXr, type NavModel, type NavTarget } from "@/lib/navcore/navModel";
 import { floorsConnected, planItinerary, type RideLeg } from "@/lib/navcore/itinerary";
-import { DEFAULT_EYE_M, leftStop, placeOnFloor, reachedStop } from "@/lib/navcore/transfer";
+import {
+  DEFAULT_EYE_M, leftStop, placeOnFloor, reachedStop, startTrackingWatch, watchTracking, type TrackingWatch,
+} from "@/lib/navcore/transfer";
 import { planRoute, type Route, type WalkGrid } from "@/lib/navcore/route";
 import { parseRouteStyle, resolveStyleName, styleAssetUrl } from "@/lib/navcore/routeStyle";
 import { createChevronLayer, type ChevronLayer } from "./chevrons";
@@ -203,7 +205,7 @@ export function createNavSession(opts: {
     !floorsConnected(model.connectors, active.floorId, target.floorId);
   let ride: RideLeg | null = null;
   let remainingAfterWalk = 0;
-  let crossing: { ride: RideLeg; start: number; tracked: boolean } | null = null;
+  let crossing: { ride: RideLeg; start: number; tracked: boolean; watch: TrackingWatch } | null = null;
   let placed: Alignment | null = null;
   let previewing = false;
   let walking: Vec3[] = [];
@@ -484,7 +486,8 @@ export function createNavSession(opts: {
     pin.place(gToXr([...goal, floor + POI_PIN.tipHeightM]), name);
     occlusion.setEnabled(true);
     if (!grid) return "Lokalisasi diterima. Grid walkable rusak, hanya pin yang tampil.";
-    markers.nav = { grid, goal, floor, route, planAt: route ? route.points[0] : null };
+    // Rute yang gagal juga mencatat posisinya, supaya dicari lagi tiap 1 m dan bukan tiap frame.
+    markers.nav = { grid, goal, floor, route, planAt: route ? route.points[0] : user };
     if (!route) {
       hideChevrons(markers);
       return `Lokalisasi diterima. Rute ke ${target.name} tidak ditemukan di grid walkable.`;
@@ -495,7 +498,7 @@ export function createNavSession(opts: {
   }
 
   function enterTransfer(run: Run, leg: RideLeg, now: number) {
-    crossing = { ride: leg, start: now, tracked: true };
+    crossing = { ride: leg, start: now, tracked: true, watch: startTrackingWatch() };
     run.epoch++;
     run.batch = [];
     run.blend = null;
@@ -632,6 +635,17 @@ export function createNavSession(opts: {
     emit({ suggestedFloorId: null, note: `Tracking berubah (${reason}). Melokalisasi ulang.`, distanceM: null, arrived: false });
   }
 
+  // Tiap putus dan pulih dicatat, supaya uji lapangan memberi tahu seberapa sering dan seberapa jauh posisi bergeser.
+  function watchCrossing(run: Run, pose: ViewerPose | null, now: number) {
+    if (!crossing) return;
+    const { watch, event } = watchTracking(crossing.watch, pose && !pose.emulated ? pose.position : null, now);
+    crossing.watch = watch;
+    if (event?.kind === "lost") trackingBreak(run, "tracking_hilang");
+    else if (event) {
+      record({ time: new Date().toISOString(), mode: "tracking", status: "tracking_pulih", putusS: event.lostS, geserM: event.movedM });
+    }
+  }
+
   function resumeHere(run: Run, relocalize: boolean) {
     crossing = null;
     walking = [];
@@ -681,7 +695,7 @@ export function createNavSession(opts: {
       note: "", distanceM: null, arrived: false, inliers: null, latencyMs: null });
     if (run && trip) {
       record({ time: new Date().toISOString(), mode: "pindah", status: trip.ride.connector.name, floorId,
-        cara: "tombol", penempatan: placement.kind, durasiS: (performance.now() - trip.start) / 1000,
+        cara: "tombol", penempatan: placement.kind, durasiS: (performance.now() - trip.start) / 1000, putus: trip.watch.losses,
         proposed: alignment, pose });
     } else if (run) record({ time: new Date().toISOString(), mode: "lantai", status: floor.label, floorId });
     loadFloor();
@@ -1033,10 +1047,10 @@ export function createNavSession(opts: {
     const dtS = Math.min(0.1, frameMs / 1000);
     run.lastFrameMs = now;
     const pose = currentPose();
-    if (crossing?.tracked && (!pose || pose.emulated)) trackingBreak(run, "tracking_hilang");
+    watchCrossing(run, pose, now);
     renderTick(run, now, dtS);
     if (crossing || state.waitingForFloor) {
-      if (crossing?.tracked && (!pose || pose.emulated)) trackingBreak(run, "tracking_hilang");
+      watchCrossing(run, pose, now);
       return;
     }
     if (screenLoggedFor !== run) {
