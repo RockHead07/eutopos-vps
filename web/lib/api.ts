@@ -1,4 +1,5 @@
 import type { Building } from "./buildings";
+import type { Connector } from "./mapset/connector";
 import type { Content, Op } from "./mapset/content";
 import type { Pose4, Vec3 } from "./mapset/pose";
 import type { GridGeom, NavObjectData, NavParams } from "./navbake/types";
@@ -711,7 +712,7 @@ export type MapSetDetail = {
 };
 export type MapSetSummary = { id: number; slug: string; name: string; origin_area_id: string; entry_count: number };
 export type MapSetGrid = Pick<WalkableData, "cell_m" | "origin" | "width" | "height" | "bits">;
-export type MapSetNav = { skipped: { area_id: string; label: string; reason: string }[] } & Record<string, unknown>;
+export type MapSetNav = { connectors?: Connector[]; stair_guidance?: "text" | "arrows"; skipped: { area_id: string; label: string; reason: string }[] } & Record<string, unknown>;
 export type MapSetAssets = {
   map_version_id: number | null;
   mesh: { available: boolean; sha256: string | null };
@@ -897,6 +898,7 @@ export type ImportReport = {
   skipped: { name: string; reason: string }[];
 };
 export type ContentData = Content & {
+  stair_guidance: "text" | "arrows";
   managed: boolean; params: NavParams; members: ContentMember[]; publications: Publication[];
   setup: null | {
     floors: { name: string; entry_ids: number[]; floor_z: number }[]; unplaced: number[];
@@ -906,6 +908,7 @@ export type ContentData = Content & {
 export type SetupFloor = { id: string; name: string; order_index: number; entry_ids: number[] };
 export type Assignment = { op: "assign"; entry_id: number; floor_id: string | null; import_content: boolean };
 export type ContentIssue = {
+  connector_id?: string; slope_deg?: number;
   kind: string; floor_id: string | null; other_floor_id?: string; area_id?: string; reason?: string; target_id?: string;
   name?: string; distance_m?: number; x?: number; y?: number; area_m2?: number;
 };

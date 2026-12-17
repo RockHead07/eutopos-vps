@@ -3,7 +3,8 @@ import test from "node:test";
 import type { ContentData, FloorInput, MapSetEntry, MapSetNav, NavGrid } from "../api.ts";
 import { modelFromNavV2 } from "../navcore/navModel.ts";
 import { encodeBits } from "../walkable.ts";
-import { differsFromPublication, mapSetProblems } from "./problems.ts";
+import { newConnector } from "./connector.ts";
+import { connectorChanges, differsFromPublication, mapSetProblems } from "./problems.ts";
 
 test("mapSetProblems orders skipped, global and floor issues with actionable focus", () => {
   const entries = ["a", "b", "c"].map((area_id, i) =>
@@ -54,4 +55,21 @@ test("differsFromPublication detects revision change, missing bake/nav, and area
   assert.equal(differsFromPublication(base, sameInputs, null), true);
   assert.equal(differsFromPublication({ ...base, revision: 5 }, sameInputs, nav), true);
   assert.equal(differsFromPublication({ ...base, publications: [] }, sameInputs, nav), true);
+});
+
+test("connectorChanges counts edits but ignores resolved stop elevations", () => {
+  const c = newConnector("a", "T", "stairs",
+    { floor_id: "a", x: 0, y: 0, z: null }, { floor_id: "b", x: 10, y: 0, z: null },
+    new Map([["a", 0], ["b", 4]]));
+  const published = structuredClone(c);
+  published.points[0].z = 0;
+  published.points[3].z = 4;
+  const nav = { connectors: [published, { ...published, id: "removed" }] };
+  assert.deepEqual(connectorChanges({ connectors: [c, { ...c, id: "new" }] }, nav),
+    { added: 1, changed: 0, removed: 1 });
+  for (const edit of [{ name: "B" }, { kind: "elevator" as const },
+    { points: c.points.map((p, i) => i === 1 ? { ...p, z: 1 } : p) }]) {
+    assert.deepEqual(connectorChanges({ connectors: [{ ...c, ...edit }] }, nav),
+      { added: 0, changed: 1, removed: 1 });
+  }
 });
