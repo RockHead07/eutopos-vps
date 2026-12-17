@@ -153,6 +153,11 @@ export const id: Record<TranslationKey, string> = {
   "editor3d.mapset.readOnly": "Tampilan baca saja",
 
   // Inspector MapSet
+  "editor3d.mapset.floorLater": "Tentukan nanti",
+  "editor3d.mapset.aloneOnFloor": "Peta pertama di lantai ini. Isi posisi dan tingginya di bagian Pose. Untuk mengganti versi, keluarkan peta ini, terbitkan versi barunya, lalu tambahkan lagi.",
+  "editor3d.mapset.proposalOtherFloor": "Usulan ini dihitung terhadap lantai lain, jadi tidak bisa diterapkan.",
+  "editor3d.mapset.registration.no_same_floor_target": "Tidak ada peta lain di lantai ini untuk dijadikan acuan",
+  "editor3d.mapset.issueFloorHeight": "Tingginya kurang dari 2 m dari {floor}. Periksa pose petanya.",
   "editor3d.mapset.addMember": "Tambah anggota",
   "editor3d.mapset.memberArea": "Area anggota",
   "editor3d.mapset.memberLabel": "Label anggota",

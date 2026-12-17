@@ -59,6 +59,9 @@ export function Issues({ data, issues, inputs, focus }: {
       case "target_disconnected": return t("editor3d.mapset.issueDisconnected", { name });
       case "island": return t("editor3d.mapset.issueIsland", { area: number(i.area_m2!, 1), label });
       case "no_walkable": return t("editor3d.mapset.noWalk");
+      case "floor_height_conflict": return t("editor3d.mapset.issueFloorHeight", {
+        floor: data.floors.find(f => f.id === i.other_floor_id)?.name ?? i.other_floor_id ?? "",
+      });
       case "empty_floor": return t("editor3d.mapset.emptyFloor");
       case "member_unplaced": return name + " · " + t("editor3d.mapset.unplaced");
       case "member_skipped": return t("editor3d.mapset.issueSkipped", {

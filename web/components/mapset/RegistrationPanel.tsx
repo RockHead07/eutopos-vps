@@ -2,7 +2,7 @@ import type { FormEvent } from "react";
 import { Button } from "@/components/ui/button";
 import type { MapSetEntry, Registration, Version } from "@/lib/api";
 import { useFormatNumber, useT } from "@/lib/i18n";
-import { originNeedsAcknowledge, registrationMatchesProposal, registrationMessage, versionChoices } from "@/lib/mapset/status";
+import { originNeedsAcknowledge, proposalFromOtherFloor, registrationMatchesProposal, registrationMessage, versionChoices } from "@/lib/mapset/status";
 
 export function VersionActions({ entry, versions, disabled, onChoose }: {
   entry: MapSetEntry; versions: Version[]; disabled: boolean; onChoose(id: number): void;
@@ -40,8 +40,8 @@ export function VersionActions({ entry, versions, disabled, onChoose }: {
   </div>;
 }
 
-export function RegistrationPanel({ entry, registration, error, canApply, onApply }: {
-  entry?: MapSetEntry; registration: Registration | null; error: string | null; canApply: boolean; onApply(): void;
+export function RegistrationPanel({ entries, entry, registration, error, canApply, onApply }: {
+  entries: MapSetEntry[]; entry?: MapSetEntry; registration: Registration | null; error: string | null; canApply: boolean; onApply(): void;
 }) {
   const t = useT();
   const number = useFormatNumber();
@@ -74,8 +74,10 @@ export function RegistrationPanel({ entry, registration, error, canApply, onAppl
         {area_id} · {freshness !== "ok" ? t(`editor3d.mapset.freshness.${freshness}`) : t("editor3d.mapset.poseStatus.saved")}
       </li>)}
     </ul>}
-    {canApply && registrationMatchesProposal(entry, registration) && <div>
-      <Button size="sm" onClick={onApply}>{t("editor3d.mapset.applyProposal")}</Button>
-    </div>}
+    {proposalFromOtherFloor(entry, entries)
+      ? <p>{t("editor3d.mapset.proposalOtherFloor")}</p>
+      : canApply && registrationMatchesProposal(entry, registration) && <div>
+        <Button size="sm" onClick={onApply}>{t("editor3d.mapset.applyProposal")}</Button>
+      </div>}
   </div>;
 }

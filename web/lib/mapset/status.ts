@@ -21,6 +21,7 @@ export function registrationMessage(error: string | null): TranslationKey | null
     case null: return null;
     case "no_overlap":
     case "no_ready_target":
+    case "no_same_floor_target":
     case "too_few_inliers":
     case "spread_too_small":
     case "residual_too_large":
@@ -52,8 +53,23 @@ export function readyAfterRemoval(versions: Version[], areaId: string): number[]
   return versionChoices(versions, areaId).filter((v) => v.status === "ready").map((v) => v.version);
 }
 
+export function aloneOnFloor(entry: MapSetEntry, entries: MapSetEntry[]): boolean {
+  return entry.floor_id != null && !entries.some(e => e.id !== entry.id && e.floor_id === entry.floor_id);
+}
+
+export function proposalFromOtherFloor(entry: MapSetEntry, entries: MapSetEntry[]): boolean {
+  const reference = entry.proposed?.stats.reference_entry_id;
+  const floor = entries.find(e => e.id === reference)?.floor_id;
+  return entry.floor_id != null && floor != null && entry.floor_id !== floor;
+}
+
+export function canSavePose(entry: MapSetEntry, dirty: boolean, alone: boolean): boolean {
+  const stale = entry.freshness === "alignment_changed" || entry.freshness === "reference_changed";
+  return !entry.is_origin && (dirty || (alone && !!entry.applied && stale));
+}
+
 export function affectedEntries(entries: MapSetEntry[]): number[] {
-  return entries.filter((entry) => !entry.is_origin &&
+  return entries.filter((entry) => !entry.is_origin && !aloneOnFloor(entry, entries) &&
     ["reference_changed", "alignment_changed", "version_changed"].includes(entry.freshness)).map((entry) => entry.id);
 }
 

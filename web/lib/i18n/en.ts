@@ -149,6 +149,11 @@ export const en = {
   "editor3d.mapset.readOnly": "Read-only view",
 
   // Inspector MapSet
+  "editor3d.mapset.floorLater": "Decide later",
+  "editor3d.mapset.aloneOnFloor": "First map on this floor. Set its position and height under Pose. To change its version, remove this map, publish the new version, then add it again.",
+  "editor3d.mapset.proposalOtherFloor": "This proposal was computed against another floor, so it cannot be applied.",
+  "editor3d.mapset.registration.no_same_floor_target": "No other map on this floor to register against",
+  "editor3d.mapset.issueFloorHeight": "Less than 2 m above {floor}. Check the pose of its map.",
   "editor3d.mapset.addMember": "Add member",
   "editor3d.mapset.memberArea": "Member area",
   "editor3d.mapset.memberLabel": "Member label",
