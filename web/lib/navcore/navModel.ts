@@ -69,7 +69,7 @@ export function modelFromNavV2(raw: unknown): NavModel {
     pose: { tx: m.pose.tx, ty: m.pose.ty, tz: m.pose.tz, yawDeg: m.pose.yaw_deg },
     occluderUrl: m.occluder === true ? `/v2/occluder.bin?area_id=${encodeURIComponent(m.area_id)}` : null,
   }));
-  const floors = data.floors.map(f => readFloor(f, members));
+  const floors = data.floors.filter(f => f.area_ids.length > 0).map(f => readFloor(f, members));
   const issues = [...(data.issues ?? []), ...data.floors.flatMap(f =>
     (f.issues ?? []).map(issue => ({ ...issue, floor_id: f.floor_id })))];
   return { version: 2, mapSetRevision: data.map_set_revision, floors, members, issues };

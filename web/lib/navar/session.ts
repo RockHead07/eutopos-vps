@@ -16,7 +16,8 @@ import {
   type GuardResult, type JumpGuard, type Quality,
 } from "@/lib/navcore/guard";
 import { POI_PIN } from "@/lib/navcore/poi";
-import { gateAfterQuality, gateNote, hintAreaId, memberOf, nextOtherFloor, suggestedFloorId, type FixOrigin, type OtherFloor } from "@/lib/navcore/floorGate";
+import { gateAfterQuality, gateNote, hintAreaId, memberOf, type FixOrigin } from "@/lib/navcore/floorGate";
+import { floorFields, nextFloorCheck, startFloorCheck, suggestedFloor, type FloorEvent } from "@/lib/navcore/floorCheck";
 import { memberPoseToXr, type NavModel, type NavTarget } from "@/lib/navcore/navModel";
 import { planRoute, type Route, type WalkGrid } from "@/lib/navcore/route";
 import { parseRouteStyle, resolveStyleName, styleAssetUrl } from "@/lib/navcore/routeStyle";
@@ -85,7 +86,7 @@ type Run = {
 };
 type MultiFrame = { status?: string; inliers?: number; pose_building?: { position: Vec3; rotation_xyzw: Quat } | null };
 type VpsResult = {
-  map_set_revision?: string; candidates?: unknown;
+  map_set_revision?: string; candidates?: unknown; other_area_id?: string | null;
   status?: string; reason?: string | null; inliers?: number; area_id?: string | null; map_version?: number | null;
   t_s?: unknown; inlier_ratio?: number; reprojection_error_px_median?: number; ambiguous?: boolean;
   prior_used?: boolean; outside_prior?: boolean; pose_building?: { position: Vec3; rotation_xyzw: Quat } | null;
@@ -169,6 +170,7 @@ export type NavSession = {
   /** Catat galat posisi aplikasi terhadap titik bernama tempat pengguna berdiri; mengembalikan pesan untuk panel. */
   markGroundTruth(point: NavTarget): string;
   setFloor(floorId: string): void;
+  keepFloor(): void;
   /** Entri log sesi sejauh ini (sama dengan isi "Unduh log"), untuk panel log ala terminal. */
   readLog(): readonly Record<string, unknown>[];
   destroy(): void;
@@ -188,7 +190,7 @@ export function createNavSession(opts: {
   const mapSet = model.version === 2;
   let active = model.floors.find(f => f.floorId === opts.floorId)!;
   let lastAreaId: string | null = null;
-  let otherFloor: OtherFloor | null = null;
+  let floorCheck = startFloorCheck();
   const work = createWorkTimer(() => performance.now());
   const log: LogEntry[] = [];
   const state: NavState = {
@@ -498,7 +500,10 @@ export function createNavSession(opts: {
         : (g.reason ?? g.decision);
       return `Koreksi ditahan (${why}). Pin tetap.${sameViewHint(g.reason)}`;
     }
-    if (mapSet) lastAreaId = areaId;
+    if (mapSet) {
+      lastAreaId = areaId;
+      checkFloor({ kind: "fix" });
+    }
     // Pin tampil begitu 2 fix kuat sepakat (frame sepakat batch multi ikut dihitung).
     if (g.trust === "provisional" && g.fixes < 2) {
       run.lastApply = "tunggu";
@@ -523,7 +528,6 @@ export function createNavSession(opts: {
   // Putus tracking dan pindah lantai sama-sama membatalkan semua frame yang masih diproses.
   function resetPosition(run: Run) {
     run.epoch++;
-    otherFloor = null;
     run.guard.reset();
     run.heights = [];
     run.lowInlierStreak = 0;
@@ -541,6 +545,7 @@ export function createNavSession(opts: {
 
   function trackingBreak(run: Run, reason: string) {
     if (state.waitingForFloor) return;
+    if (!floorCheck.denied) floorCheck = startFloorCheck();
     resetPosition(run);
     run.breaks++;
     record({ time: new Date().toISOString(), mode: "tracking", status: reason, breaks: run.breaks });
@@ -552,7 +557,7 @@ export function createNavSession(opts: {
     if (!floor || floor === active) return;
     active = floor;
     lastAreaId = null;
-    otherFloor = null;
+    floorCheck = startFloorCheck();
     if (session) resetPosition(session);
     emit({
       floorId, waitingForFloor: floorId !== target.floorId, suggestedFloorId: null,
@@ -566,14 +571,26 @@ export function createNavSession(opts: {
     return { areaId: result.area_id ?? null, mapVersion: result.map_version ?? null, mapSetRevision: result.map_set_revision ?? null };
   }
 
+  function checkFloor(event: FloorEvent) {
+    floorCheck = nextFloorCheck(floorCheck, event);
+    const id = suggestedFloor(floorCheck);
+    if (id !== state.suggestedFloorId) emit({ suggestedFloorId: id });
+  }
+
   function rejectedByFloor(run: Run, entry: LogEntry, result: VpsResult, qualityOk: boolean): boolean {
     const gate = gateAfterQuality(model, active.floorId, originOf(result), qualityOk);
-    if (!gate) return false;
-    if (qualityOk) {
-      otherFloor = nextOtherFloor(otherFloor, gate);
-      emit({ suggestedFloorId: suggestedFloorId(otherFloor) });
+    if (gate && !gate.ok && gate.reason === "lantai_lain") {
+      checkFloor({ kind: "other", floorId: gate.member?.floorId ?? null });
+    } else if (!gate && result.reason === "other_floor") {
+      const member = model.members.find(m => m.areaId === result.other_area_id);
+      checkFloor({ kind: "other", floorId: member?.floorId ?? null });
+      run.intervalMs = FAST_INTERVAL_MS;
+      note("Foto ini lebih cocok ke lantai lain. Arahkan HP pelan ke sekeliling.");
+      return true;
+    } else if (result.status === "ok") {
+      checkFloor({ kind: "answer" });
     }
-    if (gate.ok) return false;
+    if (!gate || gate.ok) return false;
     entry.gate = gate.reason;
     run.intervalMs = FAST_INTERVAL_MS;
     note(gateNote(gate, model));
@@ -609,17 +626,20 @@ export function createNavSession(opts: {
     if (mapSet) {
       const hint = hintAreaId(model, active.floorId, lastAreaId);
       if (hint !== null) form.append("hint_area_id", hint);
-      Object.assign(entry, { hint, areaId: null, mapVersion: null, mapSetRevision: null, candidates: null });
+      for (const [key, value] of floorFields(model, active.floorId, floorCheck)) form.append(key, value);
+      Object.assign(entry, { compareFloors: form.has("compare_floors"), otherAreaId: null,
+        hint, areaId: null, mapVersion: null, mapSetRevision: null, candidates: null });
     }
     const response = await fetch(mapSet ? "/v2" + url : url, { method: "POST", body: form, signal: AbortSignal.any([run.abort.signal, timeout]) });
     const result: VpsResult = response.ok ? await response.json() : { status: `http_${response.status}` };
-    if (mapSet) Object.assign(entry, originOf(result), { candidates: result.candidates ?? null, reason: result.reason ?? null });
+    if (mapSet) Object.assign(entry, originOf(result), { otherAreaId: result.other_area_id ?? null, candidates: result.candidates ?? null, reason: result.reason ?? null });
     return result;
   }
 
   function noteLowInliers(run: Run, status: string, inliers: number | null) {
     run.lowInlierStreak = nextLowInlierStreak(run.lowInlierStreak, status, inliers, QUALITY.minInliers);
     if (run.lowInlierStreak >= LOW_LIGHT_STREAK) {
+      if (mapSet) checkFloor({ kind: "low_streak" });
       note("Inlier rendah berturut-turut. Arahkan HP ke area yang lebih terang dan bertekstur.");
     }
   }
@@ -702,7 +722,7 @@ export function createNavSession(opts: {
       const latencyMs = performance.now() - start;
       entry.latencyMs = latencyMs;
       record(entry);
-      if (current() && (!mapSet || (!entry.gate && entry.reason !== "ambiguous_member"))) noteLowInliers(run, String(entry.status), frameInliers ? Math.max(...frameInliers) : null);
+      if (current() && (!mapSet || (!entry.gate && entry.reason !== "ambiguous_member" && entry.reason !== "other_floor"))) noteLowInliers(run, String(entry.status), frameInliers ? Math.max(...frameInliers) : null);
       if (current()) emit({ inliers: frameInliers?.join(" / ") ?? null, latencyMs });
     }
   }
@@ -793,7 +813,7 @@ export function createNavSession(opts: {
         run.nextCapture = frame.capturedAt + run.intervalMs;
       }
       record(entry);
-      if (current() && (!mapSet || (!entry.gate && entry.reason !== "ambiguous_member"))) noteLowInliers(run, String(entry.status), inliers);
+      if (current() && (!mapSet || (!entry.gate && entry.reason !== "ambiguous_member" && entry.reason !== "other_floor"))) noteLowInliers(run, String(entry.status), inliers);
       if (current()) emit({ inliers: inliers === null ? null : String(inliers), latencyMs });
     }
   }
@@ -940,7 +960,7 @@ export function createNavSession(opts: {
       heights: [], epoch: 0, emulated: false, breaks: 0,
       intervalMs: FAST_INTERVAL_MS, worstFrameMs: 0, slowFrames: 0, lastApply: null, lastFrameMs: null, lastHudMs: 0,
     };
-    otherFloor = null;
+    floorCheck = startFloorCheck();
     lastAreaId = null;
     record({
       time: new Date().toISOString(), mode: "sesi", status: "mulai", target: target.name, client: "dashboard-nav",
@@ -1065,6 +1085,7 @@ export function createNavSession(opts: {
       xr.end();
     },
     setFloor,
+    keepFloor() { checkFloor({ kind: "deny" }); },
     preview(from) {
       if (session || state.waitingForFloor || from.floorId !== target.floorId || !Number.isFinite(active.floorZ)) return;
       started();
