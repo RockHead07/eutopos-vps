@@ -64,7 +64,8 @@ pekerjaannya berstatus gagal. B menjadi lanjutan yang wajar bila A terpakai ruti
 disebut lantai acuan.
 
 1. **Pisahkan menurut tinggi.** Cari tingkat teratas dan terbawah dari tinggi HP. Foto dalam 0,25 m dari tiap tingkat menjadi milik lantai itu.
-   Beda keduanya harus 2 sampai 6 m. Admin yang menentukan lantai mana yang atas dan bawah, dengan bawaan menurut urutan lantai.
+   Beda keduanya harus 2 sampai 6 m. Admin yang menentukan lantai mana yang atas dan bawah, tanpa bawaan: urutan lantai di editor hanya
+   urutan tampilan dan bisa dari atas ke bawah.
 2. **Cocokkan per lantai.** Foto lantai atas hanya dicocokkan ke peta lantai atas, dan sebaliknya. Memakai `register_pairs` beserta ambangnya
    yang sudah ada, tanpa perubahan. Ini yang mencegah dua lantai mirip tertukar.
 3. **Hitung pose.** Pose peta lantai lain = pose acuan, lewat jejak HP. Bila ada beberapa pemindaian, digabung dengan bobot jumlah foto sepakat
@@ -104,6 +105,9 @@ registrasi selantai yang sudah ada.
 
 Satu pemindaian yang gagal tidak menggagalkan pemindaian lain dalam perhitungan yang sama.
 
+Rekaman yang diunggah ulang menjadi pekerjaan baru dengan isi yang sama. Itu bukan bukti kedua, jadi hanya pekerjaan terbarunya yang ditawarkan dan
+keduanya tidak bisa dihitung bersama.
+
 ## 7. Server
 
 - **Tabel baru** `stair_survey`, migrasi `0015`, hanya menambah: `map_set_id`, dua `floor_id`, daftar `job_id`, `status`, `progress`, `error`,
@@ -135,7 +139,7 @@ Lantai atas   [ Lantai 10 v ]      Lantai bawah  [ Lantai 9 v ]
 
 Hasil                                                 2 pemindaian sepakat
   Lantai 10    26 foto cocok        Lantai 9    31 foto cocok
-  Beda tinggi  4,06 m
+  Lantai 9 ada 4,06 m di bawah Lantai 10
   Selisih antar pemindaian  0,41 m mendatar, 0,12 m tinggi, 3 derajat
 [ Pakai pose Lantai 9 ]   [ Pakai bentuk tangga ]
 ```

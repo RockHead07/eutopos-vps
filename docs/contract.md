@@ -175,10 +175,11 @@ tersimpan. Rute baca terbuka untuk pengguna dashboard; rute tulis khusus admin.
 - `GET /api/map-sets/{id}/stair-scans`: mengembalikan daftar
   `[{job_id, area_id, status, created_at, frames, rise_m}]` berurutan dari terbaru. Memuat
   pekerjaan `done` atau `failed` di gedung yang sama yang memiliki `capture/frames.jsonl` dan
-  berkas fitur serta beda tinggi 2 sampai 6 m. Pemindaian dengan berkas rusak dilewati.
+  berkas fitur serta beda tinggi 2 sampai 6 m. Pemindaian dengan berkas rusak dilewati, dan rekaman yang sama
+  (unggahan ulang) hanya muncul sekali, yaitu pekerjaan terbarunya.
 - `POST /api/map-sets/{id}/stair-surveys` (admin): menerima `{upper_floor_id, lower_floor_id, job_ids}`
   (1 sampai 5 `job_id` unik dari gedung yang sama, dua lantai berbeda) dan menjawab HTTP 201
-  dengan baris perhitungan berstatus `queued`. Menjawab HTTP 409 bila konten MapSet belum
+  dengan baris perhitungan berstatus `queued`. Dua pekerjaan dengan rekaman yang sama dijawab HTTP 422. Menjawab HTTP 409 bila konten MapSet belum
   disiapkan (`content not set up`) atau sudah ada perhitungan aktif (`survey is already active`).
 - `GET /api/map-sets/{id}/stair-surveys/latest`: mengembalikan baris perhitungan terbaru beserta
   `summary`, atau `null` bila belum pernah dijalankan.
