@@ -532,12 +532,12 @@ Di konfigurasi tunnel yang sama, tambahkan hostname pengunjung (contoh `nav.exam
 
 ### 3. Konfigurasi proxy di depan Cloudflare
 
-Ponsel mengakses domain proxy lewat **HTTPS** (wajib: akses kamera dan WebXR ditolak browser pada HTTP biasa). Proxy meneruskan ke hostname tunnel pengunjung dengan `Host` dan SNI yang cocok, serta **menimpa** `X-Forwarded-For` memakai `$remote_addr` (bukan `$proxy_add_x_forwarded_for`) agar pembatas laju per pengunjung tidak bisa diakali lewat header palsu dari ponsel:
+Ponsel mengakses domain proxy lewat **HTTPS** (wajib: akses kamera dan WebXR ditolak browser pada HTTP biasa). Proxy meneruskan ke hostname tunnel pengunjung dengan `Host` dan SNI yang cocok, serta **menimpa** `X-Forwarded-For` memakai `$remote_addr` (bukan `$proxy_add_x_forwarded_for`) agar pembatas laju per pengunjung tidak bisa diakali lewat header palsu dari ponsel. Kedua nama harus berbeda: `nav.example.org` adalah hostname tunnel di atas, sedangkan `kunjungan.example.org` adalah domain proxy yang dibuka ponsel. Bila sama, proxy memanggil dirinya sendiri:
 
 ```nginx
 server {
     listen 443 ssl http2;
-    server_name nav.example.org;
+    server_name kunjungan.example.org;
 
     # Sertifikat TLS domain pengunjung dipasang di sini.
     client_max_body_size 8m;
@@ -562,10 +562,10 @@ server {
 docker compose ps visitor
 
 # Lewat domain pengunjung (melalui proxy HTTPS):
-curl -sI https://nav.example.org/           # 302 dengan Location: /nav/
-curl -sI https://nav.example.org/nav/       # 200
-curl -sI https://nav.example.org/api/jobs   # 404
-curl -sI https://nav.example.org/docs       # 404
+curl -sI https://kunjungan.example.org/           # 302 dengan Location: /nav/
+curl -sI https://kunjungan.example.org/nav/       # 200
+curl -sI https://kunjungan.example.org/api/jobs   # 404
+curl -sI https://kunjungan.example.org/docs       # 404
 ```
 
 Permintaan langsung ke hostname tunnel pengunjung tanpa melalui IP di `EUTOPOS_VISITOR_PROXY` harus menjawab `403`. Untuk menguji seluruh perilaku secara lokal memakai Docker tanpa menyentuh server produksi:
