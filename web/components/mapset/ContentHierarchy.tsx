@@ -1,10 +1,11 @@
 import { useState, type ReactNode } from "react";
-import { Box, MapPin } from "lucide-react";
+import { Box, MapPin, Milestone } from "lucide-react";
 import { TreeRow } from "@/components/editor3d/ui/TreeRow";
 import { Foldout } from "@/components/editor3d/ui/Foldout";
 import { Button } from "@/components/ui/button";
 import type { ContentData } from "@/lib/api";
 import { useT } from "@/lib/i18n";
+import { touches } from "@/lib/mapset/connector";
 import { categories, filterPois } from "@/lib/mapset/poiFilter";
 import type { MapSetSelection } from "./MapSetViewport";
 import { useSuggestions } from "./SetupPanel";
@@ -20,6 +21,7 @@ export function ContentHierarchy({ data, floorId, selection, onSelect, onAssign,
   const heights = useSuggestions(data.members);
   const missing = data.members.filter(m => !m.floor_id);
   const pois = filterPois(data.pois, { query, categories: category ? [category] : [], floorId: all ? null : floorId });
+  const connectors = data.connectors.filter(c => touches(c, floorId) && c.name.toLowerCase().includes(query.trim().toLowerCase()));
   const objects = data.objects.filter(o => o.floor_id === floorId && o.name.toLowerCase().includes(query.trim().toLowerCase()));
   return <div className="h-full overflow-auto">
     {children}
@@ -44,6 +46,11 @@ export function ContentHierarchy({ data, floorId, selection, onSelect, onAssign,
         })}
       </Foldout>}
       <input type="search" className="editor-field" placeholder={t("editor3d.ui.search")} value={query} onChange={e => setQuery(e.target.value)} />
+      <Foldout title={t("editor3d.mapset.connectors", { n: connectors.length })}>
+        <ul>{connectors.map(c => <TreeRow key={c.id} name={c.name} icon={Milestone}
+          selected={selection?.kind === "connector" && selection.id === c.id}
+          onSelect={() => onSelect({ kind: "connector", id: c.id, index: null }, floorId)} />)}</ul>
+      </Foldout>
       <Foldout title={t("editor3d.ui.objects", { count: objects.length })}>
         <ul>{objects.map(o => <TreeRow key={o.id} name={o.name} icon={Box}
           selected={selection?.kind === "object" && selection.id === o.id}

@@ -237,6 +237,18 @@ def test_delete_map_set_removes_everything(client):
             assert s.exec(select(model)).first() is None
 
 
+def test_removing_entry_removes_legacy_links(client):
+    group = create_group(client)
+    entry = add_member(client, group["id"])
+    with Session(client.engine) as s:
+        ends = dict(a_area_id="origin", ax=0, ay=0, az=0, b_area_id="member", bx=1, by=2, bz=3)
+        s.add(NavLink(map_set_id=group["id"], name="Old", kind="stairs", created_by=ADMIN, **ends))
+        s.commit()
+    assert client.delete(f"/api/map-set-entries/{entry['id']}", headers=JSON).status_code == 204
+    with Session(client.engine) as s:
+        assert s.exec(select(NavLink)).first() is None
+
+
 def test_write_requires_json_and_admin(client):
     path = f"/api/buildings/{client.building_id}/map-sets"
     assert (

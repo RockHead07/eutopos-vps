@@ -4,10 +4,10 @@ import { Button } from "@/components/ui/button";
 import { ceilingMeshes, cutCeiling, type CutMesh } from "@/components/editor3d/ceilingCut";
 import { Slider } from "@/components/editor3d/ui/Slider";
 import { EditorCameraControls } from "@/components/editor3d/EditorCameraControls";
-import type { XY, MapSetGrid, NavLinkData, RegistrationFrame } from "@/lib/api";
+import type { XY, MapSetGrid, RegistrationFrame } from "@/lib/api";
 import { useFormatNumber, useT, type TranslationKey } from "@/lib/i18n";
 import { applyPose, dragReleased, poseFromPlayCanvas, poseToPlayCanvas, rotateAboutPivot, type Pose4, type Vec3 } from "@/lib/mapset/pose";
-import { endpointToM } from "@/lib/mapset/links";
+import { resolvePoints, type Connector, type Heights } from "@/lib/mapset/connector";
 import type { Poi, SetObject } from "@/lib/mapset/content";
 import { residualClass } from "@/lib/mapset/status";
 import { objectLayer, transformed } from "./ObjectLayer";
@@ -15,7 +15,7 @@ import { buildingToPlayCanvas, playCanvasToBuilding } from "@/lib/splatAxes";
 import { cellOn } from "@/lib/walkable";
 type PoiSelection = { kind: "poi"; id: string };
 export type MapSetSelection = PoiSelection | { kind: "object"; id: string } | { kind: "set" } | { kind: "entry"; entryId: number }
-  | { kind: "link"; linkId: number; end: "a" | "b" | null };
+  | { kind: "connector"; id: string; index: number | null };
 export type MemberView = {
   entryId: number;
   areaId: string;
@@ -30,8 +30,8 @@ export type MemberView = {
   floorZ?: number | null;
   cutFloorZ?: number | null;
 };
-export type MapSetTool = "select" | "move" | "rotate" | "scale" | "link" | "route" | "room" | "object" | "photo";
-const placing = (tool: MapSetTool) => tool === "link" || tool === "route" || tool === "room" || tool === "object" || tool === "photo";
+export type MapSetTool = "select" | "move" | "rotate" | "scale" | "connector" | "route" | "room" | "object" | "photo";
+const placing = (tool: MapSetTool) => tool === "connector" || tool === "route" || tool === "room" || tool === "object" || tool === "photo";
 type Props = {
   pois: Poi[];
   hiddenObjects: ReadonlySet<string>;
@@ -42,7 +42,8 @@ type Props = {
   route?: { points: XY[]; start: Vec3; floorZ: number };
   focus?: Vec3;
   members: MemberView[];
-  links: NavLinkData[];
+  connectors: Connector[];
+  heights: Heights;
   frames: RegistrationFrame[] | null;
   selected: MapSetSelection | null;
   tint: boolean;
@@ -51,7 +52,7 @@ type Props = {
   onSelect(sel: MapSetSelection | null): void;
   onFlyingChange(flying: boolean): void;
   onPoseChange(entryId: number, pose: Pose4, done: boolean, revision: number): void;
-  onLinkEndMove(linkId: number, end: "a" | "b", pointM: Vec3): void;
+  onConnectorMove(id: string, index: number, point: Vec3): void;
   onPoiMove(id: string, point: XY): void;
   onPick(entryId: number, pointM: Vec3): void;
 };
@@ -173,7 +174,7 @@ export function MapSetViewport(props: Props) {
     let objects: ReturnType<typeof objectLayer> | undefined;
     let detach: (() => void) | undefined;
     let pins: pc.StandardMaterial | undefined;
-    let linksMaterial: pc.StandardMaterial | undefined;
+    let connectorSurface: pc.StandardMaterial | undefined;
     let frameMaterials: Record<ReturnType<typeof residualClass>, pc.StandardMaterial> | undefined;
     let frameLayer: pc.Entity | undefined;
     let renderedFrames: RegistrationFrame[] | null = null;
@@ -184,8 +185,8 @@ export function MapSetViewport(props: Props) {
     let previous: Props | undefined;
     const roomHits = new Map<pc.MeshInstance, PoiSelection>();
     const roomNodes = new Map<string, pc.Entity>();
-    const linkHits = new Map<pc.MeshInstance, { kind: "link"; linkId: number; end: "a" | "b" }>();
-    const linkNodes = new Map<number, Record<"a" | "b", pc.Entity>>();
+    const connectorHits = new Map<pc.MeshInstance, MapSetSelection>();
+    const connectorNodes = new Map<string, { balls: pc.Entity[]; bars: pc.Entity[] }>();
     function clear(record: Rendered) {
       record.releaseMesh?.();
       record.colored?.destroy();
@@ -213,8 +214,10 @@ export function MapSetViewport(props: Props) {
       engine.root.addChild(light);
       engine.scene.ambientLight = new pc.Color(0.5, 0.5, 0.5);
       const roomMaterial = pins = flatMaterial(new pc.Color(1, 0.64, 0.22));
-      const linkColor = new pc.Color(0.48, 0.83, 1);
-      const connectorMaterial = linksMaterial = flatMaterial(linkColor);
+      // Tangga biasanya tertutup mesh lantai. Gambar di atasnya supaya bentuknya tetap terlihat saat disunting.
+      const connectorMaterial = connectorSurface = flatMaterial(new pc.Color(0.12, 0.76, 0.95), 0.9);
+      connectorMaterial.depthTest = false;
+      connectorMaterial.update();
       const colors = frameMaterials = {
         good: flatMaterial(new pc.Color(0.22, 0.9, 0.52)),
         fair: flatMaterial(new pc.Color(1, 0.74, 0.2)),
@@ -233,7 +236,7 @@ export function MapSetViewport(props: Props) {
       gizmos = { move, rotate, scale };
       objects = objectLayer(engine.root);
       type Attachment = {
-        selection: PoiSelection | { kind: "object"; id: string } | { kind: "entry"; entryId: number } | { kind: "link"; linkId: number; end: "a" | "b" };
+        selection: PoiSelection | { kind: "object"; id: string } | { kind: "entry"; entryId: number } | { kind: "connector"; id: string; index: number; stop: boolean };
         entity: pc.Entity;
         mode: "move" | "rotate" | "scale";
       };
@@ -290,9 +293,16 @@ export function MapSetViewport(props: Props) {
               before.x + Math.round((p.x - before.x) * 10) / 10,
               before.y + Math.round((p.y - before.y) * 10) / 10,
             ]);
-          } else if (selection.kind === "link") {
+          } else if (selection.kind === "connector") {
             const g = playCanvasToBuilding(point);
-            current.current.onLinkEndMove(selection.linkId, selection.end, [g.x, g.y, g.z]);
+            const { connectors, heights } = current.current;
+            const c = connectors.find(c => c.id === selection.id);
+            const before = c && resolvePoints(c, heights)?.[selection.index];
+            if (!before) return;
+            const snap = (v: number, base: number) => base + Math.round((v - base) * 20) / 20;
+            const to: Vec3 = [snap(g.x, before[0]), snap(g.y, before[1]), selection.stop ? before[2] : snap(g.z, before[2])];
+            if (to.some((v, i) => v !== before[i])) current.current.onConnectorMove(selection.id, selection.index, to);
+            else sync();
           } else if (member) {
             const q = entity.getRotation();
             const handle = poseFromPlayCanvas([point.x, point.y, point.z], [q.x, q.y, q.z, q.w]);
@@ -365,40 +375,57 @@ export function MapSetViewport(props: Props) {
         for (const inst of roomHits.keys()) inst.pick = !placing(tool);
       }
 
-      function addLinkEnd(link: NavLinkData, end: "a" | "b") {
-        const marker = new pc.Entity(link.name);
-        marker.addComponent("render", { type: "sphere", material: connectorMaterial });
-        marker.setLocalScale(0.30, 0.30, 0.30);
-        linkHits.set(marker.render!.meshInstances[0], { kind: "link", linkId: link.id, end });
-        engine.root.addChild(marker);
-        return marker;
+      function marker(id: string, index: number | null) {
+        const node = new pc.Entity();
+        node.addComponent("render", { type: index === null ? "cylinder" : "sphere", material: connectorMaterial });
+        if (index !== null) node.setLocalScale(0.3, 0.3, 0.3);
+        node.render!.meshInstances[0].drawBucket = 126; // digambar setelah lapisan area jalan
+        connectorHits.set(node.render!.meshInstances[0], { kind: "connector", id, index });
+        engine.root.addChild(node);
+        return node;
       }
 
-      function syncLinks(members: MemberView[], links: NavLinkData[], tool: MapSetTool) {
-        const areaViews = new Map(members.map((m) => [m.areaId, m]));
-        const active = new Set(links.map((link) => link.id));
-        for (const [id, nodes] of linkNodes) {
-          if (active.has(id)) continue;
-          for (const node of Object.values(nodes)) {
-            linkHits.delete(node.render!.meshInstances[0]);
+      function join(bar: pc.Entity, a: pc.Entity, b: pc.Entity) {
+        const start = a.getPosition();
+        const delta = new pc.Vec3().sub2(b.getPosition(), start);
+        const length = delta.length();
+        bar.enabled = length > 0;
+        if (!bar.enabled) return;
+        bar.setPosition(new pc.Vec3().lerp(start, b.getPosition(), 0.5));
+        bar.setRotation(new pc.Quat().setFromDirections(pc.Vec3.UP, delta.normalize()));
+        // Silinder bawaan PlayCanvas tingginya satu satuan.
+        bar.setLocalScale(0.12, length, 0.12);
+      }
+
+      function syncConnectors(connectors: Connector[], heights: Heights, tool: MapSetTool) {
+        const active = new Map(connectors.map(c => [c.id, resolvePoints(c, heights)]));
+        for (const [id, { balls, bars }] of connectorNodes) {
+          if (active.get(id)?.length === balls.length) continue;
+          for (const node of [...balls, ...bars]) {
+            if (attached?.entity === node) {
+              discardDrag();
+              move.detach();
+              attached = null;
+            }
+            connectorHits.delete(node.render!.meshInstances[0]);
             node.destroy();
           }
-          linkNodes.delete(id);
+          connectorNodes.delete(id);
         }
-        for (const link of links) {
-          let nodes = linkNodes.get(link.id);
-          if (!nodes) {
-            nodes = { a: addLinkEnd(link, "a"), b: addLinkEnd(link, "b") };
-            linkNodes.set(link.id, nodes);
-          }
-          for (const end of ["a", "b"] as const) {
-            const member = areaViews.get(link[end].area_id);
-            const node = nodes[end];
-            node.enabled = !!member?.visible && !member.ghost;
-            node.render!.meshInstances[0].pick = !placing(tool);
-            if (member && dragging?.entity !== node) position(node, endpointToM(link[end], member.pose));
-          }
+        for (const [id, points] of active) {
+          if (!points) continue;
+          // Batang dibuat lebih dulu: pemilih klik menggambar menurut urutan pembuatan, jadi bola menang di sambungan.
+          const nodes = connectorNodes.get(id) ?? {
+            bars: points.slice(1).map(() => marker(id, null)),
+            balls: points.map((_, i) => marker(id, i)),
+          };
+          connectorNodes.set(id, nodes);
+          nodes.balls.forEach((ball, i) => {
+            if (dragging?.entity !== ball) position(ball, points[i]);
+          });
+          nodes.bars.forEach((bar, i) => join(bar, nodes.balls[i], nodes.balls[i + 1]));
         }
+        for (const mesh of connectorHits.keys()) mesh.pick = !placing(tool);
       }
 
       const pathColor = new pc.Color(0.1, 0.38, 1);
@@ -414,8 +441,9 @@ export function MapSetViewport(props: Props) {
             engine.drawLine(point(...points[i - 1], z), point(...points[i], z), pathColor, false);
           }
         }
-        for (const { a, b } of linkNodes.values()) {
-          if (a.enabled && b.enabled) engine.drawLine(a.getPosition(), b.getPosition(), linkColor);
+        if (dragging?.selection.kind === "connector") {
+          const nodes = connectorNodes.get(dragging.selection.id);
+          nodes?.bars.forEach((bar, i) => join(bar, nodes.balls[i], nodes.balls[i + 1]));
         }
       });
 
@@ -472,7 +500,7 @@ export function MapSetViewport(props: Props) {
       }
 
       function sync() {
-        const { members, tint, frames, selected, tool, canEdit, links } = current.current;
+        const { members, tint, frames, selected, tool, canEdit, connectors, heights } = current.current;
         if (dragging && interrupted(dragging)) discardDrag();
         if (frames !== renderedFrames) {
           renderedFrames = frames;
@@ -549,7 +577,7 @@ export function MapSetViewport(props: Props) {
           previous = latest;
         }
         syncPins(tool);
-        syncLinks(members, links, tool);
+        syncConnectors(connectors, heights, tool);
         objects?.sync(latest.objects, latest.hiddenObjects, selected?.kind === "object" ? selected.id : null, dragging?.entity, !placing(tool));
         if (!dragging && gizmos) {
           let next: Attachment | null = null;
@@ -564,16 +592,21 @@ export function MapSetViewport(props: Props) {
           } else if (canEdit && tool === "move" && selected?.kind === "poi") {
             const entity = roomNodes.get(selected.id);
             if (entity?.enabled) next = { entity, mode: "move", selection: selected };
-          } else if (canEdit && !placing(tool) && selected?.kind === "link" && selected.end) {
-            const entity = linkNodes.get(selected.linkId)?.[selected.end];
-            if (entity?.enabled) next = { entity, mode: "move", selection: { ...selected, end: selected.end } };
+          } else if (canEdit && !placing(tool) && selected?.kind === "connector" && selected.index !== null) {
+            const { id, index } = selected;
+            const entity = connectorNodes.get(id)?.balls[index];
+            const point = connectors.find(c => c.id === id)?.points[index];
+            if (entity && point) next = { entity, mode: "move", selection: { kind: "connector", id, index, stop: point.floor_id !== null } };
           }
           if (attached?.entity !== next?.entity || attached?.mode !== next?.mode) {
             if (attached) gizmos[attached.mode].detach();
-            for (const axis of ["y", "xy", "yz", "xyz"] as const) move.enableShape(axis, next?.selection.kind !== "poi");
+            const point = next?.selection.kind === "connector" ? next.selection : null;
+            const vertical = next?.selection.kind !== "poi" && !point?.stop;
+            for (const axis of ["y", "xy", "yz", "xyz"] as const) move.enableShape(axis, vertical);
             const editing = next?.selection.kind === "object";
-            move.snap = rotate.snap = editing;
-            move.snapIncrement = 0.1;
+            rotate.snap = editing;
+            move.snap = editing || !!point;
+            move.snapIncrement = point ? 0.05 : 0.1;
             rotate.snapIncrement = 5;
             if (next) gizmos[next.mode].attach(next.entity);
             attached = next;
@@ -605,18 +638,18 @@ export function MapSetViewport(props: Props) {
           const [hit] = await reader.getSelectionAsync(x, y);
           if (disposed) return;
           const id = hit instanceof pc.MeshInstance ? hits.get(hit) : undefined;
-          const end = hit instanceof pc.MeshInstance ? linkHits.get(hit) : undefined;
+          const end = hit instanceof pc.MeshInstance ? connectorHits.get(hit) : undefined;
           const tool = current.current.tool;
           const room = hit instanceof pc.MeshInstance ? roomHits.get(hit) : undefined;
           const object = hit instanceof pc.MeshInstance ? objects?.hits.get(hit) : undefined;
           if (placing(tool)) {
             if (tool !== "route" && tool !== "photo" && !current.current.canEdit) return;
-            const point = id == null ? null : await reader.getWorldPointAsync(x, y);
+            const point = id == null || tool === "connector" ? null : await reader.getWorldPointAsync(x, y);
             if (disposed || current.current.tool !== tool) return;
             if (point && id != null) {
               const g = playCanvasToBuilding(point);
               current.current.onPick(id, [g.x, g.y, g.z]);
-            } else if (tool !== "link") {
+            } else {
               // Celah mesh: potong sinar kamera dengan bidang lantai dalam M.
               const origin = camera.getPosition();
               const ray = cam.screenToWorld(x, y, 1).sub(origin);
@@ -723,8 +756,8 @@ export function MapSetViewport(props: Props) {
       pins?.destroy();
       frameLayer?.destroy();
       if (frameMaterials) for (const material of Object.values(frameMaterials)) material.destroy();
-      for (const nodes of linkNodes.values()) for (const node of Object.values(nodes)) node.destroy();
-      linksMaterial?.destroy();
+      for (const { balls, bars } of connectorNodes.values()) for (const node of [...balls, ...bars]) node.destroy();
+      connectorSurface?.destroy();
       app?.destroy();
     };
   }, []);

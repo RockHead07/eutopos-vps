@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ClipboardPaste, Copy, Crosshair, Milestone, Move, MousePointer2, RotateCw, Scissors, Undo2, Redo2 } from "lucide-react";
+import { ClipboardPaste, Copy, Milestone, Move, MousePointer2, RotateCw, Scissors, Undo2, Redo2 } from "lucide-react";
 import { MapPinPlus, Scaling, CopyPlus, Trash2 } from "lucide-react";
 import { AddObjectMenu } from "@/components/editor3d/AddObjectMenu";
 import { Inspector } from "@/components/editor3d/Inspector";
@@ -17,12 +17,12 @@ import { ContentHierarchy } from "./ContentHierarchy";
 import { useMapSetContent } from "./useMapSetContent";
 import { useFloorBake } from "./useFloorBake";
 import { memberCutFloorZ } from "@/lib/mapset/floorBake";
-import { decodeBits } from "@/lib/walkable";
-import { api, mapsetContentApi, ApiError, mapsetApi, type LinkEndpoint, type MapSetEntry, type MapSetPose, type NavLinkData } from "@/lib/api";
-import { afterPaste, clipboardStorage, pasteLink, readClipboard, replaceClipboard, withRecentLink, writeClipboard, type ClipboardItem } from "@/lib/editorClipboard";
+import { cellOn, decodeBits } from "@/lib/walkable";
+import { api, mapsetContentApi, ApiError, mapsetApi, type MapSetEntry, type MapSetPose } from "@/lib/api";
+import { afterPaste, clipboardStorage, readClipboard, replaceClipboard, writeClipboard, type ClipboardItem } from "@/lib/editorClipboard";
 import { useFormatNumber, useT, type TranslationKey } from "@/lib/i18n";
 import { applyPose, inversePose, IDENTITY, samePose, stagePoseDraft, type Pose4, type PoseDraft, type Vec3 } from "@/lib/mapset/pose";
-import { LINK_SNAP_M, endpointFromM, floorLinkProblems } from "@/lib/mapset/links";
+import { movePoint, newConnector, touches, type Connector, type ConnectorPoint } from "@/lib/mapset/connector";
 import { affectedEntries, aloneOnFloor, canSavePose, isStaleRevision, memberColor, memberMeshState, originReloadState, readyAfterRemoval, registrationMatchesProposal, versionSwitch } from "@/lib/mapset/status";
 import { usePoll } from "@/lib/usePoll";
 import { Issues, Publishing, useCheck } from "./PublishContentDialog";
@@ -30,7 +30,8 @@ import { decodeWalkable } from "@/lib/navcore/route";
 import { draftRoute } from "@/lib/mapset/routeTest";
 import { MapSetRoutePanel } from "./MapSetRoutePanel";
 import { useMemberAssets } from "./useMemberAssets";
-import { LinkInspector, MapSetBottom } from "./LinkInspector";
+import { ConnectorInspector } from "./ConnectorInspector";
+import { MapSetBottom } from "./MapSetBottom";
 import { MapSetHierarchy } from "./MapSetHierarchy";
 import { MemberPhoto, MapSetInspector } from "./MapSetInspector";
 import { MapSetViewport, type MapSetSelection, type MapSetTool, type MemberView } from "./MapSetViewport";
@@ -42,7 +43,7 @@ const poseTools = [
   { tool: "move", icon: Move, label: "editor3d.mapset.move", key: "W" },
   { tool: "rotate", icon: RotateCw, label: "editor3d.mapset.rotate", key: "E" },
   { tool: "scale", icon: Scaling, label: "editor3d.ui.scale", key: "R" },
-  { tool: "link", icon: Milestone, label: "editor3d.mapset.addLink", key: undefined },
+  { tool: "connector", icon: Milestone, label: "editor3d.mapset.addConnector", key: undefined },
 ] as const;
 
 export function MapSetEditor({ id, initialFloor, onBack }: { id: number; initialFloor?: string | null; onBack(): void }) {
@@ -52,11 +53,8 @@ export function MapSetEditor({ id, initialFloor, onBack }: { id: number; initial
   const canEdit = !!me?.is_admin;
   const buildings = usePoll(api.buildings, 30000);
   const versions = usePoll(api.versions, 15000);
-  const snapshot = usePoll(async () => {
-    const [detail, links] = await Promise.all([mapsetApi.get(id), mapsetApi.links(id)]);
-    return { detail, links };
-  }, 30000, [id]);
-  const detail = snapshot.data?.detail;
+  const snapshot = usePoll(() => mapsetApi.get(id), 30000, [id]);
+  const detail = snapshot.data;
   const draft = useMapSetContent(id);
   const { data } = draft;
   const [chosen, setChosen] = useState(initialFloor);
@@ -74,8 +72,8 @@ export function MapSetEditor({ id, initialFloor, onBack }: { id: number; initial
   const [tested, setTested] = useState(false);
   const [selection, setSelection] = useState<MapSetSelection | null>({ kind: "set" });
   const [tool, setTool] = useState<MapSetTool>("select");
-  const [firstEnd, setFirstEnd] = useState<LinkEndpoint | null>(null);
-  const [sameArea, setSameArea] = useState(false);
+  const [firstEnd, setFirstEnd] = useState<ConnectorPoint | null>(null);
+  const [connectorKind, setConnectorKind] = useState<Connector["kind"]>("stairs");
   const [drafts, setDrafts] = useState<Partial<Record<number, PoseDraft>>>({});
   const hasDrafts = Object.keys(drafts).length > 0;
 
@@ -83,7 +81,6 @@ export function MapSetEditor({ id, initialFloor, onBack }: { id: number; initial
   const [warning, setWarning] = useState<string | null>(null);
   const [clipboardStatus, setClipboardStatus] = useState<TranslationKey>();
   const flying = useRef(false);
-  const [recentLink, setRecentLink] = useState<NavLinkData | null>(null);
   const [originPending, setOriginPending] = useState<{ entryId: number; areaId: string; id: number; version: number } | null>(null);
   const [busy, setBusy] = useState(false);
   const writing = useRef(false);
@@ -109,7 +106,14 @@ export function MapSetEditor({ id, initialFloor, onBack }: { id: number; initial
   }), [bake.result]);
   const objects = useMemo(() => data?.objects.filter(o => o.floor_id === floorId) ?? [], [data?.objects, floorId]);
   const pois = useMemo(() => data?.pois.filter(p => p.floor_id === floorId) ?? [], [data?.pois, floorId]);
-  const visible = inputs.filter(m => m.floor_id && (ghosts || m.floor_id === floorId));
+  const connector = selection?.kind === "connector" ? data?.connectors.find(c => c.id === selection.id) : undefined;
+  const heights = new Map<string, number>();
+  for (const f of floors) {
+    const z = bake.all[f.id]?.result?.floorZ ?? inputs.find(m => m.floor_id === f.id && m.usable)?.floor_z ?? f.floor_z;
+    if (z != null) heights.set(f.id, z);
+  }
+  const visible = inputs.filter(m => m.floor_id && (ghosts || m.floor_id === floorId ||
+    m.floor_id === firstEnd?.floor_id || (connector && touches(connector, m.floor_id))));
   const { assets } = useMemberAssets(visible.map(m => ({
     id: m.entry_id, versionId: detail?.entries.find(e => e.id === m.entry_id)?.published_version?.id ?? null,
   })));
@@ -159,7 +163,8 @@ export function MapSetEditor({ id, initialFloor, onBack }: { id: number; initial
   }, [floorId]);
 
   function switchFloor(next: string) {
-    chooseTool("select");
+    if (tool === "connector" && firstEnd && next !== floorId) continuing.current = true;
+    else chooseTool("select");
     setSelection({ kind: "set" });
     setFocus(undefined);
     setIsolated(null);
@@ -173,19 +178,18 @@ export function MapSetEditor({ id, initialFloor, onBack }: { id: number; initial
 
   function select(next: MapSetSelection | null) {
     items.setPending(null);
-    if (tool === "room" || tool === "object" || tool === "photo" || (tool === "route" && next)) chooseTool("select");
+    if (tool === "connector" || tool === "room" || tool === "object" || tool === "photo" || (tool === "route" && next)) chooseTool("select");
     setSelection(next ?? { kind: "set" });
   }
 
   function chooseTool(next: MapSetTool) {
     items.setPending(null);
-    if (next === "object" || next === "room") setSelection({ kind: "set" });
+    if (next === "object" || next === "room" || next === "connector") setSelection({ kind: "set" });
     setFirstEnd(null);
-    setSameArea(false);
     setStart(undefined);
     setTarget("");
     setTested(false);
-    setTool(tool === next && (tool === "link" || tool === "route" || tool === "room") ? "select" : next);
+    setTool(tool === next && (tool === "connector" || tool === "route" || tool === "room") ? "select" : next);
   }
 
   function reset(entryId: number) {
@@ -328,10 +332,6 @@ export function MapSetEditor({ id, initialFloor, onBack }: { id: number; initial
   }
 
   useEffect(() => {
-    if (recentLink && snapshot.data?.links.some((link) => link.id === recentLink.id)) setRecentLink(null);
-  }, [recentLink, snapshot.data]);
-
-  useEffect(() => {
     if (!detail || !data?.managed) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (document.querySelector('[role="alertdialog"]')) return;
@@ -351,19 +351,19 @@ export function MapSetEditor({ id, initialFloor, onBack }: { id: number; initial
         if (event.shiftKey) return;
         if (key === "z" && draft.canUndo) draft.undo();
         else if (key === "y" && draft.canRedo) draft.redo();
-        else if ((key === "c" || key === "x") && (activeLink || selected || item)) copySelection(key === "x");
+        else if ((key === "c" || key === "x") && (selected || item)) copySelection(key === "x");
         else if (key === "d" && item) duplicate();
         else if (key === "v") pasteSelection();
         else return;
       } else if (key === "q" || key === "escape") {
         chooseTool("select");
-        if (selection?.kind === "link" && selection.end) select({ ...selection, end: null });
+        if (selection?.kind === "connector") select({ ...selection, index: null });
       } else if (key === "w") chooseTool("move");
       else if (key === "e" && !poi) chooseTool("rotate");
       else if (key === "r" && object) chooseTool("scale");
       else if (key === "delete" && item) items.remove();
       else if (key === "f" && item) setFocus("center" in item ? [...item.center] : [item.x, item.y, floorZ]);
-      else if (key === "delete" && activeLink) void removeLink(activeLink);
+      else if (key === "delete" && connector) removeConnector(connector);
       else return;
       event.preventDefault();
     };
@@ -404,13 +404,7 @@ export function MapSetEditor({ id, initialFloor, onBack }: { id: number; initial
   }).map((entry) => entry.id));
   const registration = watched.data?.find((record) => record.entryId === selected?.id)?.job ?? null;
   const affected = affectedEntries(detail.entries);
-  const links = withRecentLink(snapshot.data?.links ?? [], recentLink);
-  const activeLink = selection?.kind === "link" ? links.find((link) => link.id === selection.linkId) : undefined;
-  const floorGrids = new Map(Object.entries(bake.all).map(([k, v]) => [k, { status: v.status, grid: v.result?.grid ?? null }]));
-  const problems = floorLinkProblems(links, inputs, floorGrids).map((problem) => ({
-    ...problem, name: links.find((row) => row.id === problem.link_id)?.name ?? "",
-  }));
-  const count = problems.length + review.issues.length;
+  const count = review.issues.length;
   const incomplete = Object.values(bake.all).some(b => b.error || b.result?.skipped.length);
 
   function assign(entry_id: number, floor_id: string | null) {
@@ -420,7 +414,7 @@ export function MapSetEditor({ id, initialFloor, onBack }: { id: number; initial
     });
   }
 
-  function pickPoint(entryId: number, pointM: Vec3) {
+  function pickPoint(_entryId: number, pointM: Vec3) {
     if (tool === "room" || tool === "object") {
       items.place(pointM, tool === "room");
       return;
@@ -436,51 +430,40 @@ export function MapSetEditor({ id, initialFloor, onBack }: { id: number; initial
       setTested(false);
       return;
     }
-    if (!canEdit || tool !== "link" || writing.current) return;
-    const member = members.find((m) => m.entryId === entryId);
-    if (!member) return;
-    const endpoint = endpointFromM(pointM, member.areaId, member.pose);
-    if (!firstEnd || !detail?.entries.some((entry) => entry.area_id === firstEnd.area_id)) {
-      setFirstEnd(endpoint);
-      setSameArea(false);
-      select({ kind: "entry", entryId });
-      return;
-    }
-    if (firstEnd.area_id === endpoint.area_id) {
-      setSameArea(true);
-      return;
-    }
-    setSameArea(false);
-    void write(async () => {
-      const link = await mapsetApi.addLink(id, {
-        name: t("editor3d.mapset.defaultLink", { number: number(links.length + 1) }),
-        kind: "stairs", a: firstEnd, b: endpoint, bidirectional: true, cost_factor: 1,
-      });
-      select({ kind: "link", linkId: link.id, end: null });
-      setFirstEnd(null);
-      setTool("select");
-    });
+    if (!canEdit || tool !== "connector" || writing.current || !walkable || !data) return;
+    const { origin, cell_m, width, height } = walkable.grid;
+    const [x, y] = pointM;
+    const col = Math.floor((x - origin[0]) / cell_m), row = Math.floor((y - origin[1]) / cell_m);
+    if (col < 0 || row < 0 || col >= width || row >= height || !cellOn(walkable.bits, row * width + col)) return;
+    const stop = { floor_id: floorId, x, y, z: null };
+    if (!firstEnd) { setFirstEnd(stop); return; }
+    if (firstEnd.floor_id === floorId || !floors.some(f => f.id === firstEnd.floor_id)) return;
+    const label = t(`editor3d.mapset.${connectorKind}`);
+    let n = 1;
+    while (data.connectors.some(c => c.name === `${label} ${n}`)) n++;
+    const c = newConnector(crypto.randomUUID(), `${label} ${n}`, connectorKind, firstEnd, stop, heights);
+    saveConnector(c, null);
   }
 
-  function moveEnd(linkId: number, end: "a" | "b", pointM: Vec3) {
-    const endpoint = links.find((link) => link.id === linkId)?.[end];
-    const member = members.find((m) => m.areaId === endpoint?.area_id);
-    if (!endpoint || !member) return;
-    const { x, y, z } = endpointFromM(pointM, endpoint.area_id, member.pose);
-    void write(() => mapsetApi.editLink(linkId, { [end]: { x, y, z } }));
+  function saveConnector(c: Connector, index: number | null) {
+    if (!canEdit || busy || writing.current) return;
+    draft.edit([put("connector", c)], c.name);
+    select({ kind: "connector", id: c.id, index });
   }
 
-  async function removeLink(link: NavLinkData) {
-    if (!canEdit || writing.current ||
-        !window.confirm(t("editor3d.mapset.removeLinkConfirm", { name: link.name }))) return false;
-    return write(async () => {
-      await mapsetApi.removeLink(link.id);
-      setRecentLink((recent) => recent?.id === link.id ? null : recent);
-      select({ kind: "set" });
-    });
+  function removeConnector(c: Connector) {
+    if (!canEdit || busy || !window.confirm(t("editor3d.mapset.removeLinkConfirm", { name: c.name }))) return;
+    draft.edit([{ op: "delete", kind: "connector", id: c.id }], c.name);
+    select(null);
   }
 
-  async function copySelection(cut = false) {
+  function focusProblem(key: string, point: Vec3, connectorId?: string) {
+    if (key !== floorId) switchFloor(key);
+    if (connectorId) select({ kind: "connector", id: connectorId, index: null });
+    setFocus([...point]);
+  }
+
+  function copySelection(cut = false) {
     if (!canEdit || busy || writing.current) return;
     items.clipboard.current = item ? { item, z: floorZ } : null;
     if (item) {
@@ -489,10 +472,7 @@ export function MapSetEditor({ id, initialFloor, onBack }: { id: number; initial
       return;
     }
     let copied: ClipboardItem;
-    if (activeLink) {
-      const { id: _id, ...link } = activeLink;
-      copied = { v: 1, kind: "link", map_set_id: id, cut: false, link };
-    } else if (selected) {
+    if (selected) {
       if (cut) {
         setClipboardStatus("editor3d.clipboard.cannotCutMember");
         return;
@@ -507,10 +487,6 @@ export function MapSetEditor({ id, initialFloor, onBack }: { id: number; initial
       return;
     }
     setClipboardStatus("editor3d.clipboard.copied");
-    if (cut && activeLink && await removeLink(activeLink)) {
-      const restorable = replaceClipboard(clipboardStorage, copied, { ...copied, cut: true });
-      setClipboardStatus(restorable ? "editor3d.clipboard.cutLink" : undefined);
-    }
   }
 
   function pasteSelection() {
@@ -519,22 +495,6 @@ export function MapSetEditor({ id, initialFloor, onBack }: { id: number; initial
     const item = readClipboard(clipboardStorage);
     if (!item) {
       setClipboardStatus("editor3d.clipboard.empty");
-    } else if (item.kind === "link") {
-      setClipboardStatus(undefined);
-      void write(async () => {
-        // Poll belum tentu sudah memuat hasil tempel sebelumnya.
-        const currentLinks = item.map_set_id === id ? await mapsetApi.links(id) : [];
-        const next = pasteLink(item, id, detail.entries.map((entry) => entry.area_id), currentLinks.map((link) => link.name));
-        if (!next.ok) {
-          setClipboardStatus(next.reason === "other_map_set" ? "editor3d.clipboard.otherMapSet" : "editor3d.clipboard.notMembers");
-          return false;
-        }
-        const link = await mapsetApi.addLink(id, next.body);
-        replaceClipboard(clipboardStorage, item, afterPaste(item));
-        setRecentLink(link);
-        chooseTool("select");
-        select({ kind: "link", linkId: link.id, end: null });
-      });
     } else if (item.kind === "pose") {
       if (!selected) setClipboardStatus("editor3d.clipboard.selectMember");
       else if (selected.is_origin) setClipboardStatus("editor3d.clipboard.originLocked");
@@ -570,9 +530,9 @@ export function MapSetEditor({ id, initialFloor, onBack }: { id: number; initial
           <IconButton icon={Undo2} label={t("editor3d.ui.undo")} disabled={busy || !draft.canUndo} onClick={draft.undo} />
           <IconButton icon={Redo2} label={t("editor3d.ui.redo")} disabled={busy || !draft.canRedo} onClick={draft.redo} />
           <IconButton icon={Copy} label={t("editor3d.clipboard.copy")} aria-keyshortcuts="Control+C Meta+C"
-            disabled={busy || !(activeLink || selected || item)} onClick={() => copySelection()} />
+            disabled={busy || !(selected || item)} onClick={() => copySelection()} />
           <IconButton icon={Scissors} label={t("editor3d.clipboard.cut")} aria-keyshortcuts="Control+X Meta+X"
-            disabled={busy || !(activeLink || selected || item)} onClick={() => copySelection(true)} />
+            disabled={busy || !(selected || item)} onClick={() => copySelection(true)} />
           <IconButton icon={ClipboardPaste} label={t("editor3d.clipboard.paste")} aria-keyshortcuts="Control+V Meta+V"
             disabled={busy} onClick={pasteSelection} />
         </div>
@@ -582,13 +542,13 @@ export function MapSetEditor({ id, initialFloor, onBack }: { id: number; initial
       <Button variant={tint ? "default" : "ghost"} size="sm" aria-pressed={tint}
         onClick={() => setTint(!tint)}>{t("editor3d.mapset.tint")}</Button>
       {canEdit && <Publishing id={id} data={data} review={review} busy={busy || hasDrafts || draft.saveState !== "saved"}
-        write={write} notify={setWarning} />}
+        write={write} notify={setWarning} focus={focusProblem} />}
       {!canEdit && <Chip tone="idle">{t("editor3d.mapset.readOnly")}</Chip>}
     </>}
     left={<ContentHierarchy data={data} floorId={floorId} canEdit={canEdit && !busy && draft.saveState === "saved"}
       selection={selection} onSelect={(s, f) => { if (f !== floorId) switchFloor(f); select(s); }} onAssign={assign}>
       <MapSetHierarchy detail={{ ...detail, entries: detail.entries.filter(e => members.some(m => m.entryId === e.id && !m.ghost)) }}
-        links={links} selection={selection} hidden={hidden}
+        selection={selection} hidden={hidden}
       isolated={isolated} missingMeshes={missing} onSelect={select} onToggle={toggle}
         onIsolate={(entryId) => setIsolated((old) => old === entryId ? null : entryId)} />
     </ContentHierarchy>}
@@ -598,8 +558,12 @@ export function MapSetEditor({ id, initialFloor, onBack }: { id: number; initial
         canEdit={canEdit && !busy} ghosts={ghosts} onGhosts={setGhosts} onSelect={switchFloor} edit={draft.edit} />
       <MapSetViewport key={floorId} members={members} focus={focus} floorZ={floorZ} walkable={walkable} pois={pois} objects={objects}
         route={tool === "route" && start ? { start, points: result?.status === "ok" ? result.points : [], floorZ } : undefined}
-        links={links} frames={registration?.summary.frames ?? null} selected={selection} tint={tint}
-      tool={tool} canEdit={canEdit && !busy} onSelect={select} onFlyingChange={(value) => { flying.current = value; }} onPoseChange={(entryId, pose, _done, revision) => changePose(entryId, pose, revision)} onLinkEndMove={moveEnd}
+        connectors={data.connectors.filter(c => c === connector || touches(c, floorId))} heights={heights}
+        frames={registration?.summary.frames ?? null} selected={selection} tint={tint}
+      tool={tool} canEdit={canEdit && !busy} onSelect={select} onFlyingChange={(value) => { flying.current = value; }} onPoseChange={(entryId, pose, _done, revision) => changePose(entryId, pose, revision)}
+        onConnectorMove={(key, index, point) => {
+          if (connector?.id === key) saveConnector(movePoint(connector, index, point), index);
+        }}
         onPoiMove={(key, [x, y]) => { if (poi?.id === key) items.save({ ...poi, x, y }); }}
         hiddenObjects={items.hidden} onObjectChange={items.save} onPick={pickPoint} />
     </>}
@@ -623,11 +587,10 @@ export function MapSetEditor({ id, initialFloor, onBack }: { id: number; initial
         hidden={items.hidden.has(object.id)} onToggleVisibility={items.toggle}
         onEdit={patch => items.save({ ...object, ...patch })} onDelete={items.remove}
         onMoveRoom={() => {}} onCreateRoom={() => null} onRenameRoom={() => null} onCancelRoom={() => {}} /> :
-      activeLink ? <LinkInspector key={activeLink.id} link={activeLink} canEdit={canEdit} busy={busy}
-      selectedEnd={selection?.kind === "link" ? selection.end : null}
-      onFocus={(end) => select({ kind: "link", linkId: activeLink.id, end })}
-      onEdit={(fields) => void write(() => mapsetApi.editLink(activeLink.id, fields))}
-      onRemove={() => void removeLink(activeLink)} /> :
+      connector && selection?.kind === "connector" ? <ConnectorInspector key={connector.id}
+        connector={connector} floors={floors} heights={heights} index={selection.index} canEdit={canEdit && !busy}
+        onSelect={index => select({ ...selection, index })} onEdit={saveConnector}
+        onRemove={() => removeConnector(connector)} /> :
       <MapSetInspector key={selected?.id ?? "set"} detail={detail} entry={selected}
       pose={selected ? drafts[selected.id]?.pose ?? selected.applied ?? IDENTITY : IDENTITY}
       pivotG={selected ? assets[selected.id]?.pivotG ?? ORIGIN : ORIGIN}
@@ -673,15 +636,7 @@ export function MapSetEditor({ id, initialFloor, onBack }: { id: number; initial
         {!review.check && !incomplete && !review.error && canEdit && <li>{t(hasDrafts ? "editor3d.mapset.route.unsaved_pose" : "editor3d.mapset.checking")}</li>}
         {review.check && !count && <li>{t("editor3d.ui.noProblems")}</li>}
         <Issues data={data} issues={review.issues} inputs={review.floors ?? []}
-          focus={(key, point) => { if (key !== floorId) switchFloor(key); setFocus([...point]); }} />
-        {problems.map(({ link_id, end, reason, name }) => <li className="editor-problem" key={`${link_id}:${end}`}>
-          <span className="editor-problem-dot" data-level="warning" aria-hidden="true" />
-          <span>{t(reason === "off_walkable" ? "editor3d.mapset.offWalkable" : "editor3d.mapset.noWalkable",
-            { name, end: end.toUpperCase(), distance: number(LINK_SNAP_M, 1) })}</span>
-          <Button size="sm" variant="ghost" onClick={() => select({ kind: "link", linkId: link_id, end })}>
-            <Crosshair aria-hidden="true" />{t("editor3d.ui.focusProblem")}
-          </Button>
-        </li>)}
+          focus={focusProblem} />
       </ul>} />}
     status={<>
       {draft.error && <button role="alert" className="error" onClick={draft.dismiss}>
@@ -699,11 +654,15 @@ export function MapSetEditor({ id, initialFloor, onBack }: { id: number; initial
       {(error || snapshot.error || service.error) && <p role="alert" className="error whitespace-pre-line">{error || snapshot.error || service.error}</p>}
       {originPending && <Chip tone="warn">{t("editor3d.mapset.originLoading")}</Chip>}
       {warning && <p role="status">{warning}</p>}
-      {tool === "link" && <p role="status">{t(sameArea ? "editor3d.mapset.linkSame" : firstEnd ? "editor3d.mapset.linkSecond" : "editor3d.mapset.linkFirst")}</p>}
-      {tool === "link" && firstEnd && <select className="editor-field" value="" onChange={e => {
-        if (e.target.value) { continuing.current = true; setIsolated(null); setChosen(e.target.value); setSelection({ kind: "set" }); }
-      }}><option value="">{t("editor3d.mapset.continueLink")}</option>
-        {floors.filter(f => f.id !== floorId).map(f => <option key={f.id} value={f.id}>{f.name}</option>)}</select>}
+      {tool === "connector" && <>
+        <select aria-label={t("editor3d.mapset.linkKind")} className="editor-field" value={connectorKind}
+          onChange={e => setConnectorKind(e.target.value as Connector["kind"])}>
+          <option value="stairs">{t("editor3d.mapset.stairs")}</option>
+          <option value="elevator">{t("editor3d.mapset.elevator")}</option>
+        </select>
+        <p role="status">{firstEnd ? t("editor3d.mapset.connectorSecond") :
+          t("editor3d.mapset.connectorFirst", { kind: t(`editor3d.mapset.${connectorKind}`).toLowerCase() })}</p>
+      </>}
       {detail.entries.map((entry) => {
         const asset = assets[entry.id];
         if (!asset) return null;

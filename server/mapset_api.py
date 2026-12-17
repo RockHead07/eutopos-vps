@@ -1,12 +1,11 @@
 """API admin untuk MapSet, anggota, dan riwayat pose."""
 
 from dataclasses import asdict
-from datetime import UTC, datetime
 from math import isfinite
-from typing import Annotated, Literal
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
+from pydantic import BaseModel, Field, StringConstraints
 from sqlalchemy import delete, or_, update
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import select
@@ -677,95 +676,3 @@ def revert_pose(pose_id: int, body: RevisionIn, user: uploads.User, s: uploads.D
         user=user,
         revision=body.revision,
     )
-
-
-class LinkEndpoint(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    area_id: str
-    x: float
-    y: float
-    z: float
-
-
-class LinkIn(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    name: Name
-    kind: Literal["stairs", "elevator"]
-    a: LinkEndpoint
-    b: LinkEndpoint
-    bidirectional: bool = True
-    cost_factor: float = 1.0
-
-
-def _link_out(row):
-    return {
-        "id": row.id,
-        "name": row.name,
-        "kind": row.kind,
-        "a": {"area_id": row.a_area_id, "x": row.ax, "y": row.ay, "z": row.az},
-        "b": {"area_id": row.b_area_id, "x": row.bx, "y": row.by, "z": row.bz},
-        "bidirectional": row.bidirectional,
-        "cost_factor": row.cost_factor,
-    }
-
-
-def _link_fields(s, group_id, body):
-    if body.a.area_id == body.b.area_id:
-        raise HTTPException(422, "link endpoints must be in different areas")
-    if not isfinite(body.cost_factor) or body.cost_factor <= 0:
-        raise HTTPException(422, "link cost factor must be finite and positive")
-    fields = body.model_dump(exclude={"a", "b"})
-    for prefix, endpoint in (("a", body.a), ("b", body.b)):
-        if not all(map(isfinite, (endpoint.x, endpoint.y, endpoint.z))):
-            raise HTTPException(422, "link coordinates must be finite")
-        entry = mapset.member_entry(s, endpoint.area_id)
-        if entry is None or entry.map_set_id != group_id:
-            raise HTTPException(409, "link endpoints must belong to the map set")
-        fields[f"{prefix}_area_id"] = endpoint.area_id
-        for axis in "xyz":
-            fields[f"{prefix}{axis}"] = getattr(endpoint, axis)
-    return fields
-
-
-@router.get("/api/map-sets/{group_id}/links")
-def list_links(group_id: int, user: uploads.User, s: uploads.DB) -> list[dict]:
-    _get(s, MapSet, group_id, "map set")
-    links = s.exec(select(NavLink).where(NavLink.map_set_id == group_id).order_by(NavLink.id))
-    return [_link_out(link) for link in links]
-
-
-@router.post("/api/map-sets/{group_id}/links", status_code=201, dependencies=WRITE)
-def create_link(group_id: int, body: LinkIn, user: uploads.User, s: uploads.DB) -> dict:
-    _get(s, MapSet, group_id, "map set")
-    row = NavLink(map_set_id=group_id, created_by=user, **_link_fields(s, group_id, body))
-    s.add(row)
-    _commit(s)
-    return _link_out(row)
-
-
-@router.patch("/api/map-set-links/{link_id}", dependencies=WRITE)
-def update_link(link_id: int, body: dict, s: uploads.DB) -> dict:
-    row = _get(s, NavLink, link_id, "link")
-    data = _link_out(row)
-    data.pop("id")
-    for key, value in body.items():
-        data[key] = (
-            {**data[key], **value} if key in ("a", "b") and isinstance(value, dict) else value
-        )
-    try:
-        values = LinkIn.model_validate(data)
-    except ValidationError as exc:
-        raise HTTPException(422, "invalid link fields") from exc
-    row.sqlmodel_update(
-        _link_fields(s, row.map_set_id, values), update={"updated_at": datetime.now(UTC)}
-    )
-    _commit(s)
-    return _link_out(row)
-
-
-@router.delete("/api/map-set-links/{link_id}", status_code=204, dependencies=WRITE)
-def delete_link(link_id: int, s: uploads.DB) -> None:
-    s.delete(_get(s, NavLink, link_id, "link"))
-    _commit(s)

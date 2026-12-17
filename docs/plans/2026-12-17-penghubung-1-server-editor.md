@@ -250,7 +250,7 @@ Tambahkan juga: `applyOps` dan `inverseOps` mengembalikan bentuk penghubung pers
 | `issueConnectorOff` | {name}: titik di {floor} lebih dari 0,5 m dari area jalan. | {name}: the stop on {floor} is more than 0.5 m from the walkable area. |
 | `issueConnectorSlope` | {name}: kemiringan {deg} derajat, di luar 15 sampai 45. | {name}: slope is {deg} degrees, outside 15 to 45. |
 
-- [ ] **Step 6:** Tes web, `npx tsc --noEmit`, `npm run build`, dan suite server. `git grep -nE "pasteLink|NavLinkData|map-set-links|LinkInspector"` kosong. Expected: semua lulus.
+- [ ] **Step 6:** Tes web, `npx tsc --noEmit`, `npm run build`, dan suite server. `git grep -nE "pasteLink|NavLinkData|map-set-links|LinkInspector" -- server web tests spike` kosong. Dokumen lama tidak diperiksa karena mencatat riwayat. Expected: semua lulus.
 - [ ] **Step 7: Lihat di browser** dengan server coba editor di tiket, lebar desktop. Simpan satu tangkapan layar untuk tiap keadaan: tangga baru dengan dua lantai bertumpuk, setelah satu bordes digeser, panel dengan daftar ruas, lift tiga titik bila lantainya cukup (bila tidak, dua), dan dialog terbit dengan satu peringatan. Periksa juga: undo dan redo lima kali, dan bentuk tetap sama setelah halaman dimuat ulang.
 - [ ] **Step 8:** Commit `feat(mapset): alat tangga dan lift di editor`.
 

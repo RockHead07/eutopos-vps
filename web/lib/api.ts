@@ -722,18 +722,11 @@ export type MapSetAssets = {
   walkable: (MapSetGrid & { targets?: { id: string; name: string; x: number; y: number }[] }) | null;
 };
 export type AreaMapSet = { managed?: boolean; floor_id?: string | null; id: number; slug: string; name: string; entry_id: number; is_origin: boolean };
-export type LinkEndpoint = { area_id: string; x: number; y: number; z: number };
-export type NavLinkData = {
-  id: number; name: string; kind: "stairs" | "elevator"; a: LinkEndpoint; b: LinkEndpoint;
-  bidirectional: boolean; cost_factor: number;
-};
-type LinkPatch = Partial<Omit<NavLinkData, "id" | "a" | "b">> & { a?: Partial<LinkEndpoint>; b?: Partial<LinkEndpoint> };
 
 const mapset = (id: number) => `/api/map-sets/${id}`;
 const mapsetBuilding = (id: number) => `/api/buildings/${id}/map-sets`;
 const mapsetEntry = (id: number) => `/api/map-set-entries/${id}`;
 const mapsetPose = (id: number) => `/api/map-set-poses/${id}`;
-const mapsetLink = (id: number) => `/api/map-set-links/${id}`;
 export const mapsetApi = {
   nav: (id: number) => call<MapSetNav>(`${mapset(id)}/nav`),
   list: (buildingId: number) => call<MapSetSummary[]>(mapsetBuilding(buildingId)),
@@ -763,11 +756,6 @@ export const mapsetApi = {
     call<{ entry: MapSetEntry; reload: "not_needed" | "started"; warning: string | null }>(
       `${mapsetEntry(entryId)}/origin-version`, post({ map_version_id: mapVersionId, revision }),
     ),
-  links: (id: number) => call<NavLinkData[]>(`${mapset(id)}/links`),
-  addLink: (id: number, body: Omit<NavLinkData, "id">) => call<NavLinkData>(`${mapset(id)}/links`, post(body)),
-  editLink: (linkId: number, patch: LinkPatch) =>
-    call<NavLinkData>(mapsetLink(linkId), { method: "PATCH", body: JSON.stringify(patch) }),
-  removeLink: (linkId: number) => call<void>(mapsetLink(linkId), { method: "DELETE" }),
   areaMapSet: (areaId: string) => call<AreaMapSet | null>(`${area(areaId)}/map-set`),
 };
 

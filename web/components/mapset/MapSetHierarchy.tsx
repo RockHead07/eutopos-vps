@@ -1,15 +1,14 @@
-import { Eye, EyeOff, Focus, Layers, LockKeyhole, Map, Milestone } from "lucide-react";
+import { Eye, EyeOff, Focus, Layers, LockKeyhole, Map } from "lucide-react";
 import { Foldout } from "@/components/editor3d/ui/Foldout";
 import { IconButton } from "@/components/editor3d/ui/IconButton";
 import { TreeRow } from "@/components/editor3d/ui/TreeRow";
-import type { MapSetDetail, NavLinkData } from "@/lib/api";
+import type { MapSetDetail } from "@/lib/api";
 import { useFormatNumber, useT } from "@/lib/i18n";
 import { entryStatus } from "@/lib/mapset/status";
 import type { MapSetSelection } from "./MapSetViewport";
 
-export function MapSetHierarchy({ detail, links, selection, hidden, isolated, missingMeshes, onSelect, onToggle, onIsolate }: {
+export function MapSetHierarchy({ detail, selection, hidden, isolated, missingMeshes, onSelect, onToggle, onIsolate }: {
   detail: MapSetDetail;
-  links: NavLinkData[];
   selection: MapSetSelection | null;
   hidden: ReadonlySet<number>;
   isolated: number | null;
@@ -45,10 +44,6 @@ export function MapSetHierarchy({ detail, links, selection, hidden, isolated, mi
               </>} /></ul>
             {status.reason && <p className="text-destructive pl-5">{t(status.reason)}</p>}
             {missingMeshes.has(entry.id) && <p className="text-muted-foreground pl-5">{t("editor3d.mapset.meshMissing")}</p>}
-            <ul className="ml-4">{links.filter(({ a, b }) => [a.area_id, b.area_id].includes(entry.area_id))
-              .map((link) => <TreeRow key={link.id} icon={Milestone} name={link.name}
-                selected={selection?.kind === "link" && selection.linkId === link.id}
-                onSelect={() => onSelect({ kind: "link", linkId: link.id, end: null })} />)}</ul>
           </li>;
         })}</ul>
       </Foldout>
