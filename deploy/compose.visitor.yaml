@@ -1,0 +1,22 @@
+# Pintu khusus pengunjung untuk /nav/ tanpa login Access (lihat deploy/README.md).
+# Dipakai bersama compose.yaml dan compose.tunnel.yaml lewat COMPOSE_FILE di deploy/.env.
+# Tanpa port terbuka ke host: hanya dijangkau oleh cloudflared di jaringan internal compose.
+
+services:
+  visitor:
+    # Versi stabil nginx Alpine dipatok penuh agar perilaku envsubst dan modul tidak berubah diam-diam.
+    image: nginx:1.28.3-alpine
+    environment:
+      # Alamat atau CIDR proxy di depan Cloudflare (IPv4/IPv6). Bawaan 192.0.2.1/32 gagal tertutup (403).
+      EUTOPOS_VISITOR_PROXY: ${EUTOPOS_VISITOR_PROXY:-192.0.2.1/32}
+      # Batasi envsubst agar variabel nginx ($uri, $host, dll.) tidak ikut terganti.
+      NGINX_ENVSUBST_FILTER: ^EUTOPOS_VISITOR_PROXY$
+    volumes:
+      - ./visitor/default.conf.template:/etc/nginx/templates/default.conf.template:ro
+      - ./visitor/25-validate-visitor.sh:/docker-entrypoint.d/25-validate-visitor.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8081/healthz || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+    restart: unless-stopped

@@ -1,0 +1,173 @@
+# Konfigurasi pintu khusus pengunjung: siapa boleh masuk, berapa banyak, lalu ke mana.
+# Berkas ini dirender oleh entrypoint nginx resmi dengan NGINX_ENVSUBST_FILTER=^EUTOPOS_VISITOR_PROXY$.
+
+# 1. Siapa yang boleh masuk (alamat proxy dari CF-Connecting-IP; kosong/tidak sah -> 0 -> 403)
+geo $http_cf_connecting_ip $visitor_proxy_ok {
+    default 0;
+    ${EUTOPOS_VISITOR_PROXY} 1;
+}
+
+# 2. Identitas pengunjung untuk pembatas laju (alamat kedua dari kanan di X-Forwarded-For)
+map $http_x_forwarded_for $visitor_ip {
+    default $http_cf_connecting_ip;
+    "~(?:^|,)\s*([^,\s]+)\s*,\s*[^,\s]+\s*$" $1;
+}
+
+map $visitor_proxy_ok $visitor_all {
+    default "";
+    1 "all";
+}
+
+# 3. Berapa banyak: 4 r/s per pengunjung dan 6 r/s global, burst 12 nodelay
+limit_req_zone $visitor_ip zone=visitor_per_ip:10m rate=4r/s;
+limit_req_zone $visitor_all zone=visitor_global:1m rate=6r/s;
+
+# Log akses minimal tanpa IP, kuki, atau query
+log_format visitor_min '$time_iso8601 "$request_method $uri" $status $body_bytes_sent $request_time';
+
+# Pemeriksaan kesehatan internal (tidak bergantung pada api maupun EUTOPOS_VISITOR_PROXY)
+server {
+    listen 127.0.0.1:8081;
+    server_tokens off;
+    access_log off;
+
+    location = /healthz {
+        return 200 "ok\n";
+    }
+}
+
+# 4. Ke mana: daftar putih jalur menuju api:8000
+server {
+    listen 8080;
+    server_tokens off;
+    absolute_redirect off;
+    access_log /dev/stdout visitor_min;
+
+    # Batas badan 8 MB tanpa menulis foto ke disk, batas waktu baca 60 detik
+    client_max_body_size 8m;
+    client_body_buffer_size 8m;
+    proxy_read_timeout 60s;
+    proxy_connect_timeout 5s;
+    proxy_send_timeout 60s;
+    limit_req_status 429;
+
+    # Resolusi dinamis agar pemulihan alamat api baru otomatis setelah deploy ulang
+    resolver 127.0.0.11 valid=10s;
+    set $api_upstream "api:8000";
+
+    # Header diteruskan dari tingkat server (jangan duplikasi proxy_set_header di dalam location)
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header Connection "";
+    proxy_set_header Cf-Access-Jwt-Assertion "";
+    proxy_set_header Cookie "";
+    proxy_set_header Authorization "";
+
+    # Gagal tertutup bila permintaan tidak datang dari proxy yang diizinkan
+    if ($visitor_proxy_ok = 0) {
+        return 403;
+    }
+
+    # Tolak karakter kendali di jalur agar $uri tidak memecah permintaan ke api
+    if ($uri ~ "[\x00-\x1f\x7f]") {
+        return 400;
+    }
+
+    # Akar dialihkan relatif ke halaman navigasi
+    location = / {
+        if ($request_method !~ ^(GET|HEAD)$) { return 405; }
+        return 302 /nav/;
+    }
+
+    # Halaman pengunjung
+    location = /nav {
+        if ($request_method !~ ^(GET|HEAD)$) { return 405; }
+        proxy_pass http://$api_upstream/nav$is_args$args;
+    }
+
+    location ^~ /nav/ {
+        if ($request_method !~ ^(GET|HEAD)$) { return 405; }
+        proxy_pass http://$api_upstream$uri$is_args$args;
+    }
+
+    # Aset statis halaman pengunjung
+    location ^~ /_next/static/ {
+        if ($request_method !~ ^(GET|HEAD)$) { return 405; }
+        proxy_pass http://$api_upstream$uri$is_args$args;
+    }
+
+    location ^~ /icons/ {
+        if ($request_method !~ ^(GET|HEAD)$) { return 405; }
+        proxy_pass http://$api_upstream$uri$is_args$args;
+    }
+
+    location ^~ /models/ {
+        if ($request_method !~ ^(GET|HEAD)$) { return 405; }
+        proxy_pass http://$api_upstream$uri$is_args$args;
+    }
+
+    location ^~ /route-style/ {
+        if ($request_method !~ ^(GET|HEAD)$) { return 405; }
+        proxy_pass http://$api_upstream$uri$is_args$args;
+    }
+
+    location = /icon.png {
+        if ($request_method !~ ^(GET|HEAD)$) { return 405; }
+        proxy_pass http://$api_upstream/icon.png$is_args$args;
+    }
+
+    # Isi navigasi
+    location = /v2/nav {
+        if ($request_method !~ ^(GET|HEAD)$) { return 405; }
+        proxy_pass http://$api_upstream/v2/nav$is_args$args;
+    }
+
+    location = /v2/occluder.bin {
+        if ($request_method !~ ^(GET|HEAD)$) { return 405; }
+        proxy_pass http://$api_upstream/v2/occluder.bin$is_args$args;
+    }
+
+    location = /navgraph {
+        if ($request_method !~ ^(GET|HEAD)$) { return 405; }
+        proxy_pass http://$api_upstream/navgraph$is_args$args;
+    }
+
+    location = /occluder.bin {
+        if ($request_method !~ ^(GET|HEAD)$) { return 405; }
+        proxy_pass http://$api_upstream/occluder.bin$is_args$args;
+    }
+
+    # Pencarian posisi (POST dengan batas laju per pengunjung dan global)
+    location = /v2/localize {
+        if ($request_method != POST) { return 405; }
+        limit_req zone=visitor_per_ip burst=12 nodelay;
+        limit_req zone=visitor_global burst=12 nodelay;
+        proxy_pass http://$api_upstream/v2/localize$is_args$args;
+    }
+
+    location = /v2/localize-multi {
+        if ($request_method != POST) { return 405; }
+        limit_req zone=visitor_per_ip burst=12 nodelay;
+        limit_req zone=visitor_global burst=12 nodelay;
+        proxy_pass http://$api_upstream/v2/localize-multi$is_args$args;
+    }
+
+    location = /localize {
+        if ($request_method != POST) { return 405; }
+        limit_req zone=visitor_per_ip burst=12 nodelay;
+        limit_req zone=visitor_global burst=12 nodelay;
+        proxy_pass http://$api_upstream/localize$is_args$args;
+    }
+
+    location = /localize-multi {
+        if ($request_method != POST) { return 405; }
+        limit_req zone=visitor_per_ip burst=12 nodelay;
+        limit_req zone=visitor_global burst=12 nodelay;
+        proxy_pass http://$api_upstream/localize-multi$is_args$args;
+    }
+
+    # Jalur lain tidak dibuka
+    location / {
+        return 404;
+    }
+}
