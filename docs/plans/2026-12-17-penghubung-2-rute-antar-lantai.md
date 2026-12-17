@@ -1,6 +1,6 @@
 # Penghubung lantai 2 dari 3: rute antar lantai, mode teks (rencana implementasi)
 
-**Status:** dieksekusi, Task 1 sampai 5 selesai (2026-12-17). Uji di ponsel dan uji lapangan 5 naik dan 5 turun belum dilakukan.
+**Status:** dieksekusi lewat PR #162 (2026-12-17). Uji di ponsel dan uji lapangan 5 naik dan 5 turun belum dilakukan.
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans (recommended) or superpowers:subagent-driven-development to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
