@@ -1,5 +1,6 @@
 """API daftar pemindaian tangga dan perhitungan pose/bentuk tangga milik MapSet."""
 
+import h5py
 import numpy as np
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
@@ -51,6 +52,9 @@ def _scan_item(job: MapJob, params: dict) -> dict | None:
         return None
     try:
         raw = read_frames(frames_path)
+        # Pekerjaan yang terhenti di tengah bisa meninggalkan .h5 setengah tertulis.
+        for path in (features_path, global_path):
+            h5py.File(path, "r").close()
     except (OSError, ValueError):
         return None
     if not raw:

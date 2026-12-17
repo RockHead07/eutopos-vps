@@ -81,6 +81,21 @@ def test_unreadable_scan_is_skipped(building, tmp_path):
     assert [it["job_id"] for it in r.json()] == [j_ok.id]
 
 
+@pytest.mark.parametrize("name", ["kp1024-r1024/features.h5", "global-r512.h5"])
+def test_half_written_features_are_skipped(building, tmp_path, name):
+    # Pekerjaan yang terhenti di tengah meninggalkan berkas .h5 yang tidak bisa dibuka.
+    j_ok = _add_job(building.engine, "origin", "done")
+    j_bad = _add_job(building.engine, "origin", "failed")
+    walk = _stair_walk_points(cap_pose_in_m=IDENTITY)
+    _write_scan(tmp_path, "origin", j_ok.id, walk)
+    broken = _write_scan(tmp_path, "origin", j_bad.id, walk) / name
+    broken.write_bytes(broken.read_bytes()[:100])
+
+    r = building.get(SCANS_URL)
+    assert r.status_code == 200, r.text
+    assert [it["job_id"] for it in r.json()] == [j_ok.id]
+
+
 def test_create_and_latest_survey_validations(building):
     # Latest kosong sebelum ada perhitungan.
     r_empty = building.get(LATEST_URL)
