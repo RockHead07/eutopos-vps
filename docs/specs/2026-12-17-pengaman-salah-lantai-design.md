@@ -66,7 +66,7 @@ Dua bidang form baru di `POST /v2/localize` dan `POST /v2/localize-multi`, kedua
 
 **Aturan klien `/nav/`**
 - `area_ids` dikirim hanya bila ada lebih dari satu lantai yang bisa dipakai, diisi `areaIds` lantai aktif.
-- `compare_floors` menyala sejak lantai dipilih lewat tombol sampai fix pertama diterima, dan menyala lagi setelah tiga hasil
+- `compare_floors` menyala sejak lantai dipilih lewat tombol sampai dua fix diterima, dan menyala lagi setelah tiga hasil
   inlier rendah berturut-turut (`LOW_LIGHT_STREAK`).
 - Bila `other_floor` muncul pada 2 dari 3 hasil terakhir dan menunjuk lantai yang sama, HUD bertanya:
 
@@ -83,6 +83,10 @@ Kamera tampaknya di Lantai 9. Benar?
 2 kali pada 24 dari 60. Jadi satu foto belum cukup untuk menuduh pengunjung salah pilih. Batasnya: bila pengunjung salah
 memilih, 24 dari 60 foto memicu pertanyaan dan 28 tetap dijawab di lantai yang salah dipilih itu. Nilai ini konstanta bernama dan boleh
 disetel setelah uji lapangan.
+
+**Dasar berhenti setelah dua fix:** simulasi 43 titik mulai (saling tumpang tindih, dari tiga pemindaian) pada urutan foto yang sama,
+paling banyak 8 foto tiap titik. Bila pembanding mati setelah satu fix, salah pilih lantai memicu pertanyaan di 10 dari 43 titik.
+Setelah dua fix: 21 dari 43. Pertanyaan keliru saat lantainya benar: 1 lalu 2 dari 43. Penjaga lompatan dan jalur multi tidak ikut disimulasikan.
 
 ## 5. Daftar lantai di `/nav/`
 
@@ -111,7 +115,7 @@ pengunjung memilih dan menampilkan lantai kosong. Server tetap mengirim semua la
 1. Permintaan tanpa `area_ids` memberi respons yang sama seperti `main` pada tes yang ada, tanpa mengubah tes itu.
 2. Tes server: peta di luar `area_ids` tidak pernah menjawab; dua peta selantai tetap bisa `ambiguous_member`; `other_floor` muncul
    tepat pada rasio 2; 409 bila tidak ada peta yang dilayani; jalur tunggal dan multi sama-sama tercakup.
-3. Tes klien: satu lantai tidak mengirim bidang baru; lantai kosong tidak tampil; aturan 2 dari 3; tombol "Tidak" mematikan pembanding.
+3. Tes klien: satu lantai tidak mengirim bidang baru; lantai kosong tidak tampil; aturan 2 dari 3; pembanding mati setelah dua fix; tombol "Tidak" mematikan pembanding.
 4. Tes registrasi: acuan lantai lain tidak dicoba; usulan lintas lantai tidak bisa diterapkan; MapSet tak terkelola tidak berubah.
 5. Pemeriksaan ulang 60 foto pada salinan data nyata: 0 jawaban dari lantai salah, dan paling sedikit 47 foto terjawab.
 6. Uji ponsel setelah deploy: 5 kali mulai di tiap lantai, tidak ada pin di lantai yang salah. Satu kali sengaja salah memilih

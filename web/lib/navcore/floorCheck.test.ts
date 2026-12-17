@@ -24,10 +24,16 @@ test("asks after two of the last three answers point to the same floor", () => {
   assert.equal(suggestedFloor(run(other(null), other(null))), null);
 });
 
-test("comparison stops after a fix and returns after a low inlier streak", () => {
-  const fixed = run(other("upper"), { kind: "fix" });
-  assert.deepEqual(fixed, { comparing: false, denied: false, history: [] });
-  assert.equal(nextFloorCheck(fixed, { kind: "low_streak" }).comparing, true);
+test("comparison stops after two fixes and returns after a low inlier streak", () => {
+  const fix: FloorEvent = { kind: "fix" };
+  const once = run(other("upper"), fix);
+  assert.equal(once.comparing, true);
+  assert.equal(suggestedFloor(nextFloorCheck(once, other("upper"))), "upper");
+  const fixed = nextFloorCheck(once, fix);
+  assert.deepEqual(fixed, { comparing: false, denied: false, fixes: 2, history: [] });
+  const again = nextFloorCheck(fixed, { kind: "low_streak" });
+  assert.equal(again.comparing, true);
+  assert.equal(nextFloorCheck(again, fix).comparing, true);
 });
 
 test("denying keeps the comparison off until a new check starts", () => {
@@ -39,7 +45,7 @@ test("denying keeps the comparison off until a new check starts", () => {
 test("form fields list the active floor only when there is a choice", () => {
   assert.deepEqual(floorFields(model, "origin", startFloorCheck()),
     [["area_ids", "origin"], ["area_ids", "member"], ["compare_floors", "true"]]);
-  assert.deepEqual(floorFields(model, "origin", run({ kind: "fix" })), [["area_ids", "origin"], ["area_ids", "member"]]);
+  assert.deepEqual(floorFields(model, "origin", run({ kind: "fix" }, { kind: "fix" })), [["area_ids", "origin"], ["area_ids", "member"]]);
   assert.deepEqual(floorFields(oneFloor, "origin", startFloorCheck()), []);
   assert.deepEqual(floorFields(v1, "v1", startFloorCheck()), []);
 });
