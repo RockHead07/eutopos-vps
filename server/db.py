@@ -379,6 +379,7 @@ class MapSet(SQLModel, table=True):
     slug: str
     name: str
     origin_area_id: str = Field(foreign_key="area.id")
+    stair_guidance: str = Field(default="text", sa_column_kwargs={"server_default": "text"})
     content_revision: int = Field(default=0, sa_column_kwargs={"server_default": text("0")})
     created_by: str
     created_at: datetime = Field(
@@ -408,6 +409,16 @@ class MapSetFloor(SQLModel, table=True):
     name: str
     order_index: int
     floor_z: float | None = None
+
+
+class MapSetConnector(SQLModel, table=True):
+    __tablename__ = "map_set_connector"
+
+    id: str = Field(primary_key=True)
+    map_set_id: int = Field(foreign_key="map_set.id", ondelete="CASCADE")
+    name: str
+    kind: str
+    points: list[dict] = Field(sa_type=JSON)
 
 
 class MapSetPoi(SQLModel, table=True):

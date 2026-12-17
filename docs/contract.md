@@ -51,6 +51,13 @@ sebagai string buram untuk dibandingkan, bukan menguraikannya sebagai tanggal.
 `POST /v2/localize` dan `POST /v2/localize-multi` memakai formulir multipart seperti
 `/localize` dan `/localize-multi`. Tambahkan `hint_area_id` opsional untuk menyertakan
 anggota yang dikenal dalam empat kandidat terbaik. Petunjuk yang tidak dikenal diabaikan.
+Kedua endpoint menerima bidang `area_ids` berulang (maksimal 8 ID anggota lantai aktif).
+Jika tidak satu pun dilayani, responsnya HTTP 409 `floor is not served`.
+Dengan filter ini, `compare_floors` (bawaan `false`) dapat diaktifkan untuk membandingkan
+kandidat di luar lantai aktif. Bila hasilnya `reason: "other_floor"`, pose ditolak dan
+`other_area_id` menunjukkan anggota lantai lain. Bidang `other_area_id` hanya ada bila
+`area_ids` dikirim dan bernilai `null` bila tidak ada pemenang di lantai lain.
+
 Untuk satu foto, `prior_x`, `prior_y` dan `prior_radius_m` dinyatakan dalam meter di M.
 
 - `contract_version` bernilai 2. `map_set` adalah slug. `map_set_revision` adalah penanda
@@ -104,6 +111,19 @@ Tujuan di M memakai `area_id: null` serta menyertakan `category` dan `aliases`. 
 bake per area. Lihat `tests/fixtures/nav_v2_managed_response.json`. Draf tidak dibaca oleh
 pengunjung dan versi kontrak tetap 2.
 
+Dua bidang di tingkat atas ikut menentukan `revision` dan `ETag`:
+
+- `connectors` adalah daftar objek `{id, name, kind, points}` terbit. `id` berupa UUID,
+  `name` berupa teks, `kind` bernilai `stairs` atau `elevator`. Tiap penghubung memiliki
+  2 sampai 20 titik berurutan `{floor_id, x, y, z}` dalam meter di M. Pada titik henti,
+  `floor_id` adalah UUID lantai dan `z` diisi dari `floor_z` saat terbit (di draf `null`).
+  `floor_id: null` menandai bordes dengan tinggi eksplisit. Tangga menghubungkan dua
+  lantai berbeda melalui nol atau lebih titik bordes. Lift hanya memuat titik henti
+  di lantai yang berbeda. Publikasi lama tanpa bidang ini menghasilkan `[]`.
+- `stair_guidance` (`"text"` atau `"arrows"`) dibaca langsung dari MapSet. Pengaturan
+  ini tidak ikut draf, publikasi, atau pemulihan dan tidak menaikkan revisi draf.
+
+Tanpa publikasi aktif, `connectors` bernilai `[]` dan `stair_guidance` bernilai `"text"`.
 Tanpa publikasi aktif, termasuk sesudah penyiapan pertama, berlaku aturan gabungan lama:
 
 - `floors` diurutkan dari lantai terendah (`floor_z` menaik). Anggota digabung ke lantai yang sama

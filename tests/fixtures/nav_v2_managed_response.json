@@ -2,7 +2,9 @@
   "contract_version": 2,
   "map_set": "test-set",
   "map_set_revision": "81bd83c921ab",
-  "revision": "12b04226089b",
+  "revision": "9f501c2989a4",
+  "connectors": [],
+  "stair_guidance": "text",
   "floors": [
     {
       "floor_id": "00000000-0000-0000-0000-000000000002",

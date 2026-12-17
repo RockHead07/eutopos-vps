@@ -49,7 +49,7 @@
 
 **Files:**
 - Create: `server/migrations/versions/0014_map_set_connector.py`, `tests/test_mapset_connectors.py`
-- Modify: `server/db.py`, `server/mapset_content.py`, `server/mapset_content_api.py`, `server/mapset_nav.py`, `tests/fixtures/nav_v2_response.json`
+- Modify: `server/db.py`, `server/mapset_content.py`, `server/mapset_content_api.py`, `server/mapset_nav.py`, `docs/contract.md`, `tests/fixtures/nav_v2_response.json`, `tests/fixtures/nav_v2_managed_response.json`
 
 **Interfaces (Produces):**
 
@@ -107,7 +107,7 @@ Di publikasi dan `/v2/nav`, `z` titik henti berisi `floor_z` lantainya. Di draf 
 | `connector_floor_empty` | Salah satu lantai tanpa anggota yang dapat dipakai atau tanpa `floor_z` | `floor_id`, `x`, `y` titik henti itu |
 | `connector_height_order` | Bordes di 4,02 m pada tangga 0 ke 4 m. Di 4,0 m tidak ada peringatan | `floor_id` titik henti pertama, `x`, `y` bordes |
 | `connector_off_walkable` | Titik henti 0,6 m dari sel jalan terdekat. Di 0,4 m tidak ada | `floor_id`, `x`, `y` titik henti |
-| `connector_slope` | Ruas 14 dan 46 derajat. Ruas 15 dan 45 derajat serta ruas datar tidak | `floor_id` titik henti pertama, `x`, `y` awal ruas, `slope_deg` satu desimal |
+| `connector_slope` | Ruas 14 dan 46 derajat. Ruas 15 dan 45 derajat serta ruas datar tidak. Ruas dianggap datar bila beda tingginya 0,01 m atau kurang | `floor_id` titik henti pertama, `x`, `y` awal ruas, `slope_deg` satu desimal |
 
 Satu penghubung dengan `connector_floor_empty` tidak diperiksa untuk jenis lain. Lift tidak diperiksa kemiringannya. Jarak ke sel jalan diukur ke tepi sel, sama dengan `onWalkable` di `web/lib/mapset/links.ts`. Perbandingan sudut memakai toleransi 0,05 derajat.
 
@@ -118,7 +118,14 @@ Satu penghubung dengan `connector_floor_empty` tidak diperiksa untuk jenis lain.
   - `PUT /api/map-sets/{group_id}/stair-guidance` dengan badan `{"mode": "text" | "arrows"}` menjawab `{"stair_guidance": mode}`.
   - `nav_payload` menambah `connectors` dan `stair_guidance` ke badan yang di-hash. MapSet tanpa publikasi: `[]` dan `"text"`.
   - `clear_content` menghapus penghubung sebelum lantai dan mengembalikan `stair_guidance` ke `text`.
-- [ ] **Step 4:** Tambahkan dua kunci baru ke `tests/fixtures/nav_v2_response.json` (`"connectors": []`, `"stair_guidance": "text"`) dan sesuaikan `revision`-nya. Ini satu-satunya fixture yang berubah.
+- [ ] **Step 4:** Tambahkan dua kunci baru (`"connectors": []`, `"stair_guidance": "text"`) ke kedua fixture respons `/v2/nav`, dan sesuaikan `revision`-nya. Kunci lain tidak berubah.
+
+| Fixture | `revision` baru |
+| --- | --- |
+| `tests/fixtures/nav_v2_response.json` | `278d012800c4` |
+| `tests/fixtures/nav_v2_managed_response.json` | `9f501c2989a4` |
+
+- [ ] **Step 4b:** Perbarui `docs/contract.md`: `connectors` dan `stair_guidance` di `GET /v2/nav` (bentuk, arti `floor_id: null`, dan bahwa `stair_guidance` tidak ikut publikasi), serta yang terlewat dari pekerjaan sebelumnya di `/v2/localize` dan `/v2/localize-multi`: `area_ids`, `compare_floors`, `reason: "other_floor"`, `other_area_id` (hanya ada bila `area_ids` dikirim), dan 409 `floor is not served`.
 - [ ] **Step 5:** Suite penuh, termasuk `tests/test_db.py` yang membandingkan migrasi dengan model. Expected: semua lulus.
 - [ ] **Step 6:** Commit `feat(mapset): penghubung lantai di draf, terbitan, dan /v2/nav`.
 
@@ -204,7 +211,7 @@ Titik bordes yang tingginya sama dengan bordes di sebelahnya (selisih 0,01 m ata
 Tambahkan juga: `applyOps` dan `inverseOps` mengembalikan bentuk penghubung persis setelah `movePoint`, `addPoint`, dan hapus (di `content.test.ts`), dan `connectorChanges(data, nav)` memberi `{ added, changed, removed }` dengan membandingkan `name`, `kind`, dan `points` tanpa `z` titik henti (di `problems.test.ts`).
 
 - [ ] **Step 2:** `node --test "lib/**/*.test.ts"` dari `web/`. Expected: gagal, modul belum ada.
-- [ ] **Step 3: Implementasi**, lalu jalankan lagi. Expected: semua lulus.
+- [ ] **Step 3: Implementasi**, lalu jalankan lagi bersama `npx tsc --noEmit`. Expected: semua lulus. Data contoh `before` di `content.test.ts` bertipe `Content`, jadi mendapat `connectors: []`. Pernyataan tesnya tidak berubah.
 - [ ] **Step 4:** Commit `feat(mapset): aturan bentuk penghubung di klien`.
 
 ---
@@ -218,7 +225,7 @@ Tambahkan juga: `applyOps` dan `inverseOps` mengembalikan bentuk penghubung pers
 
 `MapSetBottom` pindah dari `LinkInspector.tsx` ke berkasnya sendiri.
 
-- [ ] **Step 1: Hapus alat lama.** Endpoint `/links` dan `/map-set-links`, tipe `NavLinkData` dan `LinkEndpoint`, `pasteLink`, `withRecentLink`, jenis `link` di papan klip, dan teks yang tidak lagi dipakai. Tes lama yang boleh dihapus hanya: dua berkas di atas, dan bagian `link` di `web/lib/editorClipboard.test.ts`. Ganti dengan satu tes: `readClipboard` memberi `null` untuk isi lama berjenis `link`.
+- [ ] **Step 1: Hapus alat lama.** Endpoint `/links` dan `/map-set-links`, tipe `NavLinkData` dan `LinkEndpoint`, `pasteLink`, `withRecentLink`, jenis `link` di papan klip, dan teks yang tidak lagi dipakai. Tes lama yang boleh dihapus hanya: dua berkas di atas, dan bagian `link` di `web/lib/editorClipboard.test.ts`. Di berkas itu `items.link` dipakai di tiga tempat: tes khusus `pasteLink` dan `withRecentLink` dihapus utuh, sedangkan pada tes campuran (`read returns null ...`, `write then read ...`, dan dua tes `cut item ...`) hanya baris `link`-nya yang dihapus. Tambahkan satu tes: `readClipboard` memberi `null` untuk isi lama berjenis `link`.
 - [ ] **Step 2: Alat Tangga atau lift.** Tombol di tempat Tambah penghubung, dengan pilihan jenis di baris status, bawaan tangga. Klik area jalan di lantai aktif, pilih lantai kedua, klik area jalan di sana, lalu penghubung baru terpilih dan alat kembali ke Pilih. Penghubung disimpan lewat `draft.edit([put("connector", c)], c.name)`, jadi undo dan redo berlaku. Escape membatalkan. Nama bawaan `Tangga {n}` atau `Lift {n}`.
 - [ ] **Step 3: Gambar 3D.** Bola 0,3 m di tiap titik dan silinder 0,12 m di antaranya. Penghubung tampil bila menyentuh lantai aktif atau sedang terpilih. Klik pada silinder memilih penghubung, klik pada bola memilih titiknya. Titik bordes memakai alat geser tiga sumbu, titik henti hanya mendatar, dengan lompatan 0,05 m. Satu geseran adalah satu langkah undo.
 - [ ] **Step 4: Lantai bertumpuk.** Saat alat dipakai setelah klik pertama, atau saat satu penghubung terpilih, anggota di semua lantai yang disentuhnya tampil sebagai lantai bayangan. Nilai kotak "Tampilkan lantai lain" tidak diubah, jadi tampilan kembali sendiri setelah pilihan dilepas.

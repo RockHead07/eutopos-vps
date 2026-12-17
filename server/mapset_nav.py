@@ -247,6 +247,10 @@ def nav_payload(
         )
 
     body = {
+        "connectors": publication.payload.get("connectors", []) if publication else [],
+        "stair_guidance": s.get(MapSet, publication.map_set_id).stair_guidance
+        if publication
+        else "text",
         "contract_version": MAPSET_CONTRACT_VERSION,
         "map_set": slug,
         "map_set_revision": set_revision,
@@ -255,15 +259,7 @@ def nav_payload(
         "issues": top_issues,
     }
     revision = hashlib.sha256(json.dumps(body, sort_keys=True).encode("utf-8")).hexdigest()[:12]
-    return {
-        "contract_version": MAPSET_CONTRACT_VERSION,
-        "map_set": slug,
-        "map_set_revision": set_revision,
-        "revision": revision,
-        "floors": floors,
-        "members": members_out,
-        "issues": top_issues,
-    }
+    return {**body, "revision": revision}
 
 
 @router.get("/nav")

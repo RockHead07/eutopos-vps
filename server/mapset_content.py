@@ -14,6 +14,7 @@ from server import area_api, mapset_grid, mapset_serving, nav_api, walkable
 from server.db import (
     AreaNav,
     MapSet,
+    MapSetConnector,
     MapSetEntry,
     MapSetFloor,
     MapSetObject,
@@ -30,6 +31,8 @@ from server.db import (
 from server.mapset_math import Pose4
 
 MIN_FLOOR_GAP_M = 2.0
+CONNECTOR_SNAP_M = 0.5
+SLOPE_DEG = (15.0, 45.0)
 CATEGORIES = frozenset(
     {
         "classroom",
@@ -119,6 +122,36 @@ def clean_object(value: dict) -> dict:
     except (TypeError, OverflowError) as exc:
         raise ValueError("invalid object") from exc
     return dict(floor_id=clean_id(value.get("floor_id")), **fields)
+
+
+def clean_connector(value: dict) -> dict:
+    kind = value.get("kind")
+    raw = value.get("points")
+    if kind not in ("stairs", "elevator") or not isinstance(raw, list) or not 2 <= len(raw) <= 20:
+        raise ValueError("invalid connector")
+    points = []
+    stops = set()
+    for i, item in enumerate(raw):
+        point = _dict(item)
+        floor_id, z = point.get("floor_id"), point.get("z")
+        if "floor_id" not in point or "z" not in point:
+            raise ValueError("incomplete connector point")
+        if kind == "elevator" or i in (0, len(raw) - 1):
+            floor_id = clean_id(floor_id)
+            if floor_id in stops or z is not None:
+                raise ValueError("invalid connector stop")
+            stops.add(floor_id)
+        else:
+            if floor_id is not None:
+                raise ValueError("invalid landing")
+            z = _coordinate(z)
+        current = dict(
+            floor_id=floor_id, x=_coordinate(point.get("x")), y=_coordinate(point.get("y")), z=z
+        )
+        if points and points[-1] == current:
+            raise ValueError("duplicate connector point")
+        points.append(current)
+    return dict(name=_name(value.get("name")), kind=kind, points=points)
 
 
 def decode_floor_grid(payload) -> walkable.Grid:
@@ -314,11 +347,17 @@ def publication_info(p):
     )
 
 
+def _connectors(s, group_id):
+    return [c.model_dump(exclude={"map_set_id"}) for c in _rows(s, MapSetConnector, group_id)]
+
+
 def read_content(s, group):
     floors = _rows(s, MapSetFloor, group.id, MapSetFloor.order_index)
     members = members_for(s, group)
     return dict(
         managed=bool(floors),
+        stair_guidance=group.stair_guidance,
+        connectors=_connectors(s, group.id),
         revision=group.content_revision,
         params=nav_api._params(AreaNav(area_id=group.origin_area_id)),
         floors=[f.model_dump(exclude={"map_set_id"}) for f in floors],
@@ -476,6 +515,7 @@ def _apply(s, group, op, user, sources):
         "floor": (MapSetFloor, clean_floor),
         "poi": (MapSetPoi, clean_poi),
         "object": (MapSetObject, clean_object),
+        "connector": (MapSetConnector, clean_connector),
     }
     kind = op.get("kind")
     if action not in ("put", "delete") or not isinstance(kind, str) or kind not in models:
@@ -493,12 +533,20 @@ def _apply(s, group, op, user, sources):
                     is not None
                 ):
                     raise Conflict("floor still in use")
+            if any(
+                p["floor_id"] == key for c in _rows(s, MapSetConnector, group.id) for p in c.points
+            ):
+                raise Conflict("floor still in use")
             if len(_rows(s, MapSetFloor, group.id)) == 1:
                 raise Conflict("cannot delete last floor")
         s.delete(row)
         return
     fields = clean(_dict(op.get("value")))
-    if cls is not MapSetFloor:
+    if cls is MapSetConnector:
+        for point in fields["points"]:
+            if point["floor_id"] is not None:
+                _owned(s, MapSetFloor, point["floor_id"], group.id)
+    elif cls is not MapSetFloor:
         _owned(s, MapSetFloor, fields["floor_id"], group.id)
     if row is None:
         s.add(cls(id=key, map_set_id=group.id, **fields))
@@ -613,6 +661,91 @@ def content_issues(floors, pois, members) -> tuple[list[dict], list[dict]]:
     return blocking, warnings
 
 
+def _near_walkable(grid, x, y):
+    """Ukur ke tepi sel, termasuk saat titik berada di luar batas grid."""
+    if grid is None:
+        return False
+    ox, oy = grid.origin
+    cell = grid.cell_m
+    r = CONNECTOR_SNAP_M
+    left = max(0, math.ceil((x - r - ox) / cell) - 1)
+    right = min(grid.width - 1, math.floor((x + r - ox) / cell))
+    bottom = max(0, math.ceil((y - r - oy) / cell) - 1)
+    top = min(grid.height - 1, math.floor((y + r - oy) / cell))
+    for row in range(bottom, top + 1):
+        y0 = oy + row * cell
+        dy = max(y0 - y, y - (y0 + cell), 0)
+        for col in range(left, right + 1):
+            if grid.cells[row, col]:
+                x0 = ox + col * cell
+                dx = max(x0 - x, x - (x0 + cell), 0)
+                if math.hypot(dx, dy) <= r:
+                    return True
+    return False
+
+
+def _connector_warnings(connector, points, floors):
+    first = points[0]
+
+    def issue(kind, p, **extra):
+        return dict(
+            kind=kind,
+            connector_id=connector["id"],
+            name=connector["name"],
+            floor_id=p["floor_id"] or first["floor_id"],
+            x=p["x"],
+            y=p["y"],
+            **extra,
+        )
+
+    stops = [p for p in points if p["floor_id"] is not None]
+    missing = [p for p in stops if p["z"] is None]
+    if missing:
+        return [issue("connector_floor_empty", p) for p in missing]
+    warnings = [
+        issue("connector_off_walkable", p)
+        for p in stops
+        if not _near_walkable(floors[p["floor_id"]].grid, p["x"], p["y"])
+    ]
+    if connector["kind"] == "elevator":
+        return warnings
+    low, high = sorted((first["z"], points[-1]["z"]))
+    for p in points[1:-1]:
+        if not low <= p["z"] <= high:
+            warnings.append(issue("connector_height_order", p))
+    for a, b in pairwise(points):
+        rise = abs(b["z"] - a["z"])
+        if rise <= 0.01 or math.isclose(rise, 0.01, rel_tol=0, abs_tol=1e-12):
+            continue
+        run = math.hypot(b["x"] - a["x"], b["y"] - a["y"])
+        slope = math.degrees(math.atan2(rise, run))
+        if not SLOPE_DEG[0] - 0.05 <= slope <= SLOPE_DEG[1] + 0.05:
+            warnings.append(issue("connector_slope", a, slope_deg=round(slope, 1)))
+    return warnings
+
+
+def connector_issues(floors, connectors, members) -> tuple[list[dict], list[dict]]:
+    """Salin tinggi titik henti hanya untuk terbitan, tanpa mengubah draf."""
+    usable = {m["floor_id"] for m in members if m["usable"]}
+    by_id = {f.floor.id: f for f in floors if f.floor.id in usable}
+    published, warnings = [], []
+    for connector in connectors:
+        points = []
+        for p in connector["points"]:
+            point = p.copy()
+            if p["floor_id"] is not None:
+                floor = by_id.get(p["floor_id"])
+                point["z"] = floor.floor_z if floor else None
+            points.append(point)
+        issues = _connector_warnings(connector, points, by_id)
+        warnings.extend(issues)
+        if not any(
+            i["kind"] in ("connector_floor_empty", "connector_height_order") for i in issues
+        ):
+            published.append(dict(connector, points=points))
+    return published, warnings
+
+
 def publication_payload(floors, pois, objects) -> dict:
     snapshots = []
     members = {}
@@ -663,9 +796,13 @@ def evaluate(s, group, body, *, publish=False):
     floors = [_read_floor(f, by_id[f.id], members) for f in rows]
     pois = _rows(s, MapSetPoi, group.id)
     blocking, warnings = content_issues(floors, pois, members)
+    connectors, issues = connector_issues(floors, _connectors(s, group.id), members)
+    warnings.extend(issues)
     if not publish or blocking:
         return blocking, warnings, None
-    return blocking, warnings, publication_payload(floors, pois, _rows(s, MapSetObject, group.id))
+    payload = publication_payload(floors, pois, _rows(s, MapSetObject, group.id))
+    payload["connectors"] = connectors
+    return blocking, warnings, payload
 
 
 def _deactivate(s, group_id):
@@ -713,7 +850,8 @@ def revert(s, group, body):
 def clear_content(s, group_id):
     """Hapus eksplisit juga pada SQLite yang tidak menegakkan foreign key."""
     s.execute(update(MapSetEntry).where(MapSetEntry.map_set_id == group_id).values(floor_id=None))
-    for cls in (MapSetPublication, MapSetPoi, MapSetObject, MapSetFloor):
+    s.execute(update(MapSet).where(MapSet.id == group_id).values(stair_guidance="text"))
+    for cls in (MapSetPublication, MapSetConnector, MapSetPoi, MapSetObject, MapSetFloor):
         s.execute(delete(cls).where(cls.map_set_id == group_id))
 
 

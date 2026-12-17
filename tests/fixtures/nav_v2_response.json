@@ -2,7 +2,7 @@
   "contract_version": 2,
   "map_set": "test-set",
   "map_set_revision": "abcdef123456",
-  "revision": "307d72c38864",
+  "revision": "278d012800c4",
   "floors": [
     {
       "floor_id": "origin",
@@ -73,5 +73,7 @@
       "occluder": false
     }
   ],
-  "issues": []
+  "issues": [],
+  "connectors": [],
+  "stair_guidance": "text"
 }
