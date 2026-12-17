@@ -1,5 +1,7 @@
 # Penghubung lantai 1 dari 3: server dan editor (rencana implementasi)
 
+**Status:** dieksekusi, merged sebagai PR #160 (2026-12-17) dan ter-deploy. Migrasi `0014` berhasil di PostgreSQL PC lab. Dua bug gambar tangga hanya terlihat saat diperiksa di browser.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans (recommended) or superpowers:subagent-driven-development to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Admin memasang tangga dan lift sebagai objek di editor MapSet, ikut draf, undo, dan Terbitkan. Pengunjung belum melihat perubahan.

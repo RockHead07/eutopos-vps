@@ -538,6 +538,41 @@ class MapSetRegistration(SQLModel, table=True):
     finished_at: datetime | None = Field(default=None, sa_type=DateTime(timezone=True))
 
 
+class StairSurvey(SQLModel, table=True):
+    """Pekerjaan latar menghitung pose lantai dan bentuk tangga dari pemindaian."""
+
+    __tablename__ = "stair_survey"
+    __table_args__ = (
+        Index(
+            "one_active_survey_per_set",
+            "map_set_id",
+            unique=True,
+            postgresql_where=text("status IN ('queued', 'running')"),
+            sqlite_where=text("status IN ('queued', 'running')"),
+        ),
+    )
+
+    id: int | None = Field(default=None, primary_key=True)
+    map_set_id: int = Field(foreign_key="map_set.id", ondelete="CASCADE", index=True)
+    # Tanpa foreign key supaya lantai tetap bisa dihapus walau pernah dihitung.
+    upper_floor_id: str
+    lower_floor_id: str
+    job_ids: list[int] = Field(default_factory=list, sa_type=JSON)
+    status: str = "queued"
+    progress: float = 0
+    error: str | None = None
+    summary: dict = Field(default_factory=dict, sa_type=JSON)
+    result_pose_id: int | None = Field(
+        default=None, foreign_key="map_set_pose.id", ondelete="SET NULL"
+    )
+    created_by: str
+    created_at: datetime = Field(
+        default_factory=lambda: datetime.now(UTC), sa_type=DateTime(timezone=True)
+    )
+    started_at: datetime | None = Field(default=None, sa_type=DateTime(timezone=True))
+    finished_at: datetime | None = Field(default=None, sa_type=DateTime(timezone=True))
+
+
 class NavLink(SQLModel, table=True):
     """Penghubung dengan ujung di kerangka lokal tiap area."""
 
