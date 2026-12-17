@@ -21,13 +21,27 @@ Setelah menerbitkan versi baru, muat ulang layanan: docker compose restart api
 import argparse
 import json
 import os
+import re
+import secrets
+import shutil
+import zipfile
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import numpy as np
 from sqlmodel import Session, select
 
-from server import alignment, floorplan, jobs, mapset, mesh_jobs, navgraph, navmesh, quick_align
+from server import (
+    alignment,
+    floorplan,
+    frame_package,
+    jobs,
+    mapset,
+    mesh_jobs,
+    navgraph,
+    navmesh,
+    quick_align,
+)
 from server.db import (
     DEFAULT_ORG_SLUG,
     Alignment,
@@ -178,6 +192,105 @@ def _mesh_import(args: argparse.Namespace, session: Session) -> None:
         raise SystemExit(str(exc)) from exc
 
 
+_REBUILD_JPG = re.compile(r"[0-9]{6}\.jpg")
+
+
+def _pack_frame_zip(
+    zip_path: Path, photos: list[Path], metadata_files: list[tuple[str, Path]]
+) -> None:
+    """Bungkus foto dan metadata ke ZIP berformat paket foto aplikasi Capture."""
+    with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_STORED) as archive:
+        for photo in photos:
+            archive.write(photo, arcname=f"images/{photo.name}")
+        for arcname, source in metadata_files:
+            archive.write(source, arcname=arcname)
+
+
+def _rebuild(args: argparse.Namespace, session: Session) -> None:
+    old_job = session.get(MapJob, args.job_id)
+    if old_job is None:
+        raise SystemExit(f"pekerjaan id {args.job_id} tidak ditemukan")
+    if old_job.status not in ("done", "failed"):
+        raise SystemExit(
+            f"pekerjaan {old_job.id} berstatus {old_job.status}; "
+            "hanya pekerjaan selesai atau gagal yang bisa dibangun ulang"
+        )
+
+    dataset_dir = DATA / "jobs" / str(old_job.id) / "dataset"
+    mapping_dir = dataset_dir / "mapping"
+    query_dir = dataset_dir / "query"
+    capture_dir = MAPS / old_job.area_id / f"job-{old_job.id}" / "capture"
+    frames_path = capture_dir / "frames.jsonl"
+
+    mapping_photos = (
+        sorted(p for p in mapping_dir.iterdir() if p.is_file() and _REBUILD_JPG.fullmatch(p.name))
+        if mapping_dir.is_dir()
+        else []
+    )
+    if not mapping_photos:
+        raise SystemExit(f"foto peta tidak ditemukan di {mapping_dir}")
+    if not frames_path.is_file():
+        raise SystemExit(f"frames.jsonl tidak ditemukan di {frames_path}")
+
+    query_photos = (
+        sorted(p for p in query_dir.iterdir() if p.is_file() and _REBUILD_JPG.fullmatch(p.name))
+        if query_dir.is_dir()
+        else []
+    )
+
+    area = session.get(Area, old_job.area_id)
+    area_name = args.name or (area.name if area is not None else old_job.area_id)
+    building_id = area.building_id if area is not None else None
+
+    pkg_dir = DATA / "rebuilds" / f"from-{old_job.id}-{secrets.token_hex(4)}"
+    pkg_dir.mkdir(parents=True, exist_ok=False)
+    try:
+        metadata_files = [
+            (name, capture_dir / name)
+            for name in sorted(frame_package.METADATA)
+            if (capture_dir / name).is_file()
+        ]
+        peta_zip = pkg_dir / "peta.zip"
+        _pack_frame_zip(peta_zip, mapping_photos, metadata_files)
+        videos: list[dict] = [
+            {
+                "path": str(peta_zip.resolve()),
+                "role": "peta",
+                "kind": "frames",
+                "name": f"rebuild-job-{old_job.id}-peta.zip",
+            }
+        ]
+        if query_photos:
+            uji_zip = pkg_dir / "uji.zip"
+            _pack_frame_zip(uji_zip, query_photos, [])
+            videos.append(
+                {
+                    "path": str(uji_zip.resolve()),
+                    "role": "uji",
+                    "kind": "frames",
+                    "name": f"rebuild-job-{old_job.id}-uji.zip",
+                }
+            )
+        new_job = jobs.create_job(
+            session,
+            old_job.area_id,
+            area_name,
+            "cli",
+            videos,
+            status="queued",
+            building_id=building_id,
+        )
+    except Exception as exc:
+        shutil.rmtree(pkg_dir, ignore_errors=True)
+        raise SystemExit(str(exc)) from exc
+
+    print(
+        f"pekerjaan {new_job.id} diantrekan untuk {new_job.area_id} "
+        f"(bangun ulang dari pekerjaan {old_job.id}: "
+        f"{len(mapping_photos)} foto peta, {len(query_photos)} foto uji)"
+    )
+
+
 def main():
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -198,6 +311,11 @@ def main():
     j.add_argument("--by", default="cli", help="dicatat sebagai pembuat pekerjaan")
     j.add_argument("--building", default="hcm", help="slug gedung untuk area baru (bawaan hcm)")
     sub.add_parser("jobs", help="tampilkan antrean pekerjaan")
+    rb = sub.add_parser(
+        "rebuild", help="bangun ulang peta dari foto dan frames.jsonl pekerjaan lama"
+    )
+    rb.add_argument("job_id", type=int, help="id pekerjaan lama yang sudah selesai atau gagal")
+    rb.add_argument("--name", default=None, help="nama tampilan area (bawaan nama area lama)")
     sub.add_parser(
         "previews", help="buat pratinjau job selesai yang belum punya, dari frame tersimpan"
     )
@@ -321,6 +439,8 @@ def main():
                 version = f"  versi id {job.map_version_id}" if job.map_version_id else ""
                 stage = job.stage or "-"
                 print(f"{job.id:4d}  {job.area_id}  {job.status:9}  {stage:8}  {when}{version}")
+        elif a.cmd == "rebuild":
+            _rebuild(a, s)
         elif a.cmd == "previews":
             made, skipped = backfill_previews(s, DATA, MAPS)
             print(f"{made} pratinjau dibuat, {skipped} dilewati (frame tidak ditemukan)")

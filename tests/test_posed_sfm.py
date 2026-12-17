@@ -745,3 +745,197 @@ def test_run_arcore_poses_uses_posed_and_falls_back_cleanly(tmp_path, monkeypatc
     assert summary_fb["mapper"] == "incremental"
     assert summary_fb["posed_fallback"] == "missing_pose"
     assert "posed" not in summary_fb
+
+
+def test_propagate_weak_follows_nearest_strong_and_respects_segments():
+    refs = [f"mapping/{i:06d}.jpg" for i in range(9)]
+    r_id = np.eye(3, dtype=np.float64)
+    # Pose ARCore: kamera bergeser 1 m per frame sepanjang sumbu X.
+    arcore = {
+        name: (r_id.copy(), np.array([-float(i), 0.0, 0.0], dtype=np.float64))
+        for i, name in enumerate(refs)
+    }
+    # Koreksi kaku blok awal (geser +0,5 m) dan blok akhir (putar 5 deg + geser).
+    r_b = _rodrigues(np.array([0.0, 0.0, 1.0]), math.radians(5.0))
+    shift_a = np.array([0.5, 0.0, 0.0], dtype=np.float64)
+    shift_b = np.array([0.0, 0.3, 0.0], dtype=np.float64)
+
+    # Kuat di indeks 2 (pakai koreksi A) dan indeks 6 (pakai koreksi B).
+    # Lemah di awal (0, 1), tengah 3 berurutan (3, 4, 5), dan akhir (7, 8).
+    # Indeks 4 berjarak sama (2) dari 2 dan 6 -> harus memilih yang lebih dulu (indeks 2).
+    refined = {}
+    for i, name in enumerate(refs):
+        r_arc, t_arc = arcore[name]
+        if i == 2:
+            refined[name] = (r_arc, t_arc + shift_a)
+        elif i == 6:
+            refined[name] = (r_arc @ r_b, t_arc + shift_b)
+        else:
+            # Pose tahap 1 yang melenceng liar pada foto lemah: harus diganti.
+            refined[name] = (
+                _rodrigues(np.array([1.0, 0.0, 0.0]), math.radians(40.0)),
+                np.array([99.0, 99.0, 99.0]),
+            )
+    points = {name: (120 if i in (2, 6) else 10) for i, name in enumerate(refs)}
+
+    out = posed_sfm.propagate_weak(refined, arcore, points, refs)
+
+    # Foto kuat tidak berubah.
+    for idx in (2, 6):
+        np.testing.assert_allclose(out[refs[idx]][0], refined[refs[idx]][0], atol=1e-12)
+        np.testing.assert_allclose(out[refs[idx]][1], refined[refs[idx]][1], atol=1e-12)
+
+    # Foto 0, 1, 3, 4 mengikuti kuat indeks 2 (jarak 4 ke 2 sama dengan ke 6 -> pilih lebih dulu).
+    for idx in (0, 1, 3, 4):
+        expected_r = arcore[refs[idx]][0]
+        expected_t = arcore[refs[idx]][1] + shift_a
+        np.testing.assert_allclose(out[refs[idx]][0], expected_r, atol=1e-12)
+        np.testing.assert_allclose(out[refs[idx]][1], expected_t, atol=1e-12)
+
+    # Foto 5, 7, 8 mengikuti kuat indeks 6.
+    r6, t6 = arcore[refs[6]]
+    s6, st6 = refined[refs[6]]
+    for idx in (5, 7, 8):
+        rn, tn = arcore[refs[idx]]
+        rr = rn @ r6.T
+        tr = tn - rr @ t6
+        np.testing.assert_allclose(out[refs[idx]][0], rr @ s6, atol=1e-12)
+        np.testing.assert_allclose(out[refs[idx]][1], rr @ st6 + tr, atol=1e-12)
+
+    # Semua lemah -> kembali ke pose ARCore tanpa galat.
+    all_weak_points = {name: 5 for name in refs}
+    out_all_weak = posed_sfm.propagate_weak(refined, arcore, all_weak_points, refs)
+    for name in refs:
+        np.testing.assert_allclose(out_all_weak[name][0], arcore[name][0], atol=1e-12)
+        np.testing.assert_allclose(out_all_weak[name][1], arcore[name][1], atol=1e-12)
+
+    # Bila segmen diberikan, pemilihan tetangga tidak melintasi pergantian segmen.
+    # Segmen 0: 0..3 (kuat di 2). Segmen 1: 4..6 (kuat di 6). Segmen 2: 7..8 (tanpa kuat).
+    segments = {
+        **{refs[i]: 0 for i in range(4)},
+        **{refs[i]: 1 for i in range(4, 7)},
+        **{refs[i]: 2 for i in range(7, 9)},
+    }
+    out_seg = posed_sfm.propagate_weak(refined, arcore, points, refs, segments=segments)
+    # Indeks 4 kini satu segmen dengan 6 (bukan 2), jadi harus mengikuti 6.
+    r4, t4 = arcore[refs[4]]
+    rr4 = r4 @ r6.T
+    tr4 = t4 - rr4 @ t6
+    np.testing.assert_allclose(out_seg[refs[4]][0], rr4 @ s6, atol=1e-12)
+    np.testing.assert_allclose(out_seg[refs[4]][1], rr4 @ st6 + tr4, atol=1e-12)
+    # Indeks 7, 8 di segmen 2 tanpa foto kuat -> kembali ke pose ARCore asli.
+    for idx in (7, 8):
+        np.testing.assert_allclose(out_seg[refs[idx]][0], arcore[refs[idx]][0], atol=1e-12)
+        np.testing.assert_allclose(out_seg[refs[idx]][1], arcore[refs[idx]][1], atol=1e-12)
+
+
+def test_two_stage_repairs_arcore_mid_scan_correction(tmp_path):
+    scene = _build_synthetic_corridor(tmp_path)
+    # Sejak foto ke-6 (indeks 6..11), seluruh pose ARCore diputar 2,2 derajat terhadap sumbu tegak
+    # dan digeser 7 cm (koreksi ARCore di tengah pemindaian).
+    r_corr = _rodrigues(np.array([0.0, 0.0, 1.0]), math.radians(2.2))
+    shift_m = np.array([0.0, 0.07, 0.0], dtype=np.float64)
+    pivot = scene["true_centers"][scene["refs"][6]]
+    poses = dict(scene["perturbed_poses"])
+    for name in scene["refs"][6:]:
+        r_cw, t_cw = poses[name]
+        c_old = -r_cw.T @ t_cw
+        c_new = pivot + r_corr @ (c_old - pivot) + shift_m
+        r_new = r_cw @ r_corr.T
+        poses[name] = (r_new, -r_new @ c_new)
+
+    sfm_dir = tmp_path / "sfm"
+    _, stats = posed_sfm.reconstruct_posed(
+        sfm_dir,
+        scene["image_dir"],
+        scene["pairs_path"],
+        scene["features_path"],
+        scene["matches_path"],
+        scene["refs"],
+        poses,
+        scene["init_cam"],
+    )
+
+    assert len(stats["covisibility"]["components"]) == 1
+    assert stats["covisibility"]["components"][0]["frames"] == len(scene["refs"])
+    assert stats["covisibility"]["boundaries"] == []
+    assert stats["weak_frames_count"] == 0
+    assert stats["stages"]["fallback"] is None
+    assert stats["stages"]["coarse_seconds"] >= 0.0
+
+
+def test_two_stage_corridor_1deg_noise_has_no_weak_frames(tmp_path):
+    scene = _build_synthetic_corridor(tmp_path, rot_noise_deg=1.0)
+    sfm_dir = tmp_path / "sfm"
+
+    _, stats = posed_sfm.reconstruct_posed(
+        sfm_dir,
+        scene["image_dir"],
+        scene["pairs_path"],
+        scene["features_path"],
+        scene["matches_path"],
+        scene["refs"],
+        scene["perturbed_poses"],
+        scene["init_cam"],
+    )
+
+    assert stats["weak_frames_count"] == 0
+    assert len(stats["covisibility"]["components"]) == 1
+    assert stats["covisibility"]["boundaries"] == []
+
+
+def test_two_stage_stage1_failure_falls_back_to_single_stage(tmp_path, monkeypatch):
+    scene = _build_synthetic_corridor(tmp_path, rot_noise_deg=0.2)
+    sfm_dir = tmp_path / "sfm"
+    orig_once = posed_sfm._reconstruct_once
+    seen_errors: list[float] = []
+
+    def flaky_once(*args, max_error=posed_sfm.VERIFY_MAX_ERROR_PX, **kwargs):
+        seen_errors.append(max_error)
+        if max_error == posed_sfm.COARSE_VERIFY_MAX_ERROR_PX:
+            raise RuntimeError("tahap1-gagal-buatan")
+        return orig_once(*args, max_error=max_error, **kwargs)
+
+    monkeypatch.setattr(posed_sfm, "_reconstruct_once", flaky_once)
+
+    recon, stats = posed_sfm.reconstruct_posed(
+        sfm_dir,
+        scene["image_dir"],
+        scene["pairs_path"],
+        scene["features_path"],
+        scene["matches_path"],
+        scene["refs"],
+        scene["perturbed_poses"],
+        scene["init_cam"],
+    )
+
+    assert seen_errors == [posed_sfm.COARSE_VERIFY_MAX_ERROR_PX, posed_sfm.VERIFY_MAX_ERROR_PX]
+    assert recon.num_points3D() > 200
+    assert stats["stages"]["fallback"] is not None
+    assert "tahap1-gagal-buatan" in stats["stages"]["fallback"]
+    assert stats["weak_frames_count"] == 0
+
+
+def test_covisibility_split_detached_boundary_frame_still_inconsistent(tmp_path):
+    # Komponen besar A (0..10) dan B (12..22), dipisahkan oleh satu foto terlepas (11).
+    # Pasangan (10, 12) hanya punya 9 cocokan mentah, tetapi (11, 12) punya 322 cocokan mentah
+    # sehingga batas tetap harus diklasifikasikan sebagai inconsistent.
+    shared = [(i, i + 1, 30) for i in range(10)] + [(i, i + 1, 30) for i in range(12, 22)]
+    model, matches_path, refs = _build_covis_case(
+        tmp_path,
+        23,
+        shared,
+        {(10, 11): 287, (10, 12): 9, (11, 12): 322},
+    )
+
+    res = posed_sfm.covisibility_split(model, matches_path, refs)
+
+    assert len(res["components"]) == 2
+    assert res["boundaries"] == [
+        {
+            "frame_a": "000010.jpg",
+            "frame_b": "000012.jpg",
+            "raw_matches": 322,
+            "kind": "inconsistent",
+        }
+    ]
