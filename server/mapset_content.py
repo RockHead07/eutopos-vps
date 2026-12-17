@@ -25,6 +25,7 @@ from server.db import (
     NavObject,
     PublishedGraph,
     Room,
+    StairSurvey,
     iso_utc,
     lock_area,
 )
@@ -851,7 +852,14 @@ def clear_content(s, group_id):
     """Hapus eksplisit juga pada SQLite yang tidak menegakkan foreign key."""
     s.execute(update(MapSetEntry).where(MapSetEntry.map_set_id == group_id).values(floor_id=None))
     s.execute(update(MapSet).where(MapSet.id == group_id).values(stair_guidance="text"))
-    for cls in (MapSetPublication, MapSetConnector, MapSetPoi, MapSetObject, MapSetFloor):
+    for cls in (
+        StairSurvey,
+        MapSetPublication,
+        MapSetConnector,
+        MapSetPoi,
+        MapSetObject,
+        MapSetFloor,
+    ):
         s.execute(delete(cls).where(cls.map_set_id == group_id))
 
 

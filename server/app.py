@@ -54,6 +54,7 @@ from server import (
     mapset_serving,
     nav_api,
     navgraph,
+    stair_survey,
     uploads,
 )
 from server.alignment import DbAlign
@@ -139,6 +140,8 @@ async def lifespan(app: FastAPI):
         threading.Thread(
             target=mapset_registration.registration_loop, args=(engine, stop), daemon=True
         ).start()
+        stair_survey.recover_interrupted(engine)
+        threading.Thread(target=stair_survey.survey_loop, args=(engine, stop), daemon=True).start()
     else:
         if slug:
             st.map_set_error = "map set requires a database"
