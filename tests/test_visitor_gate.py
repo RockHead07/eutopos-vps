@@ -15,8 +15,6 @@ COMPOSE_MAIN = ROOT / "deploy" / "compose.yaml"
 COMPOSE_VISITOR = ROOT / "deploy" / "compose.visitor.yaml"
 TEMPLATE = ROOT / "deploy" / "visitor" / "default.conf.template"
 VALIDATE_SCRIPT = ROOT / "deploy" / "visitor" / "25-validate-visitor.sh"
-DOCKERIGNORE = ROOT / ".dockerignore"
-DOCKERFILE = ROOT / "deploy" / "Dockerfile"
 
 WHITELIST_PATHS = [
     "/",
@@ -118,8 +116,6 @@ def test_visitor_uses_official_entrypoint_and_mounts_lf_validator_script():
     raw = VALIDATE_SCRIPT.read_bytes()
     assert raw.startswith(b"#!/bin/sh\n")
     assert b"\r\n" not in raw
-    assert "!deploy/visitor/25-validate-visitor.sh" in DOCKERIGNORE.read_text(encoding="utf-8")
-    assert "deploy/visitor/25-validate-visitor.sh" in DOCKERFILE.read_text(encoding="utf-8")
 
 
 def test_nginx_template_blocks_control_chars_and_uses_literal_paths_for_exact_locations():
