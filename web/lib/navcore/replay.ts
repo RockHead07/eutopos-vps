@@ -10,7 +10,8 @@ export type ReplayFix = {
   outsidePrior: boolean; framesAgreeing: number; viewDiverse: boolean; strongestAgrees: boolean | null;
   loggedDecision: string | null; gated?: boolean;
 };
-export type ReplayEvent = ReplayFix | { tMs: number; mode: "reset" };
+export type ReplayEvent = ReplayFix | { tMs: number; mode: "reset" }
+  | { tMs: number; mode: "pindah"; proposed: Alignment; pose: Pose };
 export type ReplayMetrics = {
   fixes: number; accepted: number; held: number; rejected: number; firstPinS: number | null;
   confirmedJumps: number; anchorSwitches: number; contentMoves: number;
@@ -30,6 +31,12 @@ export function normalizeLog(entries: readonly Record<string, unknown>[]): Repla
   for (const e of entries) {
     const tMs = Date.parse(String(e.time));
     if (!Number.isFinite(tMs)) continue;
+    if (e.mode === "pindah") {
+      const proposed = obj(e.proposed) as Alignment | null, pose = obj(e.pose) as Pose | null;
+      events.push(proposed && pose?.position && pose.rotation
+        ? { tMs, mode: "pindah", proposed, pose } : { tMs, mode: "reset" });
+      continue;
+    }
     if (e.mode === "lantai" || (e.mode === "tracking" && RESETS.has(String(e.status)))) {
       events.push({ tMs, mode: "reset" });
       continue;
@@ -64,12 +71,19 @@ export function replaySession(
   const m: ReplayMetrics = {
     fixes: 0, accepted: 0, held: 0, rejected: 0, firstPinS: null, confirmedJumps: 0, anchorSwitches: 0, contentMoves: 0,
   };
-  const firstMs = events.find((e) => e.mode !== "reset")?.tMs ?? 0;
+  const firstMs = events.find((e) => e.mode === "single" || e.mode === "multi")?.tMs ?? 0;
   for (const e of events) {
     if (e.mode === "reset") {
       guard = createJumpGuard(options.guard);
       heights = [];
       shown = null;
+      continue;
+    }
+    if (e.mode === "pindah") {
+      guard.reset();
+      guard.evaluate({ proposed: e.proposed, camPosXr: e.pose.position,
+        camYawDeg: headingDeg(xrForward(e.pose.rotation)), inliers: 1 });
+      shown = e.proposed;
       continue;
     }
     m.fixes++;

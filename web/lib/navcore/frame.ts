@@ -112,3 +112,8 @@ export function cameraGapM(a: Alignment, b: Alignment, camPosXr: Vec3): number {
 export function alignmentsAgree(a: Alignment, b: Alignment, camPosXr: Vec3, maxM = 0.5, maxYawDeg = 5): boolean {
   return cameraGapM(a, b, camPosXr) <= maxM && yawDiffDeg(a.yawDeg, b.yawDeg) <= maxYawDeg;
 }
+
+export function shiftAlignment(a: Alignment, deltaM: Vec3): Alignment {
+  const [x, y, z] = gToXr(deltaM);
+  return { yawDeg: a.yawDeg, translation: [a.translation[0] + x, a.translation[1] + y, a.translation[2] + z] };
+}

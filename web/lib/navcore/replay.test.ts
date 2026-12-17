@@ -117,3 +117,11 @@ test("floor changes reset the replay guard", () => {
   assert.equal(events[1].mode, "reset");
   assert.deepEqual(replaySession(events).decisions, ["accepted", "accepted"]);
 });
+
+test("replay treats a transfer as a new anchor", () => {
+  const transfer = nav({ mode: "pindah", proposed: { yawDeg: 0, translation: [10, 4, 0] } });
+  const after = replaySession(normalizeLog([nav({}), transfer, nav({})]));
+  assert.deepEqual(after.decisions, ["accepted", "candidate"]);
+  assert.equal(after.metrics.fixes, 2);
+  assert.deepEqual(replaySession(normalizeLog([transfer, nav({ mode: "pindah", proposed: null }), nav({})])).decisions, ["accepted"]);
+});
