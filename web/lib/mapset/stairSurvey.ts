@@ -105,3 +105,29 @@ export function surveyPreviewHeights(survey: StairSurvey, heights: Heights): Hei
   }
   return map;
 }
+
+/** Selisih antar dua pemindaian dari deviasi masing-masing terhadap pose gabungan. */
+export function surveySpread(scans: readonly StairScanResult[]): [number, number, number] | null {
+  const offsets = scans.filter(s => s.status === "ok" && s.offset !== null).map(s => s.offset!);
+  if (offsets.length !== 2) return null;
+  const [a, b] = offsets;
+  return [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+}
+
+/** Kosongkan pilihan lantai bila lantainya sudah dihapus dari draf. */
+export function validFloorChoice(floorId: string, floors: readonly { id: string }[]): string {
+  return floors.some(f => f.id === floorId) ? floorId : "";
+}
+
+/** Pantau cepat tiap 2 detik hanya saat perhitungan aktif atau hasil antrean baru belum terbaca. */
+export function shouldPollSurveyFast(survey: StairSurvey | null, pendingId: number | null): boolean {
+  const active = survey?.status === "queued" || survey?.status === "running";
+  return active || (pendingId !== null && survey?.id !== pendingId);
+}
+
+/** Muat ulang MapSet saat perhitungan baru selesai atau statusnya berpindah ke selesai. */
+export function surveyJustFinished(
+  prev: { id: number; status: StairSurvey["status"] } | null, next: StairSurvey | null,
+): boolean {
+  return !!prev && !!next && next.status === "done" && (prev.id !== next.id || prev.status !== "done");
+}

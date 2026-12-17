@@ -23,7 +23,10 @@ import { afterPaste, clipboardStorage, readClipboard, replaceClipboard, writeCli
 import { useFormatNumber, useT, type TranslationKey } from "@/lib/i18n";
 import { applyPose, inversePose, IDENTITY, samePose, stagePoseDraft, type Pose4, type PoseDraft, type Vec3 } from "@/lib/mapset/pose";
 import { movePoint, newConnector, resolvePoints, touches, type Connector, type ConnectorPoint } from "@/lib/mapset/connector";
-import { matchingConnector, surveyActions, surveyConnector, surveyPreviewHeights } from "@/lib/mapset/stairSurvey";
+import {
+  matchingConnector, shouldPollSurveyFast, surveyActions, surveyConnector, surveyJustFinished,
+  surveyPreviewHeights, validFloorChoice,
+} from "@/lib/mapset/stairSurvey";
 import { affectedEntries, aloneOnFloor, canSavePose, isStaleRevision, memberColor, memberMeshState, originReloadState, readyAfterRemoval, registrationMatchesProposal, versionSwitch } from "@/lib/mapset/status";
 import { usePoll } from "@/lib/usePoll";
 import { Issues, Publishing, useCheck } from "./PublishContentDialog";
@@ -82,7 +85,7 @@ export function MapSetEditor({ id, initialFloor, onBack }: { id: number; initial
   const [surveyJobIds, setSurveyJobIds] = useState<number[]>([]);
   const [surveySubmitting, setSurveySubmitting] = useState(false);
   const [surveySubmitError, setSurveySubmitError] = useState<string | null>(null);
-  const [surveyPollingFast, setSurveyPollingFast] = useState(false);
+  const [pendingSurveyId, setPendingSurveyId] = useState<number | null>(null);
   const [drafts, setDrafts] = useState<Partial<Record<number, PoseDraft>>>({});
   const hasDrafts = Object.keys(drafts).length > 0;
 
@@ -129,16 +132,21 @@ export function MapSetEditor({ id, initialFloor, onBack }: { id: number; initial
   const objects = useMemo(() => data?.objects.filter(o => o.floor_id === floorId) ?? [], [data?.objects, floorId]);
   const pois = useMemo(() => data?.pois.filter(p => p.floor_id === floorId) ?? [], [data?.pois, floorId]);
   const connector = selection?.kind === "connector" ? data?.connectors.find(c => c.id === selection.id) : undefined;
+  const upperFloorId = validFloorChoice(surveyUpper, floors);
+  const lowerFloorId = validFloorChoice(surveyLower, floors);
   const stairScans = usePoll(() => mapsetApi.stairScans(id), 30000, [id, surveyOpen], { enabled: surveyOpen });
-  const latestSurvey = usePoll(() => mapsetApi.latestStairSurvey(id), surveyPollingFast ? 2000 : 30000, [id, surveyOpen], { enabled: surveyOpen });
+  const [pollFast, setPollFast] = useState(false);
+  const latestSurvey = usePoll(() => mapsetApi.latestStairSurvey(id), pollFast ? 2000 : 30000, [id, surveyOpen], { enabled: surveyOpen });
   const survey = latestSurvey.data ?? null;
-  const surveyActive = survey?.status === "queued" || survey?.status === "running";
-  useEffect(() => { setSurveyPollingFast(surveyActive); }, [surveyActive]);
+  const nextPollFast = shouldPollSurveyFast(survey, pendingSurveyId);
+  useEffect(() => {
+    setPollFast(nextPollFast);
+    if (pendingSurveyId !== null && survey?.id === pendingSurveyId) setPendingSurveyId(null);
+  }, [nextPollFast, pendingSurveyId, survey?.id]);
   const prevSurvey = useRef<{ id: number; status: StairSurvey["status"] } | null>(null);
   useEffect(() => {
     if (!survey) return;
-    const prev = prevSurvey.current;
-    if (prev && prev.id === survey.id && (prev.status === "queued" || prev.status === "running") && survey.status === "done") {
+    if (surveyJustFinished(prevSurvey.current, survey)) {
       snapshot.refresh();
       void draft.reload();
     }
@@ -514,10 +522,9 @@ export function MapSetEditor({ id, initialFloor, onBack }: { id: number; initial
     setSurveySubmitError(null);
     try {
       const created = await mapsetApi.createStairSurvey(id, {
-        upper_floor_id: surveyUpper, lower_floor_id: surveyLower, job_ids: surveyJobIds,
+        upper_floor_id: upperFloorId, lower_floor_id: lowerFloorId, job_ids: surveyJobIds,
       });
-      prevSurvey.current = { id: created.id, status: created.status };
-      setSurveyPollingFast(true);
+      setPendingSurveyId(created.id);
       latestSurvey.refresh();
     } catch (err) {
       setSurveySubmitError((err as Error).message);
@@ -672,7 +679,7 @@ export function MapSetEditor({ id, initialFloor, onBack }: { id: number; initial
     right={surveyOpen ? <StairSurveyPanel floors={floors} entries={detail.entries} connectors={data.connectors}
       scans={stairScans.data ?? null} scansLoading={stairScans.loading} scansError={stairScans.error}
       survey={survey} surveyError={surveySubmitError ?? latestSurvey.error}
-      upperFloorId={surveyUpper} lowerFloorId={surveyLower} jobIds={surveyJobIds}
+      upperFloorId={upperFloorId} lowerFloorId={lowerFloorId} jobIds={surveyJobIds}
       canEdit={canEdit} busy={busy} submitting={surveySubmitting}
       onUpperChange={setSurveyUpper} onLowerChange={setSurveyLower}
       onToggleJob={jobId => setSurveyJobIds(prev => prev.includes(jobId) ? prev.filter(x => x !== jobId) : [...prev, jobId])}

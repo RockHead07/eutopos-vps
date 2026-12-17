@@ -5,7 +5,7 @@ import { useFormatNumber, useLocale, useT } from "@/lib/i18n";
 import type { Connector } from "@/lib/mapset/connector";
 import type { Floor } from "@/lib/mapset/content";
 import {
-  canSurvey, matchingConnector, surveyActions, surveyErrorKey, surveyScanKey, surveyWarningKey,
+  canSurvey, matchingConnector, surveyActions, surveyErrorKey, surveyScanKey, surveySpread, surveyWarningKey,
 } from "@/lib/mapset/stairSurvey";
 
 function shortDate(iso: string, locale: string): string {
@@ -70,11 +70,7 @@ export function StairSurveyPanel({
   const existingConnector = survey?.status === "done" && summary?.connector?.length
     ? matchingConnector(summary.connector, connectors) : null;
 
-  const spread = okScans.reduce<[number, number, number] | null>((acc, s) => {
-    if (!s.offset) return acc;
-    if (!acc) return [...s.offset];
-    return [Math.max(acc[0], s.offset[0]), Math.max(acc[1], s.offset[1]), Math.max(acc[2], s.offset[2])];
-  }, null);
+  const spread = surveySpread(resultScans);
 
   const upperAgreed = okScans.reduce((best, s) => Math.max(best, s.upper?.agreed ?? 0), 0);
   const lowerAgreed = okScans.reduce((best, s) => Math.max(best, s.lower?.agreed ?? 0), 0);

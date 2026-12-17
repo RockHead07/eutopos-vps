@@ -3,8 +3,9 @@ import { test } from "node:test";
 import type { MapSetEntry } from "../api.ts";
 import type { Connector, ConnectorPoint } from "./connector.ts";
 import {
-  canSurvey, matchingConnector, surveyActions, surveyConnector, surveyErrorKey, surveyPreviewHeights,
-  surveyScanKey, surveyWarningKey, type StairSurvey,
+  canSurvey, matchingConnector, shouldPollSurveyFast, surveyActions, surveyConnector, surveyErrorKey,
+  surveyJustFinished, surveyPreviewHeights, surveyScanKey, surveySpread, surveyWarningKey, validFloorChoice,
+  type StairSurvey,
 } from "./stairSurvey.ts";
 
 const pt = (floor_id: string | null, x: number, y: number, z: number | null = null): ConnectorPoint => ({ floor_id, x, y, z });
@@ -103,4 +104,41 @@ test("surveyPreviewHeights estimates the unposed floor height from rise_m", () =
   const known = surveyPreviewHeights(base, new Map([["top", 5], ["bot", 1]]));
   assert.equal(known.get("top"), 5);
   assert.equal(known.get("bot"), 1);
+});
+
+test("surveySpread computes exact pairwise spread for two scans and omits ambiguous 3+ summary", () => {
+  const mk = (job_id: number, offset: [number, number, number] | null, status: "ok" | "tracking_lost" = "ok") => ({
+    job_id, status, rise_m: 4, upper: null, lower: null, offset,
+  });
+  assert.equal(surveySpread([mk(1, null)]), null);
+  assert.deepEqual(surveySpread([mk(1, [1.0, 0.0, 0.0]), mk(2, [1.0, 0.0, 0.0])]), [2.0, 0.0, 0.0]);
+  const pair = surveySpread([mk(1, [0.21, 0.05, 1.0]), mk(2, [0.21, 0.05, 1.0])]);
+  assert.ok(pair && Math.abs(pair[0] - 0.42) < 1e-9 && Math.abs(pair[1] - 0.1) < 1e-9 && Math.abs(pair[2] - 2.0) < 1e-9);
+  assert.equal(surveySpread([mk(1, [0.2, 0, 0]), mk(2, [0.2, 0, 0]), mk(3, [0.2, 0, 0])]), null);
+});
+
+test("validFloorChoice drops deleted floor ids", () => {
+  const floors = [{ id: "f1" }, { id: "f2" }];
+  assert.equal(validFloorChoice("f1", floors), "f1");
+  assert.equal(validFloorChoice("deleted", floors), "");
+  assert.equal(validFloorChoice("", floors), "");
+});
+
+test("survey polling and completion refresh handle fast failures and overlapping polls", () => {
+  const mk = (id: number, status: StairSurvey["status"]): StairSurvey => ({
+    id, status, progress: status === "done" ? 1 : 0, error: null,
+    upper_floor_id: "top", lower_floor_id: "bot", job_ids: [101], result_pose_id: null, summary: {},
+  });
+  // Fast polling stops as soon as the pending survey reaches a terminal state (e.g. quick failed).
+  assert.equal(shouldPollSurveyFast(mk(1, "done"), 2), true);
+  assert.equal(shouldPollSurveyFast(mk(2, "failed"), 2), false);
+  assert.equal(shouldPollSurveyFast(mk(2, "running"), 2), true);
+  assert.equal(shouldPollSurveyFast(mk(2, "done"), null), false);
+
+  // Refresh triggers both when a running survey finishes and when a newer done survey arrives directly.
+  assert.equal(surveyJustFinished({ id: 1, status: "running" }, mk(1, "done")), true);
+  assert.equal(surveyJustFinished({ id: 1, status: "done" }, mk(2, "done")), true);
+  assert.equal(surveyJustFinished({ id: 1, status: "done" }, mk(1, "done")), false);
+  assert.equal(surveyJustFinished(null, mk(1, "done")), false);
+  assert.equal(surveyJustFinished({ id: 1, status: "running" }, mk(1, "failed")), false);
 });
