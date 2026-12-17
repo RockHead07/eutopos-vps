@@ -58,6 +58,7 @@ export function aloneOnFloor(entry: MapSetEntry, entries: MapSetEntry[]): boolea
 }
 
 export function proposalFromOtherFloor(entry: MapSetEntry, entries: MapSetEntry[]): boolean {
+  if (entry.proposed?.source === "stairs") return false;
   const reference = entry.proposed?.stats.reference_entry_id;
   const floor = entries.find(e => e.id === reference)?.floor_id;
   return entry.floor_id != null && floor != null && entry.floor_id !== floor;

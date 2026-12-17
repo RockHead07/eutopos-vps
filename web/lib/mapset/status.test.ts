@@ -107,3 +107,11 @@ test("bulk registration skips lone members and explains missing targets", () => 
   assert.deepEqual(affectedEntries([at(1, "A", stale), at(2, "A"), at(3, "B", stale)]), [1]);
   assert.equal(registrationMessage("no_same_floor_target"), "editor3d.mapset.registration.no_same_floor_target");
 });
+
+test("proposalFromOtherFloor allows stairs proposals across floors", () => {
+  const all = [at(1, "A"), at(2, "B")];
+  const stairs = at(2, "B", { proposed: { source: "stairs", stats: { reference_entry_id: 1 } } });
+  const reg = at(2, "B", { proposed: { source: "registration", stats: { reference_entry_id: 1 } } });
+  assert.equal(proposalFromOtherFloor(stairs, all), false);
+  assert.equal(proposalFromOtherFloor(reg, all), true);
+});

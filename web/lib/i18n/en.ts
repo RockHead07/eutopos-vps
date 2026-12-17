@@ -180,6 +180,7 @@ export const en = {
   "editor3d.mapset.poseSource.registration": "Registered pose",
   "editor3d.mapset.poseSource.manual": "Manual pose",
   "editor3d.mapset.poseSource.revert": "Restored pose",
+  "editor3d.mapset.poseSource.stairs": "Pose from a stair scan",
   "editor3d.mapset.historyStatus.applied": "Applied",
   "editor3d.mapset.historyStatus.proposed": "Proposed",
   "editor3d.mapset.historyStatus.superseded": "Superseded",

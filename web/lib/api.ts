@@ -1,5 +1,5 @@
 import type { Building } from "./buildings";
-import type { Connector } from "./mapset/connector";
+import type { Connector, ConnectorPoint } from "./mapset/connector";
 import type { Content, Op } from "./mapset/content";
 import type { Pose4, Vec3 } from "./mapset/pose";
 import type { GridGeom, NavObjectData, NavParams } from "./navbake/types";
@@ -659,7 +659,7 @@ export type Freshness = "ok" | "no_published_version" | "no_alignment" | "versio
   | "alignment_changed" | "no_pose" | "reference_changed";
 export type MapSetPose = Pose4 & {
   id: number;
-  source: "origin" | "registration" | "manual" | "revert";
+  source: "origin" | "registration" | "manual" | "revert" | "stairs";
   status: "proposed" | "applied" | "superseded";
   map_version_id: number;
   stats: Record<string, unknown>;
@@ -722,6 +722,52 @@ export type MapSetAssets = {
   walkable: (MapSetGrid & { targets?: { id: string; name: string; x: number; y: number }[] }) | null;
 };
 export type AreaMapSet = { managed?: boolean; floor_id?: string | null; id: number; slug: string; name: string; entry_id: number; is_origin: boolean };
+export type StairScan = {
+  job_id: number;
+  area_id: string;
+  status: "done" | "failed";
+  created_at: string;
+  frames: number;
+  rise_m: number;
+};
+export type StairScanSide = { entry_id: number; matched: number; agreed: number };
+export type StairScanResult = {
+  job_id: number;
+  status: "ok" | "no_level_change" | "floor_not_recognized" | "tracking_lost" | "no_crossing";
+  rise_m: number | null;
+  floor_id?: string;
+  upper: StairScanSide | null;
+  lower: StairScanSide | null;
+  offset: [number, number, number] | null;
+};
+export type StairSummary = {
+  reference_floor_id?: string;
+  rise_m?: number | null;
+  scans?: StairScanResult[];
+  entry_id?: number | null;
+  pose?: Pose4 | null;
+  current_offset?: [number, number, number] | null;
+  connector?: ConnectorPoint[] | null;
+  trace?: Vec3[];
+  warnings?: string[];
+  message?: string;
+};
+export type StairSurvey = {
+  id: number;
+  status: "queued" | "running" | "done" | "failed";
+  progress: number;
+  error: string | null;
+  upper_floor_id: string;
+  lower_floor_id: string;
+  job_ids: number[];
+  result_pose_id: number | null;
+  summary: StairSummary;
+  map_set_id?: number;
+  created_by?: string;
+  created_at?: string;
+  started_at?: string | null;
+  finished_at?: string | null;
+};
 
 const mapset = (id: number) => `/api/map-sets/${id}`;
 const mapsetBuilding = (id: number) => `/api/buildings/${id}/map-sets`;
@@ -757,6 +803,10 @@ export const mapsetApi = {
       `${mapsetEntry(entryId)}/origin-version`, post({ map_version_id: mapVersionId, revision }),
     ),
   areaMapSet: (areaId: string) => call<AreaMapSet | null>(`${area(areaId)}/map-set`),
+  stairScans: (id: number) => call<StairScan[]>(`${mapset(id)}/stair-scans`),
+  createStairSurvey: (id: number, body: { upper_floor_id: string; lower_floor_id: string; job_ids: number[] }) =>
+    call<StairSurvey>(`${mapset(id)}/stair-surveys`, post(body)),
+  latestStairSurvey: (id: number) => call<StairSurvey | null>(`${mapset(id)}/stair-surveys/latest`),
 };
 
 export const api = {

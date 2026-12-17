@@ -184,6 +184,7 @@ export const id: Record<TranslationKey, string> = {
   "editor3d.mapset.poseSource.registration": "Pose registrasi",
   "editor3d.mapset.poseSource.manual": "Pose manual",
   "editor3d.mapset.poseSource.revert": "Pose dipulihkan",
+  "editor3d.mapset.poseSource.stairs": "Pose dari pemindaian tangga",
   "editor3d.mapset.historyStatus.applied": "Berlaku",
   "editor3d.mapset.historyStatus.proposed": "Usulan",
   "editor3d.mapset.historyStatus.superseded": "Digantikan",
