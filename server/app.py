@@ -55,6 +55,7 @@ from server import (
     nav_api,
     navgraph,
     stair_survey,
+    stair_survey_api,
     uploads,
 )
 from server.alignment import DbAlign
@@ -172,6 +173,7 @@ app.include_router(uploads.router)
 app.include_router(maps_api.router)
 app.include_router(mapset_api.router)
 app.include_router(mapset_content_api.router)
+app.include_router(stair_survey_api.router)
 app.include_router(mapset_localize.router)
 app.include_router(mapset_nav.router)
 app.include_router(navgraph.router)

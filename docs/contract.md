@@ -166,3 +166,26 @@ HTTP 404 (`area is not a served map set member`), dan bila mesh atau bake anggot
 dijawab HTTP 404 (`occluder not available`).
 
 `tests/test_mapset_nav.py` membandingkan jawaban `GET /v2/nav` dengan `tests/fixtures/nav_v2_response.json`.
+
+## Isi tangga dari pemindaian (API dashboard)
+
+Tiga rute untuk menyusun usulan pose lantai dan bentuk tangga dari pemindaian tangga yang sudah
+tersimpan. Rute baca terbuka untuk pengguna dashboard; rute tulis khusus admin.
+
+- `GET /api/map-sets/{id}/stair-scans`: mengembalikan daftar
+  `[{job_id, area_id, status, created_at, frames, rise_m}]` berurutan dari terbaru. Memuat
+  pekerjaan `done` atau `failed` di gedung yang sama yang memiliki `capture/frames.jsonl` dan
+  berkas fitur serta beda tinggi 2 sampai 6 m. Pemindaian dengan berkas rusak dilewati.
+- `POST /api/map-sets/{id}/stair-surveys` (admin): menerima `{upper_floor_id, lower_floor_id, job_ids}`
+  (1 sampai 5 `job_id` unik dari gedung yang sama, dua lantai berbeda) dan menjawab HTTP 201
+  dengan baris perhitungan berstatus `queued`. Menjawab HTTP 409 bila konten MapSet belum
+  disiapkan (`content not set up`) atau sudah ada perhitungan aktif (`survey is already active`).
+- `GET /api/map-sets/{id}/stair-surveys/latest`: mengembalikan baris perhitungan terbaru beserta
+  `summary`, atau `null` bila belum pernah dijalankan.
+
+Usulan pose dari perhitungan tangga disimpan sebagai `MapSetPose` berstatus `proposed` dengan
+sumber baru `source: "stairs"` dan `stats` yang memuat `reference_entry_id` serta
+`reference_pose_id`. `POST /api/map-set-poses/{pose_id}/apply` mengecualikan `source: "stairs"`
+dari penolakan usulan lintas lantai; usulan `source: "registration"` lintas lantai tetap ditolak
+HTTP 409 (`proposal is from another floor`). Bila pose acuan berubah setelah diterapkan, status
+kesegaran anggota berubah menjadi `reference_changed` seperti pose registrasi lainnya.

@@ -618,7 +618,7 @@ def apply_pose(pose_id: int, body: RevisionIn, user: uploads.User, s: uploads.DB
     s.refresh(entry)
     s.refresh(target)
     reference_id = target.stats.get("reference_entry_id")
-    if entry.floor_id is not None and reference_id is not None:
+    if target.source != "stairs" and entry.floor_id is not None and reference_id is not None:
         reference = s.get(MapSetEntry, reference_id)
         if reference and reference.floor_id is not None and reference.floor_id != entry.floor_id:
             raise HTTPException(409, "proposal is from another floor")
