@@ -1,5 +1,7 @@
 """API daftar pemindaian tangga dan perhitungan pose/bentuk tangga milik MapSet."""
 
+import hashlib
+
 import h5py
 import numpy as np
 from fastapi import APIRouter, Depends, HTTPException
@@ -41,6 +43,15 @@ def _survey_out(row: StairSurvey) -> dict:
         "started_at": iso_utc(row.started_at) if row.started_at is not None else None,
         "finished_at": iso_utc(row.finished_at) if row.finished_at is not None else None,
     }
+
+
+def _scan_digest(job: MapJob) -> str | None:
+    """Sidik jejak rekaman. Unggahan ulang menghasilkan pekerjaan baru dengan isi yang sama."""
+    try:
+        with (stair_survey.scan_dir(job) / "capture" / "frames.jsonl").open("rb") as source:
+            return hashlib.file_digest(source, "sha256").hexdigest()
+    except OSError:
+        return None
 
 
 def _scan_item(job: MapJob, params: dict) -> dict | None:
@@ -86,9 +97,11 @@ def list_stair_scans(group_id: int, user: uploads.User, s: uploads.DB) -> list[d
     ).all()
     params = frame_params_from_env()
     out: list[dict] = []
+    seen: set[str | None] = set()
     for job in jobs:
         item = _scan_item(job, params)
-        if item is not None:
+        if item is not None and (digest := _scan_digest(job)) not in seen:
+            seen.add(digest)
             out.append(item)
     return out
 
@@ -115,6 +128,7 @@ def create_stair_survey(
         if floor is None or floor.map_set_id != group_id:
             raise HTTPException(404, "floor not found")
 
+    digests: list[str] = []
     for job_id in body.job_ids:
         job = s.get(MapJob, job_id)
         if job is None:
@@ -122,6 +136,10 @@ def create_stair_survey(
         area = s.get(Area, job.area_id)
         if area is None or area.building_id != group.building_id:
             raise HTTPException(404, "job not found")
+        if (digest := _scan_digest(job)) is not None:
+            digests.append(digest)
+    if len(set(digests)) != len(digests):
+        raise HTTPException(422, "job_ids contain the same scan twice")
 
     try:
         row = stair_survey.queue_survey(

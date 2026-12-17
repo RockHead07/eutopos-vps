@@ -2,6 +2,7 @@
 
 from datetime import UTC, datetime, timedelta
 
+import numpy as np
 import pytest
 from sqlmodel import Session
 
@@ -49,7 +50,7 @@ def test_list_stair_scans_filters_and_orders(building, tmp_path):
 
     walk = _stair_walk_points(cap_pose_in_m=IDENTITY)
     _write_scan(tmp_path, "origin", j_old.id, walk)
-    _write_scan(tmp_path, "member", j_new.id, walk)
+    _write_scan(tmp_path, "member", j_new.id, walk + np.array([0.01, 0.0, 0.0]))
     _write_scan(tmp_path, "origin", j_flat.id, _sample_points([(0, 0, 1.5), (8, 0, 1.5)]))
     _write_scan(tmp_path, "origin", j_running.id, walk)
     _write_scan(tmp_path, "origin", j_missing.id, walk, write_h5=False)
@@ -94,6 +95,26 @@ def test_half_written_features_are_skipped(building, tmp_path, name):
     r = building.get(SCANS_URL)
     assert r.status_code == 200, r.text
     assert [it["job_id"] for it in r.json()] == [j_ok.id]
+
+
+def test_the_same_scan_counts_once(building, tmp_path):
+    # Unggahan ulang rekaman yang sama bukan bukti kedua, walau pekerjaannya berbeda.
+    first = _add_job(building.engine, "origin", "failed")
+    again = _add_job(building.engine, "origin", "failed")
+    other = _add_job(building.engine, "member", "failed")
+    walk = _stair_walk_points(cap_pose_in_m=IDENTITY)
+    _write_scan(tmp_path, "origin", first.id, walk)
+    _write_scan(tmp_path, "origin", again.id, walk)
+    _write_scan(tmp_path, "member", other.id, walk + np.array([0.01, 0.0, 0.0]))
+    assert [it["job_id"] for it in building.get(SCANS_URL).json()] == [other.id, again.id]
+
+    _setup_two_floors(building)
+    body = {"upper_floor_id": B, "lower_floor_id": A}
+    r = building.post(SURVEYS_URL, json={**body, "job_ids": [first.id, again.id]})
+    assert r.status_code == 422
+    assert r.json()["detail"] == "job_ids contain the same scan twice"
+    r = building.post(SURVEYS_URL, json={**body, "job_ids": [first.id, other.id]})
+    assert r.status_code == 201, r.text
 
 
 def test_create_and_latest_survey_validations(building):

@@ -239,10 +239,12 @@ export type StairSurvey = {
 export function matchingConnector(points: ConnectorPoint[], connectors: Connector[]): Connector | null;
 /** Draf penghubung: id dan nama lama bila mengganti, selain itu baru. */
 export function surveyConnector(points: ConnectorPoint[], existing: Connector | null, fresh: { id: string; name: string }): Connector;
+/** Boleh dihitung: kedua lantai dipilih dan berbeda, 1 sampai 5 pemindaian. */
+export function canSurvey(upper: string, lower: string, jobIds: number[]): boolean;
 export function surveyActions(survey: StairSurvey, entries: MapSetEntry[]): { pose: boolean; shape: boolean };
 ```
 
-- [ ] **Step 1: Tes yang gagal.** `matchingConnector` mengenali urutan terbalik, menolak mulut 3,1 m dan lift. `surveyConnector` mempertahankan id dan nama. `surveyActions`: `pose` hanya bila usulan itu masih yang terbaru pada anggotanya, dan `shape` hanya bila kedua lantai punya anggota berpose. `proposalFromOtherFloor` memberi `false` untuk `source: "stairs"`.
+- [ ] **Step 1: Tes yang gagal.** `matchingConnector` mengenali urutan terbalik, menolak mulut 3,1 m dan lift. `surveyConnector` mempertahankan id dan nama. `canSurvey` menolak lantai kosong, lantai yang sama, dan 0 atau 6 pemindaian. `surveyActions`: `pose` hanya bila usulan itu masih yang terbaru pada anggotanya, dan `shape` hanya bila kedua lantai punya anggota berpose. `proposalFromOtherFloor` memberi `false` untuk `source: "stairs"`.
 - [ ] **Step 2: Implementasi.** Sumber pose baru mendapat teks `editor3d.mapset.poseSource.stairs` ("Pose dari pemindaian tangga" / "Pose from a stair scan").
 - [ ] **Step 3:** Tes web dan `npx tsc --noEmit`, lalu commit `feat(mapset): aturan usulan tangga di klien`.
 
@@ -252,8 +254,11 @@ export function surveyActions(survey: StairSurvey, entries: MapSetEntry[]): { po
 
 **Files:** Create `web/components/mapset/StairSurveyPanel.tsx`. Modify `MapSetEditor.tsx`, `MapSetViewport.tsx`, i18n.
 
-- [ ] **Step 1: Panel** sesuai gambar di spec bagian 8, dibuka dari tombol "Isi dari pemindaian" di baris status alat Tangga atau lift. Bawaan lantai atas dan bawah mengikuti `order_index`. Status dipantau tiap 2 detik selama berjalan.
-- [ ] **Step 2: Pakai pose** memanggil `applyPose` yang ada. **Pakai bentuk tangga** memakai `draft.edit([put("connector", ...)])`, jadi bisa di-undo.
+- [ ] **Step 1: Panel** sesuai gambar di spec bagian 8, dibuka dari tombol "Isi dari pemindaian" di baris status alat Tangga atau lift. Status dipantau tiap 2 detik selama berjalan.
+  Kedua pilihan lantai mulai kosong ("Pilih lantai") dan **Hitung** mati sampai `canSurvey` benar. `order_index` tidak dipakai sebagai bawaan: itu
+  urutan tampilan, dan ada gedung yang urutannya dari atas ke bawah. Lantai yang terbalik bisa memberi hasil yang tampak sah, karena dua lantai
+  bisa mirip. Hasilnya menyebut "{lower} ada {m} m di bawah {upper}" (en "{lower} is {m} m below {upper}") dari `rise_m`.
+- [ ] **Step 2: Pakai pose** memanggil `mapsetApi.applyPose(result_pose_id, entry.revision)` lewat `write`. Fungsi `apply` yang ada di `MapSetEditor.tsx` tidak bisa dipakai: ia hanya menerima usulan dari registrasi dan diam saja untuk yang lain. **Pakai bentuk tangga** memakai `draft.edit([put("connector", ...)])`, jadi bisa di-undo.
 - [ ] **Step 3: Gambar.** Jejak sebagai garis 0,04 m, anggota yang diusulkan sebagai bayangan di pose barunya, dan tangga usulan berwarna kuning. Tidak satu pun bisa diklik atau digeser. Semuanya hilang saat panel ditutup.
 - [ ] **Step 4: Teks.** Tiap status pemindaian, galat, dan peringatan di Task 2 punya teks sendiri dalam dua bahasa, dan menyebut apa yang harus dilakukan. Contoh `floor_not_recognized`: "{floor} tidak dikenali ({n} foto cocok). Pindai ulang, dan arahkan HP ke sekeliling lebih lama di depan tangga."
 - [ ] **Step 5:** Tes web, `tsc`, build. Lihat di browser dengan server tiruan di tiket. Tangkapan layar: daftar pemindaian, hasil dua pemindaian, satu pemindaian ditolak, usulan di 3D, setelah pose dan bentuk dipakai, dan `scans_disagree`.
