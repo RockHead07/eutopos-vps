@@ -37,7 +37,7 @@ Riwayat: 2026-09-20 tidak ada pengembangan sebelum ACC; 2026-09-25 pengecualian 
 lantai 10; 2026-09-29 dicabut dengan penghalang per pekerjaan di atas; 2026-09-30 judul diterima.
 Kode uji coba ada di `spike/`, data di `data/` (tidak masuk git).
 
-**Posisi terakhir navigasi gedung (2026-12-17, PR #155 sampai #162):** bagian di bawahnya adalah riwayat Oktober.
+**Posisi terakhir navigasi gedung (2026-12-18, PR #155 sampai #164):** bagian di bawahnya adalah riwayat Oktober.
 - **MapSet per gedung:** satu MapSet memuat semua lantai. Lantai, POI, objek, dan penghubung berada di satu kerangka gedung (M), disunting sebagai
   draf dengan undo, lalu diterbitkan sekaligus. Spesifikasi: `docs/specs/2026-12-15-mapset-konten-gedung-design.md`.
 - **Pengaman salah lantai (#159):** lantai di gedung yang sama bisa sangat mirip, jadi jumlah inlier **tidak bisa** menentukan lantai. Klien mengirim
@@ -49,7 +49,9 @@ Kode uji coba ada di `spike/`, data di `data/` (tidak masuk git).
   tangga belum bisa menjadi satu peta.
 - **Pintu pengunjung (#158):** `/nav/` tanpa login lewat kontainer `visitor`, belum diaktifkan di PC lab.
 - **Isi tangga dari pemindaian, sisi server (#161):** satu kali jalan di tangga dengan Capture menghasilkan usulan pose lantai dan bentuk tangga (tabel
-  `stair_survey`, migrasi `0015`). Usulannya selalu menunggu persetujuan admin. Tombolnya di editor belum ada.
+  `stair_survey`, migrasi `0015`). Usulannya selalu menunggu persetujuan admin. Rekaman yang sama hanya dihitung sekali (#163).
+- **Isi tangga dari pemindaian, editor (#164):** alat tangga punya tombol "Isi dari pemindaian". Admin memilih sendiri lantai atas dan bawah
+  (`order_index` hanya urutan tampilan), lalu memakai pose dan bentuk tangga secara terpisah. Belum dicoba di tangga sungguhan di PC lab.
 - **Rute antar lantai, mode teks (#162):** `/nav/` mengantar lewat tangga atau lift yang sudah diterbitkan. Di depan tangga panah berhenti, lalu
   pengguna menekan tombol saat tiba. Log mencatat tiap putusnya pelacakan (`tracking_pulih`, dengan `putusS` dan `geserM`).
 - **Belum:** panah di tangga (`docs/plans/2026-12-17-penghubung-3-panah-tangga.md`), ditunda sampai log uji lapangan mode teks dibaca. Belum ada uji ponsel untuk dua lantai, dan belum ada akurasi dalam meter.
