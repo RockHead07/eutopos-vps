@@ -1,5 +1,7 @@
 # Penghubung lantai 3 dari 3: panah di tangga (rencana implementasi)
 
+**Status:** dieksekusi lewat PR #166 (2026-12-18), mati secara bawaan. Belum diuji di WebXR nyata dan belum lulus uji lapangan 5 naik dan 5 turun dengan pendamping.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans (recommended) or superpowers:subagent-driven-development to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Bila admin menyalakannya, panah AR tetap tampil mengikuti tangga dan lantai berganti sendiri saat tiba.

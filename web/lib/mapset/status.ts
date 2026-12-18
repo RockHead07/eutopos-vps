@@ -95,3 +95,10 @@ export const MEMBER_COLORS: readonly string[] = ["#6cb8ff", "#f39e64", "#6bcba3"
 export function memberColor(index: number): string {
   return MEMBER_COLORS[index % MEMBER_COLORS.length];
 }
+
+/** Aturan sakelar panah di tangga: menyalakan butuh konfirmasi keselamatan, mematikan langsung. */
+export function stairArrowsAction(current: "text" | "arrows", nextOn: boolean): "confirm" | "text" | null {
+  if (nextOn && current !== "arrows") return "confirm";
+  if (!nextOn && current === "arrows") return "text";
+  return null;
+}

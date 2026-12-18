@@ -972,4 +972,8 @@ export const mapsetContentApi = {
   clear: (id: number, revision: number) => call<void>(contentPath(id), {
     method: "DELETE", body: JSON.stringify({ revision }),
   }),
+  setStairGuidance: (id: number, mode: "text" | "arrows") =>
+    call<{ stair_guidance: "text" | "arrows" }>(`${mapset(id)}/stair-guidance`, {
+      method: "PUT", body: JSON.stringify({ mode }),
+    }),
 };
