@@ -1,6 +1,6 @@
 # Pose lantai dan bentuk tangga dari pemindaian (rencana implementasi)
 
-**Status:** Task 0 sampai 3 (server) selesai. Task 4 sampai 6 (editor) belum.
+**Status:** dieksekusi. Server merged sebagai PR #161 dan #163, editor sebagai PR #164 (2026-12-18). Belum dicoba di tangga sungguhan di PC lab.
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans (recommended) or superpowers:subagent-driven-development to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
