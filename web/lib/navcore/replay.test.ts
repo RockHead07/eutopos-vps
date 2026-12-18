@@ -125,3 +125,36 @@ test("replay treats a transfer as a new anchor", () => {
   assert.equal(after.metrics.fixes, 2);
   assert.deepEqual(replaySession(normalizeLog([transfer, nav({ mode: "pindah", proposed: null }), nav({})])).decisions, ["accepted"]);
 });
+
+const heightsAt = (hs: number[], start = 0) => hs.map((h, i) => nav({
+  time: `2000-01-01T00:00:${String(start + i).padStart(2, "0")}.000Z`,
+  pose: { position: [(start + i) * 2, 0, 0], rotation: rot },
+  quality: { heightM: h },
+}));
+
+test("replay does not carry the height reference across a transfer", () => {
+  const transfer = nav({ time: "2000-01-01T00:00:10.000Z", mode: "pindah", proposed: { yawDeg: 0, translation: [0, 0, 0] } });
+  const { decisions } = replaySession(normalizeLog([...heightsAt([1.14, 1.13, 1.15]), transfer, ...heightsAt([1.5, 1.52, 1.51], 11)]));
+  assert.deepEqual(decisions.slice(0, 3), ["accepted", "accepted", "accepted"]);
+  assert.ok(decisions.slice(3).every((d) => d !== null));
+});
+
+test("replay reseeds the reference after three consistent deviations", () => {
+  const { decisions } = replaySession(normalizeLog(heightsAt([1.14, 1.13, 1.15, 1.5, 1.52, 1.51, 1.5, 1.52])));
+  assert.deepEqual(decisions.slice(3, 6), [null, null, null]);
+  assert.equal(decisions[6], "accepted");
+  assert.equal(decisions[7], "accepted");
+});
+
+test("a reseeded reference does not bypass the jump guard", () => {
+  const jump = nav({ time: "2000-01-01T00:00:07.000Z", pose: { position: [14, 0, 0], rotation: rot },
+    quality: { heightM: 1.5 }, proposed: { yawDeg: 0, translation: [20, 0, 0] } });
+  const { decisions } = replaySession(normalizeLog([...heightsAt([1.14, 1.13, 1.15, 1.5, 1.52, 1.51, 1.5]), jump]));
+  assert.notEqual(decisions[7], "accepted");
+});
+
+test("replay never reseeds from implausible heights", () => {
+  const { decisions } = replaySession(normalizeLog(heightsAt([1.5, 1.5, 1.5, 0.8, 0.8, 0.8, 0.8, 1.5])));
+  assert.deepEqual(decisions.slice(3, 7), [null, null, null, null]);
+  assert.equal(decisions[7], "accepted");
+});

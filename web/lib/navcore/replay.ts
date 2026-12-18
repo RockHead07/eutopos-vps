@@ -2,7 +2,8 @@
 // /nav/ (qualityOf, rememberHeight, strongestFrameAgrees, evaluate/evaluateMulti), supaya parameter bisa disetel dan
 // regresi terlihat tanpa HP. Menerima format log spike (web/spike-webxr) dan /nav/.
 import { headingDeg, xrForward, type Alignment, type Quat, type Vec3 } from "./frame.ts";
-import { createJumpGuard, exceedsDeadband, fixQuality, GUARD_DEFAULTS, median, QUALITY } from "./guard.ts";
+import { createJumpGuard, exceedsDeadband, fixQuality, GUARD_DEFAULTS, QUALITY } from "./guard.ts";
+import { createHeightRef } from "./heightRef.ts";
 
 export type ReplayFix = {
   tMs: number; mode: "single" | "multi"; status: string; inliers: number | null; latencyMs: number | null;
@@ -19,7 +20,6 @@ export type ReplayMetrics = {
 
 // Sama dengan sesi: pergantian lantai, tracking hilang, atau reset ruang referensi yang mengosongkan penjaga.
 const RESETS = new Set(["tracking_hilang", "reset_ruang_referensi"]);
-const HEIGHT_WINDOW = 15;
 const JUMP_M = 3;
 
 type Pose = { position: Vec3; rotation: Quat };
@@ -65,7 +65,7 @@ export function replaySession(
 ): { metrics: ReplayMetrics; decisions: (string | null)[] } {
   const quality = { ...QUALITY, ...options.quality };
   let guard = createJumpGuard(options.guard);
-  let heights: number[] = [];
+  const heights = createHeightRef();
   let shown: Alignment | null = null;
   const decisions: (string | null)[] = [];
   const m: ReplayMetrics = {
@@ -75,20 +75,24 @@ export function replaySession(
   for (const e of events) {
     if (e.mode === "reset") {
       guard = createJumpGuard(options.guard);
-      heights = [];
+      heights.reset();
       shown = null;
       continue;
     }
     if (e.mode === "pindah") {
       guard.reset();
+      heights.reset();
       guard.evaluate({ proposed: e.proposed, camPosXr: e.pose.position,
         camYawDeg: headingDeg(xrForward(e.pose.rotation)), inliers: 1 });
       shown = e.proposed;
       continue;
     }
     m.fixes++;
-    const reference = heights.length >= 3 ? median(heights) : null;
+    const reference = heights.reference();
     const q = fixQuality({ inliers: e.inliers, cameraHeightM: e.heightM ?? 1.5, referenceHeightM: e.heightM === null ? null : reference }, quality);
+    if (!e.gated && e.status === "ok" && e.proposed && q.reason === "tinggi_menyimpang" && e.heightM !== null) {
+      heights.deviated(e.heightM);
+    }
     if (e.gated || e.status !== "ok" || !e.proposed || !q.ok || (e.mode === "multi" && e.strongestAgrees === false)) {
       decisions.push(null);
       m.rejected++;
@@ -105,10 +109,7 @@ export function replaySession(
       continue;
     }
     m.accepted++;
-    if (e.heightM !== null) {
-      heights.push(e.heightM);
-      if (heights.length > HEIGHT_WINDOW) heights.shift();
-    }
+    if (e.heightM !== null) heights.accept(e.heightM);
     if (m.firstPinS === null) m.firstPinS = (e.tMs + (e.latencyMs ?? 0) - firstMs) / 1000;
     if (g.decision === "confirmed") {
       m.anchorSwitches++;
