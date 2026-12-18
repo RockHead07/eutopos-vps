@@ -25,7 +25,7 @@ import {
   DEFAULT_EYE_M, leftStop, placeOnFloor, reachedStop, startTrackingWatch, watchTracking, type TrackingWatch,
 } from "@/lib/navcore/transfer";
 import {
-  appendPath3, remainingStairPoints, resumeStairs, stairPath, startStairs, stepStairs,
+  appendPath3, markStairsBroken, remainingStairPoints, resumeStairs, stairPath, startStairs, stepStairs,
   type StairPath, type StairState,
 } from "@/lib/navcore/stairs";
 import { planRoute, type Route, type WalkGrid } from "@/lib/navcore/route";
@@ -233,6 +233,7 @@ export function createNavSession(opts: {
     ride: RideLeg;
     start: number;
     tracked: boolean;
+    refSpaceReset: boolean;
     watch: TrackingWatch;
     stage: TransferStage;
     guidance: "panah" | "teks";
@@ -545,6 +546,7 @@ export function createNavSession(opts: {
       ride: leg,
       start: now,
       tracked: true,
+      refSpaceReset: false,
       watch: startTrackingWatch(),
       stage,
       guidance: "teks",
@@ -603,18 +605,25 @@ export function createNavSession(opts: {
   function rideWithArrows() {
     const run = session;
     if (!run || !crossing || crossing.stage !== "ask" || !run.shown) return;
+    crossing.guidance = "panah";
+    if (crossing.refSpaceReset) {
+      enterLost(crossing);
+      return;
+    }
     const leg = crossing.ride;
     const baseAlignment: Alignment = { yawDeg: run.shown.yawDeg, translation: [...run.shown.translation] as Vec3 };
     const eyeM = run.heights.eye() ?? DEFAULT_EYE_M;
+    const seedCam = crossing.watch.last ?? cameraPos(camera);
+    const seedG = xrToG(applyAlignment(baseAlignment, seedCam));
+    const seedFootM: Vec3 = [seedG[0], seedG[1], seedG[2] - eyeM];
     crossing.stage = "arrows";
-    crossing.guidance = "panah";
     crossing.arrows = {
       path: stairPath(leg.path),
-      stairs: startStairs(),
+      stairs: crossing.tracked ? startStairs() : markStairsBroken(startStairs()),
       baseAlignment,
       eyeM,
-      lastFootM: null,
-      paused: false,
+      lastFootM: seedFootM,
+      paused: crossing.watch.lostAtMs !== null,
       targetOffsetZ: 0,
       tailPoints: nextWalkPoints(leg),
     };
@@ -803,6 +812,7 @@ export function createNavSession(opts: {
   function trackingBreak(run: Run, reason: string) {
     if (crossing) {
       crossing.tracked = false;
+      if (reason === "reset_ruang_referensi") crossing.refSpaceReset = true;
       run.breaks++;
       record({ time: new Date().toISOString(), mode: "tracking", status: reason, breaks: run.breaks });
       if (reason === "reset_ruang_referensi" && crossing.stage === "arrows") enterLost(crossing);
@@ -1188,8 +1198,10 @@ export function createNavSession(opts: {
               return;
             }
             a.stairs = resumed;
-            crossing.tracked = false;
+          } else {
+            a.stairs = markStairsBroken(a.stairs);
           }
+          crossing.tracked = false;
         }
         a.lastFootM = footM;
         const step = stepStairs(a.path, a.stairs, footM, now);
@@ -1520,13 +1532,8 @@ export function createNavSession(opts: {
   }
 
   function walk() {
-    if (!previewing || !session?.shown || walking.length || state.arrived) return;
-    if (crossing?.stage === "arrows") {
-      walking = crossing.ride.path.map(([x, y, z]): Vec3 => [x, y, z + DEFAULT_EYE_M]);
-      return;
-    }
     const nav = markers.nav;
-    if (crossing || !nav?.route) return;
+    if (!previewing || !session?.shown || walking.length || crossing || !nav?.route || state.arrived) return;
     walking = nav.route.points.slice(1).map(([x, y]) => [x, y, nav.floor + DEFAULT_EYE_M]);
     if (ride && ride.connector.kind === "stairs" && model.stairGuidance === "arrows") {
       previewWalkPaused = true;

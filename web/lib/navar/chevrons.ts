@@ -1,6 +1,6 @@
 // Lapisan chevron rute: persegi bertekstur di lantai yang mengalir ke tujuan. Gambar dari gaya rute (bentuk V
 // RouteView native bila tidak ada gambar kustom), ukuran, warna, jarak, dan kecepatan dari route-style.json.
-// Posisi dari flowChevrons (identitas stabil, memudar masuk dan keluar), jadi alirannya kontinu tanpa sentakan.
+// Posisi dari flowChevrons3 (identitas stabil, memudar masuk dan keluar), jadi alirannya kontinu tanpa sentakan.
 import * as pc from "playcanvas";
 import { gToXr, type Vec3 } from "@/lib/navcore/frame";
 import { depthBiasScale, grazingBiasM } from "@/lib/navcore/depth";

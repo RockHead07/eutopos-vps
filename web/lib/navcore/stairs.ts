@@ -82,9 +82,8 @@ export function startStairs(): StairState {
   };
 }
 
-/** Pelacakan pulih. null bila posisi berpindah lebih dari 1 m. Selain itu `broken` menjadi benar, hitungan bordes dan keluar jalur diulang. */
-export function resumeStairs(state: StairState, beforeM: Vec3, afterM: Vec3): StairState | null {
-  if (dist3(beforeM, afterM) > RESUME_MAX_JUMP_M) return null;
+/** Tandai pelacakan pernah putus dan ulang hitungan bordes serta keluar jalur. */
+export function markStairsBroken(state: StairState): StairState {
   return {
     s: state.s,
     farthestM: state.farthestM,
@@ -93,6 +92,12 @@ export function resumeStairs(state: StairState, beforeM: Vec3, afterM: Vec3): St
     offSinceMs: null,
     broken: true,
   };
+}
+
+/** Pelacakan pulih. null bila posisi berpindah lebih dari 1 m. Selain itu `broken` menjadi benar, hitungan bordes dan keluar jalur diulang. */
+export function resumeStairs(state: StairState, beforeM: Vec3, afterM: Vec3): StairState | null {
+  if (dist3(beforeM, afterM) > RESUME_MAX_JUMP_M) return null;
+  return markStairsBroken(state);
 }
 
 function closestInWindow(path: StairPath, query: Vec3, currentS: number): { s: number; dist: number; seg: number } {

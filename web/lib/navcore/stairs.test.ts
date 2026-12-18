@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Vec3 } from "./frame.ts";
-import { appendPath3, pathHeightAt, remainingStairPoints, resumeStairs, stairPath, startStairs, stepStairs, type StairPath, type StairState, type StairStep } from "./stairs.ts";
+import { appendPath3, markStairsBroken, pathHeightAt, remainingStairPoints, resumeStairs, stairPath, startStairs, stepStairs, type StairPath, type StairState, type StairStep } from "./stairs.ts";
 
 // Tangga buatan berbentuk U dengan kedua ruas berjarak 2 m.
 const U_STAIRS: Vec3[] = [[0, 0, 0], [0, 4, 2], [2, 4, 2], [2, 0, 4]];
@@ -253,4 +253,15 @@ test("remainingStairPoints slices from current progress and joins next walk", ()
   const joined = appendPath3(rem, [[2, 0, 4], [5, 0, 4]]);
   assert.equal(joined.length, 4);
   assert.deepEqual(joined[3], [5, 0, 4]);
+});
+
+test("a break before climbing prevents automatic floor switch", () => {
+  const path = stairPath(U_STAIRS);
+  const frozen = Object.freeze(startStairs());
+  const broken = markStairsBroken(frozen);
+  assert.equal(broken.broken, true);
+  assert.equal(broken.flat, null);
+  assert.equal(broken.offSinceMs, null);
+  const up = walk(path, { state: broken });
+  assert.equal(up.steps[up.steps.length - 1].event, "confirm");
 });
