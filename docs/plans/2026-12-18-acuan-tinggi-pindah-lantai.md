@@ -1,6 +1,6 @@
 # Acuan tinggi kamera setelah pindah lantai (rencana implementasi)
 
-**Status:** dieksekusi (tiket 39), menunggu merge. Web 431 lulus, server 1562 lulus dan 9 dilewati. Belum dicoba di sesi AR hidup di ponsel.
+**Status:** dieksekusi (tiket 39) lewat PR #165. Web 431 lulus, server 1562 lulus dan 9 dilewati. Belum dicoba di sesi AR hidup di ponsel.
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans (recommended) or superpowers:subagent-driven-development to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
