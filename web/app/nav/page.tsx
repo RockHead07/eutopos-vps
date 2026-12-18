@@ -112,16 +112,28 @@ export default function NavPage() {
     };
   }, [target, loaded, hasFloor]);
 
+  // Sinkronkan lantai bila sesi memindahkannya otomatis di ujung tangga.
+  useEffect(() => {
+    if (nav?.floorId && nav.floorId !== floorRef.current) {
+      floorRef.current = nav.floorId;
+      setFloorId(nav.floorId);
+      setTruthPoint("");
+      setDebugMessage("");
+    }
+  }, [nav?.floorId]);
+
   const inAr = nav?.phase === "starting" || nav?.phase === "active";
   const floors = loaded?.floors ?? [];
   const multiple = floors.length > 1;
-  const active = floors.find(f => f.floorId === floorId);
+  const activeFloorId = nav?.floorId ?? floorId;
+  const active = floors.find(f => f.floorId === activeFloorId);
   const destination = floors.find(f => f.floorId === target?.floorId);
   const suggested = floors.find(f => f.floorId === nav?.suggestedFloorId);
   const truth = active?.targets.find(t => t.key === truthPoint)
-    ?? (target && target.floorId === floorId ? target : active?.targets[0]);
+    ?? (target && target.floorId === activeFloorId ? target : active?.targets[0]);
   const transfer = nav?.transfer;
   const other = floors.find(f => f.floorId === transfer?.toFloorId);
+  const onStairs = transfer?.stage === "arrows";
   const previewFrom = active?.targets.find(item => item.name === previewFromName && item.key !== target?.key)
     ?? active?.targets.find(item => item.key !== target?.key);
   const phaseText = !target ? t("arNav.chooseTarget")
@@ -198,94 +210,133 @@ export default function NavPage() {
           className="pointer-events-none absolute bottom-3 right-3 h-32 w-32 rounded-md [image-rendering:pixelated]" />
         {inAr && target && (
           <div className="pointer-events-auto max-w-sm rounded-lg bg-black/75 p-3 text-sm text-white">
-            <button type="button" onClick={tapTitle} className="text-left text-base font-semibold">
-              {t("arNav.to", { name: target.label })}
-            </button>
-            {multiple && active && destination && (
-              <div className="mt-2 space-y-2">
-                <p>{t("arNav.youAreOn", { floor: active.label })}</p>
-                {nav?.waitingForFloor && <p role="status">{t("arNav.goToFloor", { floor: destination.label })}</p>}
-                {transfer && other && <>
-                  <p role="status" className="font-semibold">{transfer.kind === "elevator"
-                    ? t("arNav.takeLift", { name: transfer.name, floor: other.label })
-                    : t(transfer.up ? "arNav.goUp" : "arNav.goDown", { floor: other.label })}</p>
+            {onStairs && active && other ? (
+              <div className="flex flex-wrap gap-2">
+                <Button className="h-auto min-h-11 whitespace-normal" onClick={() => chooseFloor(other.floorId)}>
+                  {t("arNav.imOnFloor", { floor: other.label })}
+                </Button>
+                <Button className="h-auto min-h-11 whitespace-normal" variant="secondary" onClick={() => sessionRef.current?.stayOnFloor()}>
+                  {t("arNav.stillOnFloor", { floor: active.label })}
+                </Button>
+                {floors.filter(f => f !== active && f !== other).map(f => (
+                  <Button key={f.floorId} className="h-auto min-h-11 max-w-full whitespace-normal" variant="secondary"
+                    onClick={() => chooseFloor(f.floorId)}>
+                    {t("arNav.imOnFloor", { floor: f.label })}
+                  </Button>
+                ))}
+              </div>
+            ) : <>
+              <button type="button" onClick={tapTitle} className="text-left text-base font-semibold">
+                {t("arNav.to", { name: target.label })}
+              </button>
+              {multiple && active && destination && (
+                <div className="mt-2 space-y-2">
+                  <p>{t("arNav.youAreOn", { floor: active.label })}</p>
+                  {nav?.waitingForFloor && <p role="status">{t("arNav.goToFloor", { floor: destination.label })}</p>}
+                  {transfer && other && transfer.stage === "ask" && <>
+                    <p role="status" className="font-semibold">{t("arNav.stairsAsk")}</p>
+                    <div className="flex flex-wrap gap-2">
+                      <Button className="h-auto min-h-11 whitespace-normal" onClick={() => sessionRef.current?.rideWithArrows()}>
+                        {t("arNav.withArrows")}
+                      </Button>
+                      <Button className="h-auto min-h-11 whitespace-normal" variant="secondary" onClick={() => sessionRef.current?.rideWithoutArrows()}>
+                        {t("arNav.withoutArrows")}
+                      </Button>
+                    </div>
+                  </>}
+                  {transfer && other && transfer.stage === "lost" && <>
+                    <p role="status" className="font-semibold">{t("arNav.stairsLost", { floor: other.label })}</p>
+                    <div className="flex flex-wrap gap-2">
+                      <Button className="h-auto min-h-11 whitespace-normal" onClick={() => chooseFloor(other.floorId)}>
+                        {t("arNav.imOnFloor", { floor: other.label })}
+                      </Button>
+                      <Button className="h-auto min-h-11 whitespace-normal" variant="secondary" onClick={() => sessionRef.current?.stayOnFloor()}>
+                        {t("arNav.stillOnFloor", { floor: active.label })}
+                      </Button>
+                    </div>
+                  </>}
+                  {transfer && other && transfer.stage === "text" && <>
+                    <p role="status" className="font-semibold">{transfer.kind === "elevator"
+                      ? t("arNav.takeLift", { name: transfer.name, floor: other.label })
+                      : t(transfer.up ? "arNav.goUp" : "arNav.goDown", { floor: other.label })}</p>
+                    <div className="flex flex-wrap gap-2">
+                      <Button className="h-auto min-h-11 whitespace-normal" onClick={() => chooseFloor(other.floorId)}>
+                        {t("arNav.imOnFloor", { floor: other.label })}
+                      </Button>
+                      <Button className="h-auto min-h-11 whitespace-normal" variant="secondary" onClick={() => sessionRef.current?.stayOnFloor()}>
+                        {t("arNav.stillOnFloor", { floor: active.label })}
+                      </Button>
+                    </div>
+                  </>}
+                  {!transfer && nav?.via && <p>{t("arNav.viaStairs", { name: nav.via.name })}</p>}
+                  {suggested && <>
+                    <p role="status">{t("arNav.otherFloor", { floor: suggested.label })}</p>
+                    <div className="flex flex-wrap gap-2">
+                      <Button className="h-auto min-h-11 max-w-full whitespace-normal" onClick={() => chooseFloor(suggested.floorId)}>
+                        {t("arNav.yesOnFloor", { floor: suggested.label })}
+                      </Button>
+                      <Button className="h-auto min-h-11 max-w-full whitespace-normal" variant="secondary" onClick={() => sessionRef.current?.keepFloor()}>
+                        {t("arNav.noOnFloor", { floor: active.label })}
+                      </Button>
+                    </div>
+                  </>}
                   <div className="flex flex-wrap gap-2">
-                    <Button className="h-auto min-h-11 whitespace-normal" onClick={() => chooseFloor(other.floorId)}>
-                      {t("arNav.imOnFloor", { floor: other.label })}
-                    </Button>
-                    <Button className="h-auto min-h-11 whitespace-normal" variant="secondary" onClick={() => sessionRef.current?.stayOnFloor()}>
-                      {t("arNav.stillOnFloor", { floor: active.label })}
-                    </Button>
+                    {floors.filter(f => f !== active && f !== suggested && f !== other).map(f => (
+                      <Button key={f.floorId} className="h-auto min-h-11 max-w-full whitespace-normal"
+                        variant={nav?.waitingForFloor && f === destination ? "default" : "secondary"}
+                        onClick={() => chooseFloor(f.floorId)}>
+                        {t("arNav.imOnFloor", { floor: f.label })}
+                      </Button>
+                    ))}
                   </div>
-                </>}
-                {!transfer && nav?.via && <p>{t("arNav.viaStairs", { name: nav.via.name })}</p>}
-                {suggested && <>
-                  <p role="status">{t("arNav.otherFloor", { floor: suggested.label })}</p>
-                  <div className="flex flex-wrap gap-2">
-                    <Button className="h-auto min-h-11 max-w-full whitespace-normal" onClick={() => chooseFloor(suggested.floorId)}>
-                      {t("arNav.yesOnFloor", { floor: suggested.label })}
-                    </Button>
-                    <Button className="h-auto min-h-11 max-w-full whitespace-normal" variant="secondary" onClick={() => sessionRef.current?.keepFloor()}>
-                      {t("arNav.noOnFloor", { floor: active.label })}
-                    </Button>
-                  </div>
-                </>}
-                <div className="flex flex-wrap gap-2">
-                  {floors.filter(f => f !== active && f !== suggested && f !== other).map(f => (
-                    <Button key={f.floorId} className="h-auto min-h-11 max-w-full whitespace-normal"
-                      variant={nav?.waitingForFloor && f === destination ? "default" : "secondary"}
-                      onClick={() => chooseFloor(f.floorId)}>
-                      {t("arNav.imOnFloor", { floor: f.label })}
-                    </Button>
-                  ))}
                 </div>
+              )}
+              <div className="mt-1 text-lg tabular-nums" role="status">
+                {nav?.arrived ? t("arNav.arrived")
+                  : nav?.distanceM != null ? t("arNav.distance", { m: nav.distanceM.toFixed(nav.via ? 1 : 0) }) : ""}
               </div>
-            )}
-            <div className="mt-1 text-lg tabular-nums" role="status">
-              {nav?.arrived ? t("arNav.arrived")
-                : nav?.distanceM != null ? t("arNav.distance", { m: nav.distanceM.toFixed(nav.via ? 1 : 0) }) : ""}
-            </div>
-            <p className="mt-1 opacity-90">{nav?.note}</p>
-            <p className="mt-1 text-xs opacity-70 tabular-nums">
-              {nav?.inliers ? t("arNav.inliers", { n: nav.inliers }) : ""}
-              {nav?.fps != null ? `  ${t("arNav.fps", { n: nav.fps.toFixed(0) })}` : ""}
-            </p>
-            <p className="text-xs opacity-70 tabular-nums">
-              {t("arNav.occlusionStatus", { status: nav?.occlusion ?? "-", n: nav?.occluderTriangles ?? "-" })}
-            </p>
-            {debugOpen && (
-              <div className="mt-2 flex flex-wrap items-center gap-2 border-t border-white/20 pt-2">
-                <Button size="sm" variant="secondary" aria-pressed={debug.occlusion} onClick={() => toggleDebug("occlusion")}>
-                  {t("arNav.debugOcclusion")}
+              <p className="mt-1 opacity-90">{nav?.note}</p>
+              <p className="mt-1 text-xs opacity-70 tabular-nums">
+                {nav?.inliers ? t("arNav.inliers", { n: nav.inliers }) : ""}
+                {nav?.fps != null ? `  ${t("arNav.fps", { n: nav.fps.toFixed(0) })}` : ""}
+              </p>
+              <p className="text-xs opacity-70 tabular-nums">
+                {t("arNav.occlusionStatus", { status: nav?.occlusion ?? "-", n: nav?.occluderTriangles ?? "-" })}
+              </p>
+              {debugOpen && (
+                <div className="mt-2 flex flex-wrap items-center gap-2 border-t border-white/20 pt-2">
+                  <Button size="sm" variant="secondary" aria-pressed={debug.occlusion} onClick={() => toggleDebug("occlusion")}>
+                    {t("arNav.debugOcclusion")}
+                  </Button>
+                  <Button size="sm" variant="secondary" aria-pressed={debug.depthView} onClick={() => toggleDebug("depthView")}>
+                    {t("arNav.debugDepthView")}
+                  </Button>
+                  <Button size="sm" variant="secondary" aria-pressed={debug.occluderView} onClick={() => toggleDebug("occluderView")}>
+                    {t("arNav.debugOccluderView")}
+                  </Button>
+                  {active && truth && (
+                    <select aria-label={t("arNav.debugPoint")} value={truth.key}
+                      onChange={(event) => setTruthPoint(event.target.value)} className="rounded bg-black/60 px-2 py-1 text-xs">
+                      {active.targets.map(item => <option key={item.key} value={item.key}>{item.label}</option>)}
+                    </select>
+                  )}
+                  <Button size="sm" variant="secondary" disabled={!truth}
+                    onClick={() => truth && setDebugMessage(sessionRef.current?.markGroundTruth(truth) ?? "")}>
+                    {t("arNav.debugGroundTruth")}
+                  </Button>
+                  {debugMessage && <p className="w-full text-xs opacity-90">{debugMessage}</p>}
+                </div>
+              )}
+              <div className="mt-2 flex flex-wrap gap-2">
+                {previewEnabled && !nav?.waitingForFloor && !nav?.arrived && !transfer &&
+                  <Button size="sm" onClick={() => sessionRef.current?.walk()}>{t("arNav.previewWalk")}</Button>}
+                <Button size="sm" variant="secondary" onClick={() => sessionRef.current?.end()}>{t("arNav.end")}</Button>
+                <Button size="sm" variant="secondary" onClick={() => sessionRef.current?.downloadLog()}>
+                  {t("arNav.downloadLog")}
                 </Button>
-                <Button size="sm" variant="secondary" aria-pressed={debug.depthView} onClick={() => toggleDebug("depthView")}>
-                  {t("arNav.debugDepthView")}
-                </Button>
-                <Button size="sm" variant="secondary" aria-pressed={debug.occluderView} onClick={() => toggleDebug("occluderView")}>
-                  {t("arNav.debugOccluderView")}
-                </Button>
-                {active && truth && (
-                  <select aria-label={t("arNav.debugPoint")} value={truth.key}
-                    onChange={(event) => setTruthPoint(event.target.value)} className="rounded bg-black/60 px-2 py-1 text-xs">
-                    {active.targets.map(item => <option key={item.key} value={item.key}>{item.label}</option>)}
-                  </select>
-                )}
-                <Button size="sm" variant="secondary" disabled={!truth}
-                  onClick={() => truth && setDebugMessage(sessionRef.current?.markGroundTruth(truth) ?? "")}>
-                  {t("arNav.debugGroundTruth")}
-                </Button>
-                {debugMessage && <p className="w-full text-xs opacity-90">{debugMessage}</p>}
+                {logToggle}
               </div>
-            )}
-            <div className="mt-2 flex flex-wrap gap-2">
-              {previewEnabled && !nav?.waitingForFloor && !nav?.arrived && !transfer &&
-                <Button size="sm" onClick={() => sessionRef.current?.walk()}>{t("arNav.previewWalk")}</Button>}
-              <Button size="sm" variant="secondary" onClick={() => sessionRef.current?.end()}>{t("arNav.end")}</Button>
-              <Button size="sm" variant="secondary" onClick={() => sessionRef.current?.downloadLog()}>
-                {t("arNav.downloadLog")}
-              </Button>
-              {logToggle}
-            </div>
+            </>}
           </div>
         )}
         {/* Di atas kamera, menyisakan pojok kanan bawah untuk minimap; bisa digulir dengan jari. */}

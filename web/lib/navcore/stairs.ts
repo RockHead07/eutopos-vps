@@ -226,3 +226,36 @@ export function stepStairs(path: StairPath, state: StairState, footM: Vec3, nowM
     event: null,
   };
 }
+
+/** Sisa garis tangga mulai dari kemajuan `s` sampai ujung akhir, untuk menggambar panah 3D. */
+export function remainingStairPoints(path: StairPath, s: number): Vec3[] {
+  const n = path.points.length;
+  if (n === 0) return [];
+  if (n === 1) return [[...path.points[0]]];
+  const clamped = Math.max(0, Math.min(path.totalM, s));
+  for (let i = 0; i < n - 1; i++) {
+    const a = path.at[i];
+    const b = path.at[i + 1];
+    if (clamped <= b || i === n - 2) {
+      const len = b - a;
+      const t = len > 1e-12 ? (clamped - a) / len : 0;
+      const p = path.points[i];
+      const q = path.points[i + 1];
+      const start: Vec3 = [p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t, p[2] + (q[2] - p[2]) * t];
+      const tail = path.points.slice(i + 1).map((pt): Vec3 => [pt[0], pt[1], pt[2]]);
+      if (tail.length > 0 && dist3(start, tail[0]) < 1e-3) return tail;
+      return [start, ...tail];
+    }
+  }
+  return [[...path.points[n - 1]]];
+}
+
+/** Sambungkan dua garis 3D tanpa menggandakan titik sambung. */
+export function appendPath3(head: readonly Vec3[], tail: readonly Vec3[]): Vec3[] {
+  const out: Vec3[] = head.map((p): Vec3 => [p[0], p[1], p[2]]);
+  for (const p of tail) {
+    const last = out[out.length - 1];
+    if (!last || dist3(last, p) >= 1e-3) out.push([p[0], p[1], p[2]]);
+  }
+  return out;
+}

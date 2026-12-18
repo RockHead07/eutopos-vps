@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Vec3 } from "./frame.ts";
-import { pathHeightAt, resumeStairs, stairPath, startStairs, stepStairs, type StairPath, type StairState, type StairStep } from "./stairs.ts";
+import { appendPath3, pathHeightAt, remainingStairPoints, resumeStairs, stairPath, startStairs, stepStairs, type StairPath, type StairState, type StairStep } from "./stairs.ts";
 
 // Tangga buatan berbentuk U dengan kedua ruas berjarak 2 m.
 const U_STAIRS: Vec3[] = [[0, 0, 0], [0, 4, 2], [2, 4, 2], [2, 0, 4]];
@@ -240,4 +240,17 @@ test("state is never mutated", () => {
   assert.ok(next.state.flat);
   const resumed = resumeStairs(sFlat, landing, landing);
   assert.ok(resumed);
+});
+
+test("remainingStairPoints slices from current progress and joins next walk", () => {
+  const path = stairPath(U_STAIRS);
+  const rem = remainingStairPoints(path, path.at[1] + 1);
+  assert.equal(rem.length, 3);
+  assert.ok(Math.abs(rem[0][0] - 1) < 1e-6 && Math.abs(rem[0][1] - 4) < 1e-6 && Math.abs(rem[0][2] - 2) < 1e-6);
+  assert.deepEqual(rem[1], [2, 4, 2]);
+  assert.deepEqual(rem[2], [2, 0, 4]);
+
+  const joined = appendPath3(rem, [[2, 0, 4], [5, 0, 4]]);
+  assert.equal(joined.length, 4);
+  assert.deepEqual(joined[3], [5, 0, 4]);
 });

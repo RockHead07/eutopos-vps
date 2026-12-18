@@ -24,6 +24,10 @@ import { floorsConnected, planItinerary, type RideLeg } from "@/lib/navcore/itin
 import {
   DEFAULT_EYE_M, leftStop, placeOnFloor, reachedStop, startTrackingWatch, watchTracking, type TrackingWatch,
 } from "@/lib/navcore/transfer";
+import {
+  appendPath3, remainingStairPoints, resumeStairs, stairPath, startStairs, stepStairs,
+  type StairPath, type StairState,
+} from "@/lib/navcore/stairs";
 import { planRoute, type Route, type WalkGrid } from "@/lib/navcore/route";
 import { parseRouteStyle, resolveStyleName, styleAssetUrl } from "@/lib/navcore/routeStyle";
 import { createChevronLayer, type ChevronLayer } from "./chevrons";
@@ -51,12 +55,20 @@ const MINIMAP_INTERVAL_MS = 200;
 const LOW_LIGHT_STREAK = 3;
 
 export type NavPhase = "checking" | "unsupported" | "ready" | "starting" | "active" | "error";
+export type TransferStage = "ask" | "text" | "arrows" | "lost";
 export type NavState = {
   phase: NavPhase;
   floorId: string;
   waitingForFloor: boolean;
   via: { name: string; kind: "stairs" | "elevator"; toFloorId: string } | null;
-  transfer: { name: string; kind: "stairs" | "elevator"; fromFloorId: string; toFloorId: string; up: boolean } | null;
+  transfer: {
+    name: string;
+    kind: "stairs" | "elevator";
+    fromFloorId: string;
+    toFloorId: string;
+    up: boolean;
+    stage: TransferStage;
+  } | null;
   suggestedFloorId: string | null;
   note: string;
   inliers: string | null;
@@ -178,6 +190,8 @@ export type NavSession = {
   setFloor(floorId: string): void;
   keepFloor(): void;
   stayOnFloor(): void;
+  rideWithArrows(): void;
+  rideWithoutArrows(): void;
   walk(): void;
   /** Entri log sesi sejauh ini (sama dengan isi "Unduh log"), untuk panel log ala terminal. */
   readLog(): readonly Record<string, unknown>[];
@@ -205,9 +219,31 @@ export function createNavSession(opts: {
     !floorsConnected(model.connectors, active.floorId, target.floorId);
   let ride: RideLeg | null = null;
   let remainingAfterWalk = 0;
-  let crossing: { ride: RideLeg; start: number; tracked: boolean; watch: TrackingWatch } | null = null;
+  type ArrowCrossing = {
+    path: StairPath;
+    stairs: StairState;
+    baseAlignment: Alignment;
+    eyeM: number;
+    lastFootM: Vec3 | null;
+    paused: boolean;
+    targetOffsetZ: number;
+    tailPoints: Vec3[];
+  };
+  type Crossing = {
+    ride: RideLeg;
+    start: number;
+    tracked: boolean;
+    watch: TrackingWatch;
+    stage: TransferStage;
+    guidance: "panah" | "teks";
+    landingCorrectionM: number;
+    arrows: ArrowCrossing | null;
+  };
+  let crossing: Crossing | null = null;
+  let waitLeaveStop: string | null = null;
   let placed: Alignment | null = null;
   let previewing = false;
+  let previewWalkPaused = false;
   let walking: Vec3[] = [];
   const state: NavState = {
     phase: "checking", note: "", inliers: null, latencyMs: null, fps: null, distanceM: null, arrived: false, logEntries: 0,
@@ -497,8 +533,28 @@ export function createNavSession(opts: {
     return `Lokalisasi diterima. Rute ${distanceM.toFixed(1)} m ke ${target.name}.`;
   }
 
+  function transferOf(trip: Crossing): NonNullable<NavState["transfer"]> {
+    const { connector, fromFloorId, toFloorId, up } = trip.ride;
+    return { name: connector.name, kind: connector.kind, fromFloorId, toFloorId, up, stage: trip.stage };
+  }
+
   function enterTransfer(run: Run, leg: RideLeg, now: number) {
-    crossing = { ride: leg, start: now, tracked: true, watch: startTrackingWatch() };
+    const askArrows = leg.connector.kind === "stairs" && model.stairGuidance === "arrows";
+    const stage: TransferStage = askArrows ? "ask" : "text";
+    crossing = {
+      ride: leg,
+      start: now,
+      tracked: true,
+      watch: startTrackingWatch(),
+      stage,
+      guidance: "teks",
+      landingCorrectionM: 0,
+      arrows: null,
+    };
+    if (askArrows) {
+      if (walking.length) previewWalkPaused = true;
+      walking = [];
+    }
     run.epoch++;
     run.batch = [];
     run.blend = null;
@@ -506,9 +562,122 @@ export function createNavSession(opts: {
     hideChevrons(markers);
     minimap?.draw(null, null, null);
     occlusion.setEnabled(false);
-    const { connector, fromFloorId, toFloorId, up } = leg;
-    emit({ transfer: { name: connector.name, kind: connector.kind, fromFloorId, toFloorId, up },
-      suggestedFloorId: null, note: "", distanceM: null, arrived: false });
+    emit({ transfer: transferOf(crossing), suggestedFloorId: null, note: "", distanceM: null, arrived: false });
+  }
+
+  function enterLost(trip: Crossing) {
+    trip.stage = "lost";
+    trip.tracked = false;
+    trip.arrows = null;
+    walking = [];
+    previewWalkPaused = false;
+    hideChevrons(markers);
+    emit({ transfer: transferOf(trip) });
+  }
+
+  function nextWalkPoints(leg: RideLeg): Vec3[] {
+    const dest = model.floors.find(f => f.floorId === leg.toFloorId);
+    const end = leg.path.at(-1);
+    if (!dest || !end || !Number.isFinite(dest.floorZ)) return [];
+    const trip = planItinerary(
+      model.floors,
+      model.connectors,
+      { floorId: leg.toFloorId, point: [end[0], end[1]] },
+      { floorId: target.floorId, point: [target.x, target.y] },
+    );
+    const first = trip?.legs[0];
+    if (first?.kind !== "walk") return [];
+    const z = dest.floorZ as number;
+    return first.points.map(([x, y]): Vec3 => [x, y, z]);
+  }
+
+  function rideWithoutArrows() {
+    if (!session || !crossing || crossing.stage !== "ask") return;
+    previewWalkPaused = false;
+    crossing.stage = "text";
+    crossing.guidance = "teks";
+    crossing.arrows = null;
+    emit({ transfer: transferOf(crossing) });
+  }
+
+  function rideWithArrows() {
+    const run = session;
+    if (!run || !crossing || crossing.stage !== "ask" || !run.shown) return;
+    const leg = crossing.ride;
+    const baseAlignment: Alignment = { yawDeg: run.shown.yawDeg, translation: [...run.shown.translation] as Vec3 };
+    const eyeM = run.heights.eye() ?? DEFAULT_EYE_M;
+    crossing.stage = "arrows";
+    crossing.guidance = "panah";
+    crossing.arrows = {
+      path: stairPath(leg.path),
+      stairs: startStairs(),
+      baseAlignment,
+      eyeM,
+      lastFootM: null,
+      paused: false,
+      targetOffsetZ: 0,
+      tailPoints: nextWalkPoints(leg),
+    };
+    occlusion.setEnabled(false);
+    emit({ transfer: transferOf(crossing) });
+    if (previewing && previewWalkPaused) {
+      previewWalkPaused = false;
+      walking = leg.path.map(([x, y, z]): Vec3 => [x, y, z + DEFAULT_EYE_M]);
+    }
+  }
+
+  function finishAutoTransfer(run: Run, trip: Crossing, floorId: string, alignment: Alignment, returned: boolean) {
+    const floor = model.floors.find(f => f.floorId === floorId);
+    if (!floor) return;
+    const pose = { position: cameraPos(camera), rotation: cameraRotation() };
+    crossing = null;
+    active = floor;
+    lastAreaId = null;
+    floorCheck = settledFloorCheck();
+    resetPosition(run);
+    waitLeaveStop = returned ? trip.ride.connector.id : null;
+    run.lastPose = null;
+    run.guard.evaluate({
+      proposed: alignment,
+      camPosXr: pose.position,
+      camYawDeg: headingDeg(xrForward(pose.rotation)),
+      inliers: 1,
+    });
+    run.shown = placed = alignment;
+    setRootAlignment(markers.root, alignment);
+    emit({
+      floorId,
+      waitingForFloor: waiting(),
+      via: null,
+      transfer: null,
+      suggestedFloorId: null,
+      note: "",
+      distanceM: null,
+      arrived: false,
+      inliers: null,
+      latencyMs: null,
+    });
+    record({
+      time: new Date().toISOString(),
+      mode: "pindah",
+      status: trip.ride.connector.name,
+      floorId,
+      cara: "otomatis",
+      panduan: trip.guidance,
+      koreksiBordesM: trip.landingCorrectionM,
+      penempatan: "keep",
+      durasiS: (performance.now() - trip.start) / 1000,
+      putus: trip.watch.losses,
+      proposed: alignment,
+      pose,
+    });
+    loadFloor();
+    if (state.waitingForFloor) return;
+    if (run.shown) {
+      note(placeMarkers(run.shown, null, null));
+      if (previewing) lookAhead();
+      renderTick(run, performance.now(), 0, false);
+    }
   }
 
   // Dipanggil tiap frame: hitung ulang rute bila bergeser 1 m, lalu taruh chevron yang mengalir ke tujuan.
@@ -516,9 +685,14 @@ export function createNavSession(opts: {
     const nav = markers.nav;
     if (!nav || !alignment) return;
     const user = cameraG(camera, alignment);
-    if (ride && reachedStop(xrToG(applyAlignment(alignment, cameraPos(camera))), ride.path[0])) {
-      enterTransfer(run, ride, nowMs);
-      return;
+    if (ride) {
+      const atStop = reachedStop(xrToG(applyAlignment(alignment, cameraPos(camera))), ride.path[0]);
+      if (waitLeaveStop === ride.connector.id) {
+        if (!atStop) waitLeaveStop = null;
+      } else if (atStop) {
+        enterTransfer(run, ride, nowMs);
+        return;
+      }
     }
     const arrived = !ride && Math.hypot(user[0] - nav.goal[0], user[1] - nav.goal[1]) < ARRIVED_M;
     if (arrived) {
@@ -551,8 +725,12 @@ export function createNavSession(opts: {
       hideChevrons(markers);
       return;
     }
+    const walk3 = route.points.map(([x, y]): Vec3 => [x, y, nav.floor]);
+    const line3 = ride && ride.connector.kind === "stairs" && model.stairGuidance === "arrows"
+      ? appendPath3(walk3, ride.path)
+      : walk3;
     work.measure("chevron", () => markers.chevrons.update(
-      route.points.map(([x, y]): Vec3 => [x, y, nav.floor]), nowMs, dtS, applyAlignment(alignment, cameraPos(camera)),
+      line3, nowMs, dtS, applyAlignment(alignment, cameraPos(camera)),
     ));
   }
 
@@ -601,7 +779,9 @@ export function createNavSession(opts: {
   function resetPosition(run: Run) {
     placed = null;
     ride = null;
+    waitLeaveStop = null;
     remainingAfterWalk = 0;
+    previewWalkPaused = false;
     walking = [];
     state.via = null;
     run.epoch++;
@@ -625,6 +805,7 @@ export function createNavSession(opts: {
       crossing.tracked = false;
       run.breaks++;
       record({ time: new Date().toISOString(), mode: "tracking", status: reason, breaks: run.breaks });
+      if (reason === "reset_ruang_referensi" && crossing.stage === "arrows") enterLost(crossing);
       return;
     }
     if (state.waitingForFloor) return;
@@ -648,6 +829,7 @@ export function createNavSession(opts: {
 
   function resumeHere(run: Run, relocalize: boolean) {
     crossing = null;
+    previewWalkPaused = false;
     walking = [];
     if (relocalize) {
       resetPosition(run);
@@ -693,7 +875,8 @@ export function createNavSession(opts: {
       note: "", distanceM: null, arrived: false, inliers: null, latencyMs: null });
     if (run && trip) {
       record({ time: new Date().toISOString(), mode: "pindah", status: trip.ride.connector.name, floorId,
-        cara: "tombol", penempatan: placement.kind, durasiS: (performance.now() - trip.start) / 1000, putus: trip.watch.losses,
+        cara: "tombol", panduan: trip.guidance, koreksiBordesM: trip.landingCorrectionM,
+        penempatan: placement.kind, durasiS: (performance.now() - trip.start) / 1000, putus: trip.watch.losses,
         proposed: alignment, pose });
     } else if (run) record({ time: new Date().toISOString(), mode: "lantai", status: floor.label, floorId });
     loadFloor();
@@ -706,7 +889,7 @@ export function createNavSession(opts: {
     if (run.shown) {
       note(placeMarkers(run.shown, null, null));
       if (previewing) lookAhead();
-      renderTick(run, performance.now(), 0);
+      renderTick(run, performance.now(), 0, false);
     }
   }
 
@@ -979,17 +1162,79 @@ export function createNavSession(opts: {
   }
 
   // Bagian tampilan per frame (dipakai sesi AR dan pratinjau): penghalusan koreksi, chevron, pin, minimap.
-  function renderTick(run: Run, now: number, dtS: number) {
-    if (crossing) {
-      if (crossing.tracked && run.shown && leftStop(xrToG(applyAlignment(run.shown, cameraPos(camera))),
-        crossing.ride.path[0], run.heights.eye() ?? DEFAULT_EYE_M)) resumeHere(run, false);
-      return;
-    }
+  function renderTick(run: Run, now: number, dtS: number, poseLost: boolean) {
     if (run.blend) {
       const k = (now - run.blend.start) / BLEND_MS;
       run.shown = blendAlignment(run.blend.from, run.blend.to, k);
       setRootAlignment(markers.root, run.shown);
       if (k >= 1) run.blend = null;
+    }
+    if (crossing) {
+      if (crossing.stage === "arrows" && crossing.arrows) {
+        const a = crossing.arrows;
+        if (poseLost) {
+          hideChevrons(markers);
+          a.paused = true;
+          return;
+        }
+        const camG = xrToG(applyAlignment(a.baseAlignment, cameraPos(camera)));
+        const footM: Vec3 = [camG[0], camG[1], camG[2] - a.eyeM];
+        if (a.paused) {
+          a.paused = false;
+          if (a.lastFootM) {
+            const resumed = resumeStairs(a.stairs, a.lastFootM, footM);
+            if (!resumed) {
+              enterLost(crossing);
+              return;
+            }
+            a.stairs = resumed;
+            crossing.tracked = false;
+          }
+        }
+        a.lastFootM = footM;
+        const step = stepStairs(a.path, a.stairs, footM, now);
+        if (step.event === null && Math.abs(step.state.offsetZ - a.targetOffsetZ) > 1e-4) {
+          crossing.landingCorrectionM = step.state.offsetZ;
+          a.targetOffsetZ = step.state.offsetZ;
+          const to = shiftAlignment(a.baseAlignment, [0, 0, step.state.offsetZ]);
+          run.blend = run.shown ? { from: run.shown, to, start: now } : null;
+          if (!run.shown) {
+            run.shown = to;
+            setRootAlignment(markers.root, to);
+          }
+        }
+        a.stairs = step.state;
+        if (step.event === "arrived" || step.event === "returned") {
+          const returned = step.event === "returned";
+          const destId = returned ? crossing.ride.fromFloorId : crossing.ride.toFloorId;
+          const finalAlignment = shiftAlignment(a.baseAlignment, [0, 0, step.state.offsetZ]);
+          finishAutoTransfer(run, crossing, destId, finalAlignment, returned);
+          return;
+        }
+        if (step.event === "confirm") {
+          hideChevrons(markers);
+          crossing.stage = "text";
+          crossing.tracked = false;
+          crossing.arrows = null;
+          emit({ transfer: transferOf(crossing) });
+          return;
+        }
+        if (step.event === "lost") {
+          enterLost(crossing);
+          return;
+        }
+        const line = appendPath3(remainingStairPoints(a.path, a.stairs.s), a.tailPoints);
+        work.measure("chevron", () => markers.chevrons.update(
+          line, now, dtS, run.shown ? applyAlignment(run.shown, cameraPos(camera)) : null,
+        ));
+        return;
+      }
+      if ((crossing.stage === "text" || crossing.stage === "ask") && crossing.tracked && run.shown &&
+          leftStop(xrToG(applyAlignment(run.shown, cameraPos(camera))),
+            crossing.ride.path[0], run.heights.eye() ?? DEFAULT_EYE_M)) {
+        resumeHere(run, false);
+      }
+      return;
     }
     updateChevrons(run, run.shown, now, dtS);
     if (!run.shown || crossing || state.waitingForFloor) return;
@@ -1048,10 +1293,17 @@ export function createNavSession(opts: {
     const dtS = Math.min(0.1, frameMs / 1000);
     run.lastFrameMs = now;
     const pose = currentPose();
+    const poseLost = !pose || pose.emulated;
+    const hadCrossing = crossing !== null;
     watchCrossing(run, pose, now);
-    renderTick(run, now, dtS);
+    renderTick(run, now, dtS, poseLost);
     if (crossing || state.waitingForFloor) {
-      watchCrossing(run, pose, now);
+      if (!hadCrossing && crossing) watchCrossing(run, pose, now);
+      if (crossing?.stage === "arrows") {
+        work.measure("kedalaman", () => depth.update(
+          xr.views.list[0] ?? null, depthInfo && isReadableDepthFormat(depthInfo.format) ? depthInfo.format : null,
+        ));
+      }
       return;
     }
     if (screenLoggedFor !== run) {
@@ -1268,16 +1520,25 @@ export function createNavSession(opts: {
   }
 
   function walk() {
+    if (!previewing || !session?.shown || walking.length || state.arrived) return;
+    if (crossing?.stage === "arrows") {
+      walking = crossing.ride.path.map(([x, y, z]): Vec3 => [x, y, z + DEFAULT_EYE_M]);
+      return;
+    }
     const nav = markers.nav;
-    if (!previewing || !session?.shown || walking.length || !nav?.route || state.arrived) return;
-    if (!crossing) walking = nav.route.points.slice(1).map(([x, y]) => [x, y, nav.floor + DEFAULT_EYE_M]);
-    if (ride) walking.push(...ride.path.map(([x, y, z]): Vec3 => [x, y, z + DEFAULT_EYE_M]));
+    if (crossing || !nav?.route) return;
+    walking = nav.route.points.slice(1).map(([x, y]) => [x, y, nav.floor + DEFAULT_EYE_M]);
+    if (ride && ride.connector.kind === "stairs" && model.stairGuidance === "arrows") {
+      previewWalkPaused = true;
+    } else if (ride) {
+      walking.push(...ride.path.map(([x, y, z]): Vec3 => [x, y, z + DEFAULT_EYE_M]));
+    }
   }
 
   function advance(run: Run, dt: number) {
     if (!walking.length || !run.shown) return;
     const a = run.shown;
-    let budget = 1.5 * dt;
+    let budget = (crossing?.stage === "arrows" ? 1.0 : 1.5) * dt;
     let here = xrToG(applyAlignment(a, cameraPos(camera)));
     while (walking.length && budget > 0) {
       const goal = walking[0];
@@ -1294,7 +1555,11 @@ export function createNavSession(opts: {
     }
     camera.setPosition(...previewPosition(here, a));
     const ahead = walking.find(p => Math.hypot(p[0] - here[0], p[1] - here[1]) > 0.1);
-    if (ahead) camera.lookAt(...previewPosition([ahead[0], ahead[1], here[2] - 0.3 * Math.hypot(ahead[0] - here[0], ahead[1] - here[1])], a));
+    if (ahead) {
+      const horiz = Math.hypot(ahead[0] - here[0], ahead[1] - here[1]);
+      const lookZ = crossing?.stage === "arrows" ? ahead[2] - 1.25 : here[2] - 0.3 * horiz;
+      camera.lookAt(...previewPosition([ahead[0], ahead[1], lookZ], a));
+    }
   }
 
   return {
@@ -1309,6 +1574,8 @@ export function createNavSession(opts: {
     stayOnFloor() {
       if (session && crossing) resumeHere(session, true);
     },
+    rideWithArrows,
+    rideWithoutArrows,
     walk,
     keepFloor() { checkFloor({ kind: "deny" }); },
     preview(from) {
@@ -1338,7 +1605,7 @@ export function createNavSession(opts: {
         const now = performance.now();
         const dt = Math.min(0.1, (now - last) / 1000);
         advance(run, dt);
-        renderTick(run, now, dt);
+        renderTick(run, now, dt, false);
         last = now;
       });
     },
