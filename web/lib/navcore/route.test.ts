@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { decodeWalkable, flowChevrons, gridFromRows, placeChevrons, planRoute, type Vec2 } from "./route.ts";
+import { decodeWalkable, flowChevrons, flowChevrons3, gridFromRows, placeChevrons, planRoute, type Vec2, type Vec3 } from "./route.ts";
 
 type WalkCase = {
   name: string; cell_m: number; origin: Vec2; rows: string[]; from: Vec2; to: Vec2;
@@ -140,4 +140,52 @@ test("flowChevronsFadeOutAsTheyReachTheGoal", () => {
 test("flowChevronsOnShortOrEmptyRoutesGiveNothing", () => {
   assert.deepEqual(flow([[0, 0], [0.3, 0]], 0), []);
   assert.deepEqual(flowChevrons(null, { spacingM: 0.9, flowM: 0, maxAheadM: 8, fadeFarM: 2, fadeNearM: 1, fadeGoalM: 0.6, minAheadM: 0.5 }), []);
+});
+
+const flow3 = (points: Vec3[] | null, flowM: number) => flowChevrons3(points, {
+  spacingM: 0.9, flowM, maxAheadM: 8, fadeFarM: 2, fadeNearM: 1, fadeGoalM: 0.6, minAheadM: 0.5,
+});
+
+test("flat 3d flow equals the 2d flow", () => {
+  const path2: Vec2[] = [[0, 0], [5, 0], [5, 5]];
+  const z = 2.5;
+  const path3: Vec3[] = path2.map(([x, y]) => [x, y, z]);
+  for (const m of [0, 0.35, 1.85]) {
+    const a = flow(path2, m);
+    const b = flow3(path3, m);
+    assert.equal(b.length, a.length);
+    for (let i = 0; i < a.length; i++) {
+      assert.equal(b[i].id, a[i].id);
+      near(b[i].alpha, a[i].alpha, `alpha ${i}`);
+      near(b[i].position[0], a[i].position[0], `x ${i}`);
+      near(b[i].position[1], a[i].position[1], `y ${i}`);
+      near(b[i].position[2], z, `z ${i}`);
+      near(b[i].direction[0], a[i].direction[0], `dx ${i}`);
+      near(b[i].direction[1], a[i].direction[1], `dy ${i}`);
+      near(b[i].direction[2], 0, `dz ${i}`);
+    }
+  }
+  assert.deepEqual(flow3(null, 0), []);
+});
+
+test("chevrons climb with the stairs", () => {
+  const stairs: Vec3[] = [[0, 0, 0], [0, 4, 3], [2, 4, 3], [2, 0, 6]];
+  const r = flow3(stairs, 0.25);
+  assert.ok(r.length >= 4);
+  for (const c of r) {
+    const len = Math.hypot(c.direction[0], c.direction[1], c.direction[2]);
+    near(len, 1, "arah bersatuan 1");
+  }
+  // Jarak antar panah diukur sepanjang garis 3D, bukan 2D mendatar.
+  const firstFlight = r.filter((c) => c.position[0] < 0.01 && c.position[2] > 0.1 && c.position[2] < 2.9);
+  assert.ok(firstFlight.length >= 2);
+  for (const c of firstFlight) {
+    assert.ok(c.direction[2] > 0.5, `naik di ruas miring: ${c.direction[2]}`);
+  }
+  const d3 = Math.hypot(
+    firstFlight[0].position[0] - firstFlight[1].position[0],
+    firstFlight[0].position[1] - firstFlight[1].position[1],
+    firstFlight[0].position[2] - firstFlight[1].position[2],
+  );
+  near(d3, 0.9, "spasi 3D");
 });

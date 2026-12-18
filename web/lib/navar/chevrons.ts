@@ -2,9 +2,9 @@
 // RouteView native bila tidak ada gambar kustom), ukuran, warna, jarak, dan kecepatan dari route-style.json.
 // Posisi dari flowChevrons (identitas stabil, memudar masuk dan keluar), jadi alirannya kontinu tanpa sentakan.
 import * as pc from "playcanvas";
-import { gToXr, type Vec2, type Vec3 } from "@/lib/navcore/frame";
+import { gToXr, type Vec3 } from "@/lib/navcore/frame";
 import { depthBiasScale, grazingBiasM } from "@/lib/navcore/depth";
-import { flowChevrons } from "@/lib/navcore/route";
+import { flowChevrons3 } from "@/lib/navcore/route";
 import { DEFAULT_ROUTE_STYLE, type ChevronStyle } from "@/lib/navcore/routeStyle";
 
 const MIN_AHEAD_M = 0.5;
@@ -12,15 +12,17 @@ const FADE_NEAR_M = 0.8;
 const FADE_GOAL_M = 0.6;
 const FOLLOW = 10;
 const FLOOR_LIFT_M = 0.03;
+const SLOPE_LIFT_M = 0.15;
+const SLOPED_DZ = 0.01;
 const ARM_M = 0.18;
 
-type View = { entity: pc.Entity; material: pc.StandardMaterial; shown: boolean; pos: Vec3; yaw: number };
+type View = { entity: pc.Entity; material: pc.StandardMaterial; shown: boolean; pos: Vec3; yaw: number; pitch: number };
 
 export type ChevronLayer = {
   /** Terapkan gaya; imageUrl null = bentuk V native. Gambar gagal dimuat jatuh ke bentuk V. */
   applyStyle(style: ChevronStyle, imageUrl: string | null): void;
   /** cameraLocal: posisi kamera di kerangka induk, untuk bias kedalaman 0,20 sampai 1,50 m seperti native; null = tanpa bias. */
-  update(points: readonly Vec2[] | null, floorZ: number, nowMs: number, dtS: number, cameraLocal: Vec3 | null): void;
+  update(points: readonly Vec3[] | null, nowMs: number, dtS: number, cameraLocal: Vec3 | null): void;
   hide(): void;
 };
 
@@ -91,7 +93,7 @@ export function createChevronLayer(app: pc.Application, parent: pc.Entity, onLog
       entity.setLocalScale(style.widthM, 1, style.lengthM);
       entity.enabled = false;
       parent.addChild(entity);
-      views.push({ entity, material: m, shown: false, pos: [0, 0, 0], yaw: 0 });
+      views.push({ entity, material: m, shown: false, pos: [0, 0, 0], yaw: 0, pitch: 0 });
     }
   }
 
@@ -128,8 +130,8 @@ export function createChevronLayer(app: pc.Application, parent: pc.Entity, onLog
         view.shown = false;
       }
     },
-    update(points, floorZ, nowMs, dtS, cameraLocal) {
-      const placed = flowChevrons(points, {
+    update(points, nowMs, dtS, cameraLocal) {
+      const placed = flowChevrons3(points, {
         spacingM: style.spacingM, flowM: nowMs / 1000 * style.flowSpeedMps, maxAheadM: style.maxAheadM,
         fadeFarM: style.fadeM, fadeNearM: FADE_NEAR_M, fadeGoalM: FADE_GOAL_M, minAheadM: MIN_AHEAD_M,
       });
@@ -139,17 +141,23 @@ export function createChevronLayer(app: pc.Application, parent: pc.Entity, onLog
       for (const c of placed) {
         const slot = ((c.id % n) + n) % n;
         const view = views[slot];
-        const pos = gToXr([c.position[0], c.position[1], floorZ + FLOOR_LIFT_M]);
-        const yaw = Math.atan2(c.direction[0], -c.direction[1]) * 180 / Math.PI;
+        const lift = Math.abs(c.direction[2]) > SLOPED_DZ ? SLOPE_LIFT_M : FLOOR_LIFT_M;
+        const pos = gToXr([c.position[0], c.position[1], c.position[2] + lift]);
+        const horiz = Math.hypot(c.direction[0], c.direction[1]);
+        const yaw = horiz > 1e-6 ? Math.atan2(c.direction[0], -c.direction[1]) * 180 / Math.PI : view.yaw;
+        // Sumbu +Z persegi panah menghadap maju; putaran X negatif mengangkat ujung panah ke +Y saat ruas naik.
+        const pitch = -Math.asin(Math.max(-1, Math.min(1, c.direction[2]))) * 180 / Math.PI;
         if (!view.shown) {
           view.pos = pos;
           view.yaw = yaw;
+          view.pitch = pitch;
           view.shown = true;
           view.entity.enabled = true;
         } else {
           // Rute dihitung ulang saat pengguna bergerak: dihaluskan supaya chevron tidak melompat.
           view.pos = [0, 1, 2].map((i) => view.pos[i] + k * (pos[i] - view.pos[i])) as Vec3;
           view.yaw += k * ((((yaw - view.yaw) + 540) % 360) - 180);
+          view.pitch += k * (pitch - view.pitch);
         }
         // Bias kedalaman (EutoposRouteArrow.shader native): maju ke kamera 0,20 sampai 1,50 m (membesar saat sudut
         // pandang landai) dengan skala sebanding, jadi tampak sama di layar tetapi tidak tertelan lantai atau mesh.
@@ -157,7 +165,7 @@ export function createChevronLayer(app: pc.Application, parent: pc.Entity, onLog
         const shown = cameraLocal ? view.pos.map((v, i) => cameraLocal[i] + (v - cameraLocal[i]) * bias) as Vec3 : view.pos;
         view.entity.setLocalPosition(...shown);
         view.entity.setLocalScale(style.widthM * bias, 1, style.lengthM * bias);
-        view.entity.setLocalEulerAngles(0, view.yaw, 0);
+        view.entity.setLocalEulerAngles(view.pitch, view.yaw, 0);
         view.material.opacity = style.opacity * c.alpha;
         view.material.update();
         used.add(slot);

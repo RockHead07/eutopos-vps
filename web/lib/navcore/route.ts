@@ -2,9 +2,9 @@
 // A* dan pelurusan sama persis dengan server/walkable.py dan WalkableGrid.cs (fixture bersama
 // tests/fixtures/walkable_cases.json). Sel [row, col], indeks row * width + col, baris naik searah y (kerangka G).
 import { decodeBits } from "../walkable.ts";
-import type { Vec2 } from "./frame.ts";
+import type { Vec2, Vec3 } from "./frame.ts";
 
-export type { Vec2 } from "./frame.ts";
+export type { Vec2, Vec3 } from "./frame.ts";
 export type WalkTarget = { id?: string; name: string; x: number; y: number };
 export type WalkGrid = {
   cellM: number; ox: number; oy: number; width: number; height: number; cells: Uint8Array; targets: WalkTarget[];
@@ -241,6 +241,7 @@ export type FlowOptions = {
   spacingM: number; flowM: number; maxAheadM: number; fadeFarM: number; fadeNearM: number; fadeGoalM: number; minAheadM: number;
 };
 export type FlowChevron = { id: number; position: Vec2; direction: Vec2; alpha: number };
+export type FlowChevron3 = { id: number; position: Vec3; direction: Vec3; alpha: number };
 
 // Aliran chevron yang kontinu (perbaikan atas ChevronPlacer native, 5 Des). flowM = jarak alir total (waktu x kecepatan),
 // tidak dipotong ke satu spasi, sehingga id = k + putaran tetap untuk chevron fisik yang sama: chevron tidak pernah
@@ -262,4 +263,53 @@ export function flowChevrons(points: readonly Vec2[] | null, o: FlowOptions): Fl
       ramp(ahead - o.minAheadM, o.fadeNearM), ramp(o.maxAheadM - ahead, o.fadeFarM), ramp(fromGoal, o.fadeGoalM)));
     return { id: c.index + cycle, position: c.position, direction: c.direction, alpha };
   });
+}
+
+// Versi 3D dari flowChevrons: jarak busur, fase, dan pemudaran diukur sepanjang garis 3D, arah bersatuan 1
+// mengikuti kemiringan ruas. Pada garis datar dengan z tetap, id, alpha, dan x, y sama persis dengan flowChevrons.
+export function flowChevrons3(points: readonly Vec3[] | null, o: FlowOptions): FlowChevron3[] {
+  if (!points || points.length < 2) return [];
+  let cycle = Math.floor(o.flowM / o.spacingM);
+  let phase = o.flowM - cycle * o.spacingM;
+  if (!(phase >= 0 && phase < o.spacingM)) { cycle += 1; phase = 0; }
+  const segLen: number[] = [];
+  let total = 0;
+  for (let i = 0; i < points.length - 1; i++) {
+    const len = Math.hypot(
+      points[i + 1][0] - points[i][0],
+      points[i + 1][1] - points[i][1],
+      points[i + 1][2] - points[i][2],
+    );
+    segLen.push(len);
+    total += len;
+  }
+  if (total < o.minAheadM) return [];
+  const ramp = (value: number, length: number) => (length > 0 ? value / length : value >= 0 ? 1 : 0);
+  const result: FlowChevron3[] = [];
+  for (let k = 0; ; k++) {
+    const fromGoal = k * o.spacingM - phase;
+    if (fromGoal < 0) continue;
+    const s = total - fromGoal;
+    if (s < o.minAheadM) break;
+    if (s > o.maxAheadM) continue;
+    let left = s, seg = 0;
+    while (seg < segLen.length - 1 && left > segLen[seg]) { left -= segLen[seg]; seg++; }
+    const len = segLen[seg];
+    if (len < 1e-6) continue;
+    const direction: Vec3 = [
+      (points[seg + 1][0] - points[seg][0]) / len,
+      (points[seg + 1][1] - points[seg][1]) / len,
+      (points[seg + 1][2] - points[seg][2]) / len,
+    ];
+    const along = Math.min(left, len);
+    const position: Vec3 = [
+      points[seg][0] + direction[0] * along,
+      points[seg][1] + direction[1] * along,
+      points[seg][2] + direction[2] * along,
+    ];
+    const alpha = Math.max(0, Math.min(1,
+      ramp(s - o.minAheadM, o.fadeNearM), ramp(o.maxAheadM - s, o.fadeFarM), ramp(fromGoal, o.fadeGoalM)));
+    result.push({ id: k + cycle, position, direction, alpha });
+  }
+  return result;
 }

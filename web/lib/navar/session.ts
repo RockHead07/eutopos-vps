@@ -552,7 +552,7 @@ export function createNavSession(opts: {
       return;
     }
     work.measure("chevron", () => markers.chevrons.update(
-      route.points, nav.floor, nowMs, dtS, applyAlignment(alignment, cameraPos(camera)),
+      route.points.map(([x, y]): Vec3 => [x, y, nav.floor]), nowMs, dtS, applyAlignment(alignment, cameraPos(camera)),
     ));
   }
 
