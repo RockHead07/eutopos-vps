@@ -15,7 +15,7 @@ import {
   correctionIntervalMs, QUALITY, createJumpGuard, exceedsDeadband, FAST_INTERVAL_MS, fixQuality, strongestFrameAgrees,
   type GuardResult, type JumpGuard, type Quality,
 } from "@/lib/navcore/guard";
-import { createHeightRef, type HeightRef } from "../navcore/heightRef.ts";
+import { createHeightRef, type HeightRef } from "@/lib/navcore/heightRef";
 import { POI_PIN } from "@/lib/navcore/poi";
 import { gateAfterQuality, gateNote, hintAreaId, memberOf, type FixOrigin } from "@/lib/navcore/floorGate";
 import { floorFields, nextFloorCheck, startFloorCheck, settledFloorCheck, suggestedFloor, type FloorEvent } from "@/lib/navcore/floorCheck";
