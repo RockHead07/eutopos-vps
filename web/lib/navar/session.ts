@@ -12,9 +12,10 @@ import {
   unityAlignmentToXr, xrPoseToUnity, xrForward, xrToG, type Alignment, type Intrinsics, type Quat, type Vec2, type Vec3,
 } from "@/lib/navcore/frame";
 import {
-  correctionIntervalMs, QUALITY, createJumpGuard, exceedsDeadband, FAST_INTERVAL_MS, fixQuality, median, strongestFrameAgrees,
+  correctionIntervalMs, QUALITY, createJumpGuard, exceedsDeadband, FAST_INTERVAL_MS, fixQuality, strongestFrameAgrees,
   type GuardResult, type JumpGuard, type Quality,
 } from "@/lib/navcore/guard";
+import { createHeightRef, type HeightRef } from "../navcore/heightRef.ts";
 import { POI_PIN } from "@/lib/navcore/poi";
 import { gateAfterQuality, gateNote, hintAreaId, memberOf, type FixOrigin } from "@/lib/navcore/floorGate";
 import { floorFields, nextFloorCheck, startFloorCheck, settledFloorCheck, suggestedFloor, type FloorEvent } from "@/lib/navcore/floorCheck";
@@ -38,7 +39,6 @@ import { createPoiPin, type PoiPinView } from "./poiPin";
 const MULTI_FRAMES = 3;
 const MULTI_GAP_MS = 300;
 const JPEG_QUALITY = 0.8;
-const HEIGHT_WINDOW = 15;
 // Koreksi pin dihaluskan, bukan meloncat (pola native: 0,3 sampai 0,5 s).
 const BLEND_MS = 400;
 // Rute dihitung ulang tiap pengguna bergeser 1 m (native); tampilan chevron dari gaya rute (lihat chevrons.ts).
@@ -86,7 +86,7 @@ type Run = {
   pendingJumpCaptureMs: number | null;
   fps: number | null; fpsStart: number | null; frames: number; batch: Captured[];
   guard: JumpGuard; shown: Alignment | null; blend: { from: Alignment; to: Alignment; start: number } | null;
-  lastPose: ViewerPose | null; speeds: Speeds | null; motionSkips: number; heights: number[]; epoch: number;
+  lastPose: ViewerPose | null; speeds: Speeds | null; motionSkips: number; heights: HeightRef; epoch: number;
   emulated: boolean; breaks: number; intervalMs: number; worstFrameMs: number; slowFrames: number;
   lastApply: string | null; lastFrameMs: number | null; lastHudMs: number; lowInlierStreak: number;
 };
@@ -606,7 +606,7 @@ export function createNavSession(opts: {
     state.via = null;
     run.epoch++;
     run.guard.reset();
-    run.heights = [];
+    run.heights.reset();
     run.lowInlierStreak = 0;
     run.shown = null;
     run.blend = null;
@@ -669,7 +669,7 @@ export function createNavSession(opts: {
     const stop = leg?.path.at(-1);
     const destination = leg?.toFloorId === floorId;
     const before = run?.shown;
-    const eyeM = median(run?.heights ?? []) ?? DEFAULT_EYE_M;
+    const eyeM = run?.heights.eye() ?? DEFAULT_EYE_M;
     const pose = { position: cameraPos(camera), rotation: cameraRotation() };
     const placement = before && destination && stop && trip ? placeOnFloor({
       user: xrToG(applyAlignment(before, pose.position)), stop, eyeM, tracked: trip.tracked, ride: trip.ride.connector.kind,
@@ -680,11 +680,9 @@ export function createNavSession(opts: {
     lastAreaId = null;
     floorCheck = alignment ? settledFloorCheck() : startFloorCheck();
     if (run) {
-      const heights = run.heights;
       resetPosition(run);
       run.lastPose = null;
       if (alignment) {
-        run.heights = heights;
         run.guard.evaluate({ proposed: alignment, camPosXr: pose.position,
           camYawDeg: headingDeg(xrForward(pose.rotation)), inliers: 1 });
         run.shown = placed = alignment;
@@ -755,20 +753,19 @@ export function createNavSession(opts: {
   }
 
   // Tinggi kamera VPS di atas lantai dipakai untuk menyaring fix yang salah (QUALITY di navcore/guard).
-  function qualityOf(run: Run, inliers: number | null, result: VpsResult): Quality & { heightM: number | null } {
+  function qualityOf(run: Run, inliers: number | null, result: VpsResult): Quality & { heightM: number | null; referenceM: number | null } {
     const poseBuilding = result.pose_building;
     const floorZ = mapSet ? memberOf(model, originOf(result))?.floorZ : active.floorZ;
     const heightM = typeof floorZ === "number" && Number.isFinite(floorZ) && poseBuilding?.position
       ? poseBuilding.position[2] - floorZ : null;
-    if (heightM === null) return { ...fixQuality({ inliers, cameraHeightM: 1.5 }), heightM };
-    const reference = run.heights.length >= 3 ? median(run.heights) : null;
-    return { ...fixQuality({ inliers, cameraHeightM: heightM, referenceHeightM: reference }), heightM };
+    if (heightM === null) return { ...fixQuality({ inliers, cameraHeightM: 1.5 }), heightM, referenceM: null };
+    const reference = run.heights.reference();
+    return { ...fixQuality({ inliers, cameraHeightM: heightM, referenceHeightM: reference }), heightM, referenceM: reference };
   }
 
   function rememberHeight(run: Run, g: GuardResult, quality: { heightM: number | null }) {
     if ((g.decision !== "accepted" && g.decision !== "confirmed") || quality.heightM === null) return;
-    run.heights.push(quality.heightM);
-    if (run.heights.length > HEIGHT_WINDOW) run.heights.shift();
+    run.heights.accept(quality.heightM);
   }
 
   function takeFrameStats(run: Run) {
@@ -940,6 +937,10 @@ export function createNavSession(opts: {
       if (session === run && run.epoch !== frame.epoch) {
         entry.status = "basi_tracking";
       } else if (session === run && alignment && !quality.ok) {
+        if (quality.reason === "tinggi_menyimpang" && quality.heightM !== null && run.heights.deviated(quality.heightM)) {
+          record({ time: new Date().toISOString(), mode: "tinggi", status: "acuan_baru",
+            heightM: quality.heightM, referenceM: run.heights.reference() });
+        }
         note(`Fix diabaikan (${quality.reason}${quality.heightM !== null ? `, tinggi ${quality.heightM.toFixed(2)} m` : ""}).`);
       } else if (session === run && alignment) {
         const g = run.guard.evaluate({
@@ -981,7 +982,7 @@ export function createNavSession(opts: {
   function renderTick(run: Run, now: number, dtS: number) {
     if (crossing) {
       if (crossing.tracked && run.shown && leftStop(xrToG(applyAlignment(run.shown, cameraPos(camera))),
-        crossing.ride.path[0], median(run.heights) ?? DEFAULT_EYE_M)) resumeHere(run, false);
+        crossing.ride.path[0], run.heights.eye() ?? DEFAULT_EYE_M)) resumeHere(run, false);
       return;
     }
     if (run.blend) {
@@ -1127,7 +1128,7 @@ export function createNavSession(opts: {
       abort: new AbortController(), nextCapture: 0, lastCaptureMs: null, busy: false, pendingJumpCaptureMs: null,
       fps: null, fpsStart: null, frames: 0, batch: [],
       guard: createJumpGuard(), shown: null, blend: null, lastPose: null, speeds: null, motionSkips: 0, lowInlierStreak: 0,
-      heights: [], epoch: 0, emulated: false, breaks: 0,
+      heights: createHeightRef(), epoch: 0, emulated: false, breaks: 0,
       intervalMs: FAST_INTERVAL_MS, worstFrameMs: 0, slowFrames: 0, lastApply: null, lastFrameMs: null, lastHudMs: 0,
     };
     floorCheck = startFloorCheck();
