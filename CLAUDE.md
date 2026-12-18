@@ -37,7 +37,7 @@ Riwayat: 2026-09-20 tidak ada pengembangan sebelum ACC; 2026-09-25 pengecualian 
 lantai 10; 2026-09-29 dicabut dengan penghalang per pekerjaan di atas; 2026-09-30 judul diterima.
 Kode uji coba ada di `spike/`, data di `data/` (tidak masuk git).
 
-**Posisi terakhir navigasi gedung (2026-12-18, PR #155 sampai #165):** bagian di bawahnya adalah riwayat Oktober.
+**Posisi terakhir navigasi gedung (2026-12-18, PR #155 sampai #166):** bagian di bawahnya adalah riwayat Oktober.
 - **MapSet per gedung:** satu MapSet memuat semua lantai. Lantai, POI, objek, dan penghubung berada di satu kerangka gedung (M), disunting sebagai
   draf dengan undo, lalu diterbitkan sekaligus. Spesifikasi: `docs/specs/2026-12-15-mapset-konten-gedung-design.md`.
 - **Pengaman salah lantai (#159):** lantai di gedung yang sama bisa sangat mirip, jadi jumlah inlier **tidak bisa** menentukan lantai. Klien mengirim
@@ -57,7 +57,8 @@ Kode uji coba ada di `spike/`, data di `data/` (tidak masuk git).
 - **Acuan tinggi kamera setelah pindah lantai (#165):** penyaring tinggi di `/nav/` dulu membawa median tinggi lama ke lantai baru dan tidak pernah
   pulih, sehingga semua koreksi ditolak setelah tangga (`tinggi_menyimpang`). Kini acuan dikosongkan saat pindah lantai dan disemai ulang bila tiga fix
   berturut-turut saling dekat (`web/lib/navcore/heightRef.ts`). Selisih dasar `floor_z` antar lantai (dugaan sekitar 0,4 m di satu lantai) belum diukur dan belum dibetulkan.
-- **Belum:** panah di tangga (`docs/plans/2026-12-17-penghubung-3-panah-tangga.md`), ditunda sampai log uji lapangan mode teks dibaca. Belum ada uji ponsel untuk dua lantai, dan belum ada akurasi dalam meter.
+- **Panah AR di tangga (#166):** panah bisa tetap tampil di tangga, **mati secara bawaan** dan hanya admin yang menyalakannya lewat sakelar di editor (dialog keselamatan). Di depan tangga pengguna memilih "Lanjut dengan panah" atau "Tanpa panah". Panah hilang saat pelacakan putus, dan setelah pernah putus lantai tidak berganti sendiri (`web/lib/navcore/stairs.ts`). Belum diuji di WebXR nyata dan belum lulus uji lapangan 5 naik dan 5 turun dengan pendamping.
+- **Belum:** uji lapangan panah di tangga dengan pendamping, uji ponsel dua lantai yang lebih banyak, dan akurasi dalam meter. Pembimbing pernah menolak navigasi AR di tangga karena risiko jatuh: bicarakan dulu sebelum demo.
 - **Rollback setelah migrasi tidak otomatis:** container menjalankan `alembic upgrade head` saat mulai, dan kode lama tidak mengenal revisi baru.
   Turunkan migrasinya dulu dengan image baru, baru kembali ke kode lama.
 
