@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { ApiError, type MapSetEntry, type Version } from "../api.ts";
 import {
   affectedEntries, aloneOnFloor, canSavePose, entryStatus, proposalFromOtherFloor, isStaleRevision, memberMeshState, originNeedsAcknowledge,
-  originReloadState, readyAfterRemoval, registrationMatchesProposal, registrationMessage, residualClass, versionChoices, versionSwitch,
+  originReloadState, readyAfterRemoval, registrationMatchesProposal, registrationMessage, residualClass, stairArrowsAction, versionChoices, versionSwitch,
 } from "./status.ts";
 
 test("only the current successful registration report can apply its own proposal", () => {
@@ -114,4 +114,11 @@ test("proposalFromOtherFloor allows stairs proposals across floors", () => {
   const reg = at(2, "B", { proposed: { source: "registration", stats: { reference_entry_id: 1 } } });
   assert.equal(proposalFromOtherFloor(stairs, all), false);
   assert.equal(proposalFromOtherFloor(reg, all), true);
+});
+
+test("stairArrowsAction confirms turning on and turns off directly", () => {
+  assert.equal(stairArrowsAction("text", true), "confirm");
+  assert.equal(stairArrowsAction("arrows", false), "text");
+  assert.equal(stairArrowsAction("text", false), null);
+  assert.equal(stairArrowsAction("arrows", true), null);
 });

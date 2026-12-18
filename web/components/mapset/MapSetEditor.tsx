@@ -95,6 +95,7 @@ export function MapSetEditor({ id, initialFloor, onBack }: { id: number; initial
   const flying = useRef(false);
   const [originPending, setOriginPending] = useState<{ entryId: number; areaId: string; id: number; version: number } | null>(null);
   const [busy, setBusy] = useState(false);
+  const [stairGuidanceBusy, setStairGuidanceBusy] = useState(false);
   const writing = useRef(false);
   const [hidden, setHidden] = useState<ReadonlySet<number>>(new Set());
   const [isolated, setIsolated] = useState<number | null>(null);
@@ -296,6 +297,20 @@ export function MapSetEditor({ id, initialFloor, onBack }: { id: number; initial
     } finally {
       writing.current = false;
       setBusy(false);
+    }
+  }
+
+  async function changeStairGuidance(mode: "text" | "arrows") {
+    if (!canEdit || stairGuidanceBusy) return;
+    setStairGuidanceBusy(true);
+    setError(null);
+    try {
+      const res = await mapsetContentApi.setStairGuidance(id, mode);
+      draft.setStairGuidance(res.stair_guidance);
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setStairGuidanceBusy(false);
     }
   }
 
@@ -714,6 +729,8 @@ export function MapSetEditor({ id, initialFloor, onBack }: { id: number; initial
       pivotG={selected ? assets[selected.id]?.pivotG ?? ORIGIN : ORIGIN}
       dirty={!!selected && drafts[selected.id] !== undefined}
       floors={floors} floorId={floorId} availableAreas={availableAreas} canEdit={canEdit} busy={busy} originLoading={originPending?.entryId === selected?.id && !!originPending}
+      stairGuidance={data.stair_guidance} stairGuidanceBusy={stairGuidanceBusy}
+      onStairGuidance={(mode) => void changeStairGuidance(mode)}
         actions={canEdit && (selected ? <>
           <select aria-label={t("editor3d.mapset.floor")} className="editor-field" disabled={busy || draft.saveState !== "saved"}
             value={inputs.find(m => m.entry_id === selected.id)?.floor_id ?? ""}

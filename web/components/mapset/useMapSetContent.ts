@@ -99,8 +99,13 @@ export function useMapSetContent(mapSetId: number) {
     save(change.forward);
   }
 
+  function setStairGuidance(mode: "text" | "arrows") {
+    if (!current.current) return;
+    update({ ...current.current, stair_guidance: mode });
+  }
+
   return {
-    data, content: data, edit, undo, redo, saveState, reload, error, dismiss: () => setError(null),
+    data, content: data, edit, undo, redo, saveState, reload, setStairGuidance, error, dismiss: () => setError(null),
     canUndo: !!past.current.length && !!queue.current, canRedo: !!future.current.length && !!queue.current,
   };
 }

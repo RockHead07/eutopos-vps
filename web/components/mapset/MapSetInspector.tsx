@@ -6,11 +6,21 @@ import { LockKeyhole } from "lucide-react";
 import { AxisField } from "@/components/editor3d/ui/AxisField";
 import { Chip } from "@/components/editor3d/ui/Chip";
 import { Foldout } from "@/components/editor3d/ui/Foldout";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { mapsetApi, type MapSetDetail, type MapSetEntry, type MapSetPose } from "@/lib/api";
 import { useFormatDate, useFormatNumber, useT } from "@/lib/i18n";
 import { rotateAboutPivot, type Pose4, type Vec3 } from "@/lib/mapset/pose";
-import { aloneOnFloor, canSavePose, entryStatus } from "@/lib/mapset/status";
+import { aloneOnFloor, canSavePose, entryStatus, stairArrowsAction } from "@/lib/mapset/status";
 import { usePoll } from "@/lib/usePoll";
 
 const axes = [
@@ -40,6 +50,7 @@ function MemberAxisField({ revision, onCommit, ...props }: Omit<ComponentProps<t
 
 export function MapSetInspector({
   detail, entry, pose, pivotG, dirty, floors, floorId, availableAreas, canEdit, busy, actions, originLoading,
+  stairGuidance, stairGuidanceBusy, onStairGuidance,
   onChange, onSave, onReset, onRename, onRemove, onRevert, onAdd, onPhoto, onExit,
 }: {
   detail: MapSetDetail;
@@ -54,6 +65,9 @@ export function MapSetInspector({
   busy: boolean;
   actions?: ReactNode;
   originLoading?: boolean;
+  stairGuidance?: "text" | "arrows";
+  stairGuidanceBusy?: boolean;
+  onStairGuidance?(mode: "text" | "arrows"): void;
   onChange(pose: Pose4, revision: number): void;
   onSave(): void;
   onReset(): void;
@@ -68,6 +82,8 @@ export function MapSetInspector({
   const format = useFormatNumber();
   const date = useFormatDate();
   const [adding, setAdding] = useState(false);
+  const [confirmStairArrows, setConfirmStairArrows] = useState(false);
+  const arrowsOn = stairGuidance === "arrows";
   const history = usePoll(() => mapsetApi.poses(entry!.id), 30000, [entry?.id, entry?.revision],
     { enabled: !!entry, resetOnDepsChange: true });
   const eligible = usePoll(async () => {
@@ -111,6 +127,54 @@ export function MapSetInspector({
         <Button size="sm" disabled={busy || !eligible.data?.length}>{t("editor3d.mapset.addMember")}</Button>
       </form>}
     </div>}
+    {stairGuidance !== undefined && (
+      <div className="mt-3 grid gap-1.5 border-t border-border pt-3">
+        <div className="flex items-center justify-between gap-2">
+          <label htmlFor="mapset-stair-arrows" className="text-xs font-medium">
+            {t("editor3d.mapset.stairArrows")}
+          </label>
+          <button
+            id="mapset-stair-arrows"
+            type="button"
+            role="switch"
+            aria-checked={arrowsOn}
+            disabled={!canEdit || busy || stairGuidanceBusy || !onStairGuidance}
+            onClick={() => {
+              const action = stairArrowsAction(stairGuidance, !arrowsOn);
+              if (action === "confirm") setConfirmStairArrows(true);
+              else if (action === "text") onStairGuidance?.("text");
+            }}
+            className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors disabled:opacity-50 ${
+              arrowsOn ? "border-primary bg-primary" : "border-input bg-muted"
+            }`}
+          >
+            <span
+              className={`pointer-events-none block h-4 w-4 rounded-full bg-background shadow-xs transition-transform ${
+                arrowsOn ? "translate-x-4" : "translate-x-0.5"
+              }`}
+            />
+          </button>
+        </div>
+        <p className="text-xs text-muted-foreground">{t("editor3d.mapset.stairArrowsHint")}</p>
+        <AlertDialog open={confirmStairArrows} onOpenChange={setConfirmStairArrows}>
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <AlertDialogTitle>{t("editor3d.mapset.stairArrowsTitle")}</AlertDialogTitle>
+              <AlertDialogDescription>{t("editor3d.mapset.stairArrowsBody")}</AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel>{t("editor3d.cancel")}</AlertDialogCancel>
+              <AlertDialogAction onClick={() => {
+                setConfirmStairArrows(false);
+                onStairGuidance?.("arrows");
+              }}>
+                {t("editor3d.mapset.stairArrowsOn")}
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
+      </div>
+    )}
     {actions}
     {canEdit && <Button size="sm" disabled={busy} variant="outline" onClick={onExit}>{t("editor3d.mapset.exitMode")}</Button>}
   </aside>;
