@@ -553,3 +553,59 @@ def test_managed_reused_entry_id_does_not_inherit_placement(managed_env, nav_env
     new = next(m for m in body["members"] if m["area_id"] == "outside")
     assert new["floor_id"] is None and new["floor_z"] is None and not new["occluder"]
     assert nav.get("/v2/occluder.bin?area_id=outside").status_code == 404
+
+
+def test_featured_snapshot_etag_and_revert(managed_env):
+    nav, c, t = managed_env
+    t.setup(c)
+    assert t.ops(c, t.put(category="lab", aliases=["L"])).status_code == 200
+    p1 = t.publish(c)["publication"]
+    v1_before = [_response(nav, path) for path in ("/navgraph", "/occluder.bin")]
+    p1_bytes, p1_etag = _response(nav, "/v2/nav")
+    target_p1 = json.loads(p1_bytes)["floors"][1]["walkable"]["targets"][0]
+    assert "featured" not in target_p1
+
+    # Draf diubah menjadi featured=True tanpa publish: respons publik dan ETag tetap identik.
+    assert t.ops(c, t.put(category="lab", aliases=["L"], featured=True), rev=2).status_code == 200
+    assert c.get(t.URL).json()["pois"][0]["featured"] is True
+    assert _response(nav, "/v2/nav") == (p1_bytes, p1_etag)
+    not_mod = nav.get("/v2/nav", headers={"If-None-Match": p1_etag})
+    assert not_mod.status_code == 304 and not_mod.content == b""
+
+    # Publish P2 menambahkan featured=True dan mengubah ETag.
+    t.publish(c)
+    p2_resp = nav.get("/v2/nav", headers={"If-None-Match": p1_etag})
+    assert p2_resp.status_code == 200
+    assert p2_resp.headers["etag"] != p1_etag
+    target_p2 = p2_resp.json()["floors"][1]["walkable"]["targets"][0]
+    assert target_p2 == {**target_p1, "featured": True}
+
+    # Revert ke P1 memulihkan byte dan ETag P1, sementara draf tetap featured=True.
+    revert = c.post(t.URL + "/revert", json=dict(revision=3, publication_id=p1["id"]))
+    assert revert.status_code == 200
+    assert _response(nav, "/v2/nav") == (p1_bytes, p1_etag)
+    assert c.get(t.URL).json()["pois"][0]["featured"] is True
+    assert [_response(nav, path) for path in ("/navgraph", "/occluder.bin")] == v1_before
+
+
+def test_featured_unpublish_choice(managed_env):
+    nav, c, t = managed_env
+    t.setup(c)
+    assert t.ops(c, t.put(category="lab", aliases=["L"], featured=True)).status_code == 200
+    p1 = t.publish(c)["publication"]
+    v1_before = [_response(nav, path) for path in ("/navgraph", "/occluder.bin")]
+    p1_bytes, p1_etag = _response(nav, "/v2/nav")
+    assert json.loads(p1_bytes)["floors"][1]["walkable"]["targets"][0]["featured"] is True
+
+    # Matikan pilihan lalu publish: kunci featured hilang, snapshot P1 tidak diubah.
+    assert t.ops(c, t.put(category="lab", aliases=["L"], featured=False), rev=2).status_code == 200
+    t.publish(c)
+    p2_bytes, p2_etag = _response(nav, "/v2/nav")
+    assert p2_etag != p1_etag
+    target_p2 = json.loads(p2_bytes)["floors"][1]["walkable"]["targets"][0]
+    assert "featured" not in target_p2
+    assert [_response(nav, path) for path in ("/navgraph", "/occluder.bin")] == v1_before
+    # Verifikasi snapshot P1 tetap menyimpan featured=True tanpa ditulis ulang.
+    with Session(c.engine) as s:
+        row_p1 = s.get(db.MapSetPublication, p1["id"])
+        assert row_p1.payload["floors"][1]["walkable"]["targets"][0]["featured"] is True

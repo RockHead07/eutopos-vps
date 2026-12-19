@@ -129,3 +129,74 @@ def test_one_active_publication(rows):
     s.add(MapSetPublication(**fields, active=True))
     with pytest.raises(IntegrityError):
         s.commit()
+
+
+def test_featured_migration_round_trip(tmp_path, monkeypatch):
+    from alembic import command
+    from alembic.config import Config
+    from sqlalchemy import inspect, text
+
+    url = f"sqlite:///{tmp_path / 'featured.db'}"
+    monkeypatch.setenv("DATABASE_URL", url)
+    cfg = Config("server/alembic.ini")
+    command.upgrade(cfg, "0015")
+    engine = create_engine(url)
+    with Session(engine) as s:
+        building = make_building(s)
+        s.add(Area(id="a", name="a", building_id=building.id))
+        s.flush()
+        s.execute(
+            text(
+                "INSERT INTO map_set (id, building_id, slug, name, origin_area_id, "
+                "created_by, created_at) "
+                "VALUES (1, :b, 'set', 'Set', 'a', 'test', CURRENT_TIMESTAMP)"
+            ),
+            {"b": building.id},
+        )
+        s.execute(
+            text(
+                "INSERT INTO map_set_floor (id, map_set_id, name, order_index, floor_z) "
+                "VALUES ('f1', 1, 'Lantai 1', 0, 0.0)"
+            )
+        )
+        s.execute(
+            text(
+                "INSERT INTO map_set_poi (id, map_set_id, floor_id, name, category, aliases, x, y) "
+                "VALUES ('p1', 1, 'f1', 'Lab', 'lab', '[\"L\"]', 1.0, 2.0)"
+            )
+        )
+        s.commit()
+
+    command.upgrade(cfg, "0016")
+    with engine.begin() as conn:
+        cols = {c["name"] for c in inspect(conn).get_columns("map_set_poi")}
+        assert "featured" in cols
+        assert conn.execute(text("SELECT id, featured FROM map_set_poi")).all() == [("p1", 0)]
+        conn.execute(
+            text(
+                "INSERT INTO map_set_poi (id, map_set_id, floor_id, name, category, aliases, x, y) "
+                "VALUES ('p2', 1, 'f1', 'Kantor', 'office', '[]', 3.0, 4.0)"
+            )
+        )
+        assert conn.execute(text("SELECT id, featured FROM map_set_poi ORDER BY id")).all() == [
+            ("p1", 0),
+            ("p2", 0),
+        ]
+
+    command.downgrade(cfg, "0015")
+    with engine.connect() as conn:
+        cols = {c["name"] for c in inspect(conn).get_columns("map_set_poi")}
+        assert "featured" not in cols
+        assert conn.execute(
+            text("SELECT id, name, category FROM map_set_poi ORDER BY id")
+        ).all() == [("p1", "Lab", "lab"), ("p2", "Kantor", "office")]
+
+    command.upgrade(cfg, "0016")
+    with engine.connect() as conn:
+        cols = {c["name"] for c in inspect(conn).get_columns("map_set_poi")}
+        assert "featured" in cols
+        assert conn.execute(text("SELECT id, featured FROM map_set_poi ORDER BY id")).all() == [
+            ("p1", 0),
+            ("p2", 0),
+        ]
+    engine.dispose()

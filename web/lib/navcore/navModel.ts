@@ -1,8 +1,14 @@
+import { categories } from "../mapset/poiFilter.ts";
 import { gToXr, type Alignment } from "./frame.ts";
 import { decodeWalkable, type WalkGrid, type WalkTarget } from "./route.ts";
 
+const knownCategories = new Set<string>(categories);
+
 export type MemberPose = { tx: number; ty: number; tz: number; yawDeg: number };
-export type NavTarget = WalkTarget & { key: string; label: string; floorId: string };
+export type NavTarget = WalkTarget & {
+  key: string; label: string; floorId: string;
+  category?: string; aliases?: string[]; featured?: boolean;
+};
 export type NavMember = {
   areaId: string | null; label: string; mapVersion: number | null; floorId: string | null; floorZ: number | null;
   pose: MemberPose; occluderUrl: string | null;
@@ -40,16 +46,31 @@ function readFloor(raw: RawFloor, members: NavMember[]): NavFloor {
   } catch {
     grid = null;
   }
-  const points: (WalkTarget & { area_id?: string })[] = Array.isArray(walkable?.targets)
+  const points: (WalkTarget & {
+    area_id?: string; category?: unknown; aliases?: unknown; featured?: unknown;
+  })[] = Array.isArray(walkable?.targets)
     ? walkable.targets.filter(t => typeof t?.name === "string" && t.name.length > 0 && Number.isFinite(t.x) && Number.isFinite(t.y))
     : [];
   const names = new Map<string, number>();
   for (const t of points) names.set(t.name, (names.get(t.name) ?? 0) + 1);
-  const targets = points.map(({ id, name, x, y, area_id }) => {
+  const targets = points.map(({ id, name, x, y, area_id, category, aliases, featured }) => {
     const areaId = area_id ?? raw.area_ids[0] ?? "";
     const member = members.find(m => m.areaId === areaId);
     const label = names.get(name)! > 1 && member?.label ? `${name} (${member.label})` : name;
-    return { key: `${floorId}/${areaId}/${id ?? name}`, id, name, label, x, y, floorId };
+    const target: NavTarget = { key: `${floorId}/${areaId}/${id ?? name}`, id, name, label, x, y, floorId };
+    if (typeof category === "string" && knownCategories.has(category)) target.category = category;
+    if (Array.isArray(aliases)) {
+      const unique = new Map<string, string>();
+      for (const item of aliases) {
+        if (typeof item !== "string") continue;
+        const trimmed = item.trim();
+        const lower = trimmed.toLowerCase();
+        if (trimmed && !unique.has(lower)) unique.set(lower, trimmed);
+      }
+      if (unique.size > 0) target.aliases = [...unique.values()];
+    }
+    if (featured === true) target.featured = true;
+    return target;
   }).sort((a, b) => a.label.localeCompare(b.label, "id") || a.key.localeCompare(b.key, "id"));
   return { floorId, label: raw.label, floorZ: raw.floor_z, areaIds: raw.area_ids, grid, targets };
 }

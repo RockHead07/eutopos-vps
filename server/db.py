@@ -432,6 +432,9 @@ class MapSetPoi(SQLModel, table=True):
     aliases: list[str] = Field(sa_type=JSON)
     x: float
     y: float
+    featured: bool = Field(
+        default=False, sa_column=Column(Boolean, nullable=False, server_default=false())
+    )
 
 
 class MapSetObject(SQLModel, table=True):

@@ -636,3 +636,44 @@ def test_apply_without_floor_is_unchanged(building):
     setup(c)
     assert ops(c, assign(3, None)).status_code == 200
     assert c.post(stored_proposal(c), json={"revision": 1}).status_code == 200
+
+
+def test_featured_preserved_for_legacy_put(building):
+    c = building
+    setup(c)
+    assert ops(c, put(category="lab", aliases=["L"], featured=True)).status_code == 200
+    assert c.get(URL).json()["pois"][0]["featured"] is True
+    assert ops(c, put(name="Renamed", category="lab"), rev=2).status_code == 200
+    assert c.get(URL).json()["pois"][0]["featured"] is True
+    assert ops(c, put(featured=False), rev=3).status_code == 200
+    assert c.get(URL).json()["pois"][0]["featured"] is False
+
+
+@pytest.mark.parametrize("bad", [None, 0, 1, "true", "false", [], {}])
+def test_featured_default_and_validation(building, bad):
+    c = building
+    setup(c)
+    assert ops(c, put(category="lab")).status_code == 200
+    before = c.get(URL).json()
+    assert before["pois"][0]["featured"] is False
+    r = ops(c, put(name="Valid", category="lab"), put(D, "Bad", featured=bad), rev=2)
+    assert r.status_code == 422 and "ops[1]" in r.json()["detail"]
+    after = c.get(URL).json()
+    assert after["revision"] == 2
+    assert after["pois"] == before["pois"]
+
+
+def test_featured_admin_and_revision(building):
+    c = building
+    setup(c)
+    assert ops(c, put(category="lab", featured=True)).status_code == 200
+    # Revisi lama ditolak 409 tanpa mengubah draf.
+    stale = ops(c, put(category="lab", featured=False), rev=1)
+    assert stale.status_code == 409 and stale.json()["detail"] == "stale revision"
+    assert c.get(URL).json()["pois"][0]["featured"] is True
+    # Pembaca non-admin ditolak 403 tanpa mengubah draf.
+    c.app.dependency_overrides[auth.current_user] = lambda: "reader"
+    forbidden = ops(c, put(category="lab", featured=False), rev=2)
+    assert forbidden.status_code == 403
+    assert c.get(URL).json()["pois"][0]["featured"] is True
+    assert c.get(URL).json()["revision"] == 2

@@ -4,6 +4,7 @@ import type { NavObjectData } from "../navbake/types";
 export type Floor = { id: string; name: string; order_index: number; floor_z: number | null };
 export type Poi = {
   id: string; floor_id: string; name: string; category: string; aliases: string[]; x: number; y: number;
+  featured?: boolean;
 };
 export type SetObject = Omit<NavObjectData, "id"> & { id: string; floor_id: string };
 export type Content = { revision: number; floors: Floor[]; pois: Poi[]; objects: SetObject[]; connectors: Connector[] };
@@ -15,6 +16,19 @@ export type Op = { op: "put"; kind: Kind; id: string; value: Record<string, unkn
 // Urutan lama hanya dibutuhkan undo lokal, tidak ikut ke JSON.
 const index = Symbol("index");
 type Restore = Op & { [index]?: number };
+
+export function duplicatePoi(source: Poi, id: string, floorId: string, name: string, delta: number): Poi {
+  return {
+    ...source,
+    id,
+    floor_id: floorId,
+    name,
+    aliases: [...source.aliases],
+    x: source.x + delta,
+    y: source.y + delta,
+    featured: false,
+  };
+}
 
 export function put(kind: Kind, { id, ...value }: Row): Op {
   return { op: "put", kind, id, value };
