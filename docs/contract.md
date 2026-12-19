@@ -106,7 +106,13 @@ Dengan publikasi MapSet aktif, `floors` mengikuti `order_index`. `floor_id` beru
 `label` nama lantai. Grid, tujuan, masalah lantai, serta `members[].floor_id` dan `floor_z`
 berasal dari publikasi. Anggota tanpa penempatan terbit mendapat nilai null. Anggota yang
 dilepas hilang dari daftar tanpa mengubah grid. Lantai kosong boleh memiliki `walkable: null`.
-Tujuan di M memakai `area_id: null` serta menyertakan `category` dan `aliases`. Kotak
+Tujuan di M memakai `area_id: null` serta dapat menyertakan bidang opsional `category` (salah
+satu dari 12 kategori MapSet), `aliases` (daftar string), dan `featured` (hanya disertakan
+dengan nilai `true` untuk tujuan pilihan beranda; dihilangkan bila `false` agar respons lama
+dan cuplikan sebelumnya tetap identik). Pembaca memperlakukan bidang yang tidak ada atau tidak
+sah sebagai nilai bawaan (tanpa kategori, tanpa alias, bukan pilihan) tanpa menggugurkan tujuan,
+dan cuplikan publikasi lama tetap valid tanpa penulisan ulang. Semantik HTTP 404 (mode mati)
+serta HTTP 503 (MapSet belum siap) tidak berubah. Kotak
 `ignore` terbit dibawa dari M ke G anggota untuk EOCC, memakai tinggi terbit tanpa memerlukan
 bake per area. Lihat `tests/fixtures/nav_v2_managed_response.json`. Draf tidak dibaca oleh
 pengunjung dan versi kontrak tetap 2.

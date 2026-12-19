@@ -105,7 +105,7 @@ def clean_poi(value: dict) -> dict:
             continue
         alias = _name(item)
         aliases.setdefault(alias.casefold(), alias)
-    return dict(
+    data = dict(
         floor_id=clean_id(value.get("floor_id")),
         name=_name(value.get("name")),
         category=category,
@@ -113,6 +113,11 @@ def clean_poi(value: dict) -> dict:
         x=_coordinate(value.get("x")),
         y=_coordinate(value.get("y")),
     )
+    if "featured" in value:
+        if type(value["featured"]) is not bool:
+            raise ValueError("featured must be a boolean")
+        data["featured"] = value["featured"]
+    return data
 
 
 def clean_object(value: dict) -> dict:
@@ -623,9 +628,16 @@ def _read_floor(floor, raw, members):
 
 def _targets(pois, key):
     return [
-        dict(
-            id=p.id, name=p.name, category=p.category, aliases=p.aliases, x=p.x, y=p.y, area_id=None
-        )
+        {
+            "id": p.id,
+            "name": p.name,
+            "category": p.category,
+            "aliases": p.aliases,
+            "x": p.x,
+            "y": p.y,
+            "area_id": None,
+            **({"featured": True} if p.featured else {}),
+        }
         for p in pois
         if p.floor_id == key
     ]

@@ -1,23 +1,27 @@
 "use client";
 
-// Navigasi AR untuk uji fungsional (kerangka): daftar tujuan dari MapSet atau /navgraph, lalu sesi WebXR.
-// Halaman dan API berada di origin yang sama, jadi sesi Cloudflare Access browser ikut terbawa (tanpa token di sini).
-// Tidak masuk menu dashboard; dibuka lewat tautan langsung /nav/. ?preview=1 menambah pratinjau 3D tanpa AR (desktop)
+// Navigasi pengunjung (/nav/): beranda direktori terbit tanpa syarat WebXR, lalu detail tujuan dan sesi AR.
+// Halaman dan API berada di origin yang sama. ?preview=1 menambah pratinjau 3D tanpa AR (desktop)
 // untuk memeriksa pin, chevron, dan minimap dengan peta dan rute asli; previewFrom=<nama POI> memilih titik kamera.
-import { useEffect, useRef, useState } from "react";
-import { Button } from "@/components/ui/button";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { UnsupportedDeviceScreen } from "@/components/nav/UnsupportedDeviceScreen";
+import { VisitorOverview } from "@/components/nav/VisitorOverview";
+import { Button } from "@/components/ui/button";
 import { useT } from "@/lib/i18n";
 import type { NavSession, NavState } from "@/lib/navar/session";
 import { loadNavModel, type NavModel, type NavTarget } from "@/lib/navcore/navModel";
+import { acceptSupportResult, initialOrigin, sessionAllowed } from "@/lib/navcore/overviewFlow";
 import { type ArSupport, checkWebXrArSupport } from "@/lib/navcore/support";
 import { NavLogPanel } from "./log-panel";
 
 export default function NavPage() {
   const t = useT();
   const [arSupport, setArSupport] = useState<ArSupport>("checking");
+  const [supportChecked, setSupportChecked] = useState(false);
+  const supportCheckSeq = useRef(0);
   const [retrying, setRetrying] = useState(false);
   const [retryAttempted, setRetryAttempted] = useState(false);
+
   const [loaded, setLoaded] = useState<NavModel | null>(null);
   const [loadError, setLoadError] = useState<"arNav.mapLoading" | "arNav.loadError" | null>(null);
   const [attempt, setAttempt] = useState(0);
@@ -25,14 +29,25 @@ export default function NavPage() {
   const floorRef = useRef<string | null>(null);
   const hasFloor = floorId !== null;
   const [target, setTarget] = useState<NavTarget | null>(null);
+  const targetRef = useRef<NavTarget | null>(null);
+  targetRef.current = target;
   const [nav, setNav] = useState<NavState | null>(null);
+  const [sessionImportError, setSessionImportError] = useState(false);
+  const [sessionAttempt, setSessionAttempt] = useState(0);
+
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const overlayRef = useRef<HTMLDivElement>(null);
   const minimapRef = useRef<HTMLCanvasElement>(null);
+  const uiShellRef = useRef<HTMLDivElement>(null);
+  const sessionRef = useRef<NavSession | null>(null);
+  const sessionSeqRef = useRef(0);
+
   const [previewEnabled, setPreviewEnabled] = useState(false);
   const [previewFromName, setPreviewFromName] = useState<string | null>(null);
-  // Panel log ala terminal: ?log=1 membukanya sejak awal, selain itu lewat tombol Log.
   const [showLog, setShowLog] = useState(false);
+  const mapsetOffRef = useRef(false);
+  const queryReadRef = useRef(false);
+
   // Panel debug seperti DebugPanel.cs native: ketuk judul HUD 5 kali.
   const taps = useRef({ count: 0, lastMs: 0 });
   const [debugOpen, setDebugOpen] = useState(false);
@@ -40,39 +55,31 @@ export default function NavPage() {
   const [truthPoint, setTruthPoint] = useState("");
   const [debugMessage, setDebugMessage] = useState("");
 
+  // Baca flag URL sekali saat halaman dipasang.
   useEffect(() => {
-    let cancelled = false;
     const query = new URLSearchParams(window.location.search);
     const preview = query.get("preview") === "1";
+    mapsetOffRef.current = query.get("mapset") === "off";
+    queryReadRef.current = true;
     setPreviewEnabled(preview);
     setPreviewFromName(query.get("previewFrom"));
     setShowLog(query.get("log") === "1");
-    setDebug((current) => ({ ...current, occluderView: query.get("occluder") === "debug" }));
-
-    if (preview) {
-      setArSupport("supported");
-    } else {
-      const xr = (navigator as Navigator & { xr?: XRSystem }).xr;
-      void checkWebXrArSupport(xr).then((result) => {
-        if (!cancelled) setArSupport(result);
-      });
-    }
-    return () => {
-      cancelled = true;
-    };
+    setDebug(current => ({ ...current, occluderView: query.get("occluder") === "debug" }));
   }, []);
-  const sessionRef = useRef<NavSession | null>(null);
 
+  // Muat direktori tanpa bergantung pada dukungan WebXR.
   useEffect(() => {
-    if (arSupport !== "supported") return;
     let cancelled = false;
-    const query = new URLSearchParams(window.location.search);
-    void loadNavModel(fetch, query.get("mapset") === "off")
+    const forceV1 = queryReadRef.current
+      ? mapsetOffRef.current
+      : new URLSearchParams(window.location.search).get("mapset") === "off";
+    void loadNavModel(fetch, forceV1)
       .then(model => {
         if (cancelled) return;
-        const initial = model.floors.length === 1 ? model.floors[0].floorId : null;
+        const initial = initialOrigin(model);
         floorRef.current = initial;
         setFloorId(initial);
+        setLoadError(null);
         setLoaded(model);
       })
       .catch((error: Error) => {
@@ -81,7 +88,23 @@ export default function NavPage() {
     return () => {
       cancelled = true;
     };
-  }, [arSupport, attempt]);
+  }, [attempt]);
+
+  // Periksa dukungan WebXR hanya ketika detail tujuan dibuka (tanpa membuka kamera di beranda).
+  useEffect(() => {
+    if (!target || supportChecked) return;
+    const seq = ++supportCheckSeq.current;
+    let cancelled = false;
+    const xr = (navigator as Navigator & { xr?: XRSystem }).xr;
+    void checkWebXrArSupport(xr).then(result => {
+      if (cancelled || !acceptSupportResult(supportCheckSeq.current, seq, targetRef.current !== null)) return;
+      setArSupport(result);
+      setSupportChecked(true);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [target, supportChecked]);
 
   // Ganti lantai tanpa menghancurkan sesi WebXR. Impor dinamis membaca pilihan terakhir.
   function chooseFloor(id: string) {
@@ -92,25 +115,60 @@ export default function NavPage() {
     sessionRef.current?.setFloor(id);
   }
 
-  // Satu sesi PlayCanvas per tujuan. Modul AR dimuat dinamis supaya build statis tidak menyentuh WebGL atau WebXR.
+  const handleTarget = useCallback((next: NavTarget | null) => {
+    // Batalkan keberlakuan pemeriksaan ulang WebXR lama saat meninggalkan atau mengganti target.
+    supportCheckSeq.current += 1;
+    setRetrying(false);
+    setRetryAttempted(false);
+    setSessionImportError(false);
+    if (next === null) {
+      // Hentikan sesi aktif bila pengguna kembali atau popstate masuk saat AR berlangsung.
+      sessionRef.current?.end();
+    }
+    targetRef.current = next;
+    setTarget(next);
+  }, []);
+
+  const canCreateSession = sessionAllowed(arSupport, previewEnabled, target, hasFloor ? "selected" : null);
+
+  // Satu sesi PlayCanvas per tujuan saat target, lantai asal, dan izin sesi terpenuhi.
+  // Perubahan lantai non-null tidak membuat ulang sesi karena dependency memakai boolean `hasFloor`.
   useEffect(() => {
-    if (!target || !loaded || !hasFloor) return;
+    if (!canCreateSession || !target || !loaded) return;
     const canvas = canvasRef.current, overlay = overlayRef.current;
     if (!canvas || !overlay) return;
     let cancelled = false;
-    void import("@/lib/navar/session").then(({ createNavSession }) => {
-      if (cancelled || floorRef.current === null) return;
-      sessionRef.current = createNavSession({
-        canvas, overlay, model: loaded, floorId: floorRef.current, target, onState: setNav, minimap: minimapRef.current,
+    let created: NavSession | null = null;
+    const token = ++sessionSeqRef.current;
+    setSessionImportError(false);
+    void import("@/lib/navar/session")
+      .then(({ createNavSession }) => {
+        if (cancelled || sessionSeqRef.current !== token || floorRef.current === null) return;
+        created = createNavSession({
+          canvas,
+          overlay,
+          model: loaded,
+          floorId: floorRef.current,
+          target,
+          onState: next => {
+            if (!cancelled && sessionSeqRef.current === token) setNav(next);
+          },
+          minimap: minimapRef.current,
+        });
+        sessionRef.current = created;
+      })
+      .catch(() => {
+        if (!cancelled && sessionSeqRef.current === token) setSessionImportError(true);
       });
-    });
     return () => {
       cancelled = true;
-      sessionRef.current?.destroy();
-      sessionRef.current = null;
+      if (created) {
+        created.destroy();
+        if (sessionRef.current === created) sessionRef.current = null;
+      }
       setNav(null);
     };
-  }, [target, loaded, hasFloor]);
+  }, [canCreateSession, target, loaded, sessionAttempt]);
 
   // Sinkronkan lantai bila sesi memindahkannya otomatis di ujung tangga.
   useEffect(() => {
@@ -123,13 +181,20 @@ export default function NavPage() {
   }, [nav?.floorId]);
 
   const inAr = nav?.phase === "starting" || nav?.phase === "active";
+
+  // Sembunyikan seluruh UI direktori dari pointer dan keyboard saat AR berjalan tanpa melepas state.
+  useEffect(() => {
+    const shell = uiShellRef.current as (HTMLDivElement & { inert?: boolean }) | null;
+    if (shell) shell.inert = inAr;
+  }, [inAr]);
+
   const floors = loaded?.floors ?? [];
   const multiple = floors.length > 1;
   const activeFloorId = nav?.floorId ?? floorId;
   const active = floors.find(f => f.floorId === activeFloorId);
   const destination = floors.find(f => f.floorId === target?.floorId);
   const suggested = floors.find(f => f.floorId === nav?.suggestedFloorId);
-  const truth = active?.targets.find(t => t.key === truthPoint)
+  const truth = active?.targets.find(item => item.key === truthPoint)
     ?? (target && target.floorId === activeFloorId ? target : active?.targets[0]);
   const transfer = nav?.transfer;
   const other = floors.find(f => f.floorId === transfer?.toFloorId);
@@ -137,11 +202,16 @@ export default function NavPage() {
   const previewFrom = active?.targets.find(item => item.name === previewFromName && item.key !== target?.key)
     ?? active?.targets.find(item => item.key !== target?.key);
   const phaseText = !target ? t("arNav.chooseTarget")
+    : sessionImportError ? t("arNav.overview.sessionLoadError")
+    : !hasFloor ? t("arNav.whereAreYou")
+    : !previewEnabled && arSupport === "checking" ? t("arNav.checking")
+    : !previewEnabled && arSupport === "unsupported" ? t("arNav.unsupported")
     : !nav || nav.phase === "checking" ? t("arNav.checking")
     : nav.phase === "unsupported" ? t("arNav.unsupported")
     : nav.note;
   const logVersion = nav?.logEntries ?? 0;
   const logEntries = logVersion > 0 ? sessionRef.current?.readLog() ?? [] : [];
+
   const tapTitle = () => {
     const now = performance.now();
     const tap = taps.current;
@@ -149,7 +219,7 @@ export default function NavPage() {
     tap.lastMs = now;
     if (tap.count >= 5) {
       tap.count = 0;
-      setDebugOpen((open) => !open);
+      setDebugOpen(open => !open);
     }
   };
   const toggleDebug = (key: keyof typeof debug) => {
@@ -161,43 +231,28 @@ export default function NavPage() {
     if (key === "occluderView") session?.setOccluderView(next.occluderView);
   };
   const logToggle = (
-    <Button size="sm" variant="secondary" aria-pressed={showLog} onClick={() => setShowLog((open) => !open)}>
+    <Button size="sm" variant="secondary" aria-pressed={showLog} onClick={() => setShowLog(open => !open)}>
       {showLog ? t("arNav.hideLog") : t("arNav.showLog")}
     </Button>
   );
 
   const recheckSupport = async () => {
-    if (retrying) return;
+    if (retrying || targetRef.current === null) return;
+    const seq = ++supportCheckSeq.current;
     setRetrying(true);
     const xr = (navigator as Navigator & { xr?: XRSystem }).xr;
     const result = await checkWebXrArSupport(xr);
+    if (!acceptSupportResult(supportCheckSeq.current, seq, targetRef.current !== null)) return;
     setRetrying(false);
+    setSupportChecked(true);
     if (result === "supported") {
       setArSupport("supported");
+      setRetryAttempted(false);
     } else {
+      setArSupport("unsupported");
       setRetryAttempted(true);
     }
   };
-
-  if (arSupport === "checking") {
-    return (
-      <div role="main" className="dark flex min-h-dvh w-full items-center justify-center bg-background p-6 text-foreground">
-        <p className="text-sm text-muted-foreground" role="status">{t("arNav.checking")}</p>
-      </div>
-    );
-  }
-
-  if (arSupport === "unsupported") {
-    return (
-      <div role="main" className="dark min-h-dvh w-full bg-background text-foreground">
-        <UnsupportedDeviceScreen
-          checking={retrying}
-          retryAttempted={retryAttempted}
-          onRetry={() => void recheckSupport()}
-        />
-      </div>
-    );
-  }
 
   return (
     <div role="main" className="dark min-h-dvh w-full bg-background text-foreground">
@@ -316,7 +371,7 @@ export default function NavPage() {
                   </Button>
                   {active && truth && (
                     <select aria-label={t("arNav.debugPoint")} value={truth.key}
-                      onChange={(event) => setTruthPoint(event.target.value)} className="rounded bg-black/60 px-2 py-1 text-xs">
+                      onChange={event => setTruthPoint(event.target.value)} className="rounded bg-black/60 px-2 py-1 text-xs">
                       {active.targets.map(item => <option key={item.key} value={item.key}>{item.label}</option>)}
                     </select>
                   )}
@@ -346,64 +401,97 @@ export default function NavPage() {
         )}
       </div>
 
-      <div className={inAr ? "hidden" : "mx-auto max-w-md p-4"}>
-        <h1 className="text-xl font-semibold">{t("arNav.title")}</h1>
-        <p className="mt-1 text-sm text-muted-foreground">{t("arNav.subtitle")}</p>
+      <div ref={uiShellRef} className="relative z-10" hidden={inAr} aria-hidden={inAr || undefined}>
+        {!loaded && !loadError && (
+          <div className="mx-auto flex min-h-dvh max-w-md items-center justify-center p-6">
+            <p className="text-sm text-muted-foreground" role="status">{t("arNav.loading")}</p>
+          </div>
+        )}
 
-        {!loaded && !loadError && <p className="mt-4 text-sm">{t("arNav.loading")}</p>}
-        {loadError && (
-          <div className="mt-4 space-y-2">
+        {loadError && !loaded && (
+          <div className="mx-auto flex min-h-dvh max-w-md flex-col items-center justify-center gap-3 p-6 text-center">
             <p className="text-sm text-destructive" role="alert">{t(loadError)}</p>
-            <Button variant="outline" onClick={() => { setLoadError(null); setAttempt(n => n + 1); }}>
+            <Button className="h-auto min-h-11 min-w-11" variant="outline" onClick={() => { setLoadError(null); setAttempt(n => n + 1); }}>
               {t("arNav.retry")}
             </Button>
           </div>
         )}
-        {multiple && (
-          <fieldset className="mt-4">
-            <legend className="text-sm font-medium">{t("arNav.whereAreYou")}</legend>
-            <div className="mt-2 flex flex-wrap gap-2">
-              {floors.map(f => (
-                <Button key={f.floorId} className="h-auto min-h-11 max-w-full whitespace-normal" aria-pressed={f === active}
-                  variant={f === active ? "default" : "outline"} onClick={() => chooseFloor(f.floorId)}>
-                  {f.label}
-                </Button>
-              ))}
-            </div>
-          </fieldset>
-        )}
-        {loaded && !floors.length && <p className="mt-4 text-sm">{t("arNav.noTargets")}</p>}
-        {floors.map(f => (
-          <div key={f.floorId} className="mt-4">
-            {multiple && <h2 className="mb-2 text-sm font-semibold">{f.label}</h2>}
-            {f.targets.length === 0 ? <p className="text-sm">{t("arNav.noTargets")}</p> : (
-              <ul className="divide-y rounded-md border">
-                {f.targets.map(item => (
-                  <li key={item.key}>
-                    <button type="button" onClick={() => setTarget(item)} aria-pressed={target?.key === item.key}
-                      className={`w-full px-3 py-3 text-left ${target?.key === item.key ? "bg-accent font-semibold" : ""}`}>
-                      {item.label}
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </div>
-        ))}
 
-        <div className="mt-4 flex flex-wrap gap-2">
-          <Button disabled={nav?.phase !== "ready"} onClick={() => sessionRef.current?.start()}>{t("arNav.start")}</Button>
-          {previewEnabled && previewFrom && nav && !nav.waitingForFloor && (
-            <Button variant="outline" onClick={() => sessionRef.current?.preview(previewFrom)}>{t("arNav.preview")}</Button>
-          )}
-          {nav && nav.logEntries > 0 && (
-            <Button variant="outline" onClick={() => sessionRef.current?.downloadLog()}>{t("arNav.downloadLog")}</Button>
-          )}
-          {nav && nav.logEntries > 0 && logToggle}
-        </div>
-        <p className="mt-3 text-sm" role="status">{phaseText}</p>
-        {!inAr && showLog && logVersion > 0 && (
-          <NavLogPanel entries={logEntries} version={logVersion} title={t("arNav.logTitle")} className="mt-3 max-h-[60vh]" />
+        {loaded && (
+          <VisitorOverview model={loaded} target={target} onTarget={handleTarget}>
+            {multiple && (
+              <fieldset className="rounded-[18px] border border-border bg-card p-4">
+                <legend className="px-1 text-sm font-medium text-foreground">{t("arNav.whereAreYou")}</legend>
+                <div className="mt-2 flex flex-wrap gap-2">
+                  {floors.map(f => (
+                    <Button
+                      key={f.floorId}
+                      type="button"
+                      className="h-auto min-h-11 min-w-11 max-w-full whitespace-normal"
+                      aria-pressed={f === active}
+                      variant={f === active ? "default" : "outline"}
+                      onClick={() => chooseFloor(f.floorId)}
+                    >
+                      {f.label}
+                    </Button>
+                  ))}
+                </div>
+              </fieldset>
+            )}
+
+            {!previewEnabled && arSupport === "unsupported" ? (
+              <div className="overflow-hidden rounded-[18px] border border-border">
+                <UnsupportedDeviceScreen
+                  checking={retrying}
+                  retryAttempted={retryAttempted}
+                  onRetry={() => void recheckSupport()}
+                />
+              </div>
+            ) : (
+              <div className="space-y-3 rounded-[18px] border border-border bg-card p-4">
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    type="button"
+                    className="h-auto min-h-11 min-w-11"
+                    disabled={nav?.phase !== "ready"}
+                    onClick={() => sessionRef.current?.start()}
+                  >
+                    {t("arNav.start")}
+                  </Button>
+                  {previewEnabled && previewFrom && nav && !nav.waitingForFloor && (
+                    <Button type="button" className="h-auto min-h-11 min-w-11" variant="outline" onClick={() => sessionRef.current?.preview(previewFrom)}>
+                      {t("arNav.preview")}
+                    </Button>
+                  )}
+                  {sessionImportError && (
+                    <Button
+                      type="button"
+                      className="h-auto min-h-11 min-w-11"
+                      variant="outline"
+                      onClick={() => setSessionAttempt(n => n + 1)}
+                    >
+                      {t("arNav.retry")}
+                    </Button>
+                  )}
+                  {nav && nav.logEntries > 0 && (
+                    <Button type="button" className="h-auto min-h-11 min-w-11" variant="outline" onClick={() => sessionRef.current?.downloadLog()}>
+                      {t("arNav.downloadLog")}
+                    </Button>
+                  )}
+                  {nav && nav.logEntries > 0 && logToggle}
+                </div>
+                <p className="text-sm text-muted-foreground" role="status">{phaseText}</p>
+                {!inAr && showLog && logVersion > 0 && (
+                  <NavLogPanel
+                    entries={logEntries}
+                    version={logVersion}
+                    title={t("arNav.logTitle")}
+                    className="mt-2 max-h-[60vh]"
+                  />
+                )}
+              </div>
+            )}
+          </VisitorOverview>
         )}
       </div>
     </div>

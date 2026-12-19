@@ -2,7 +2,7 @@ import { useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { useT } from "@/lib/i18n";
 import { categories } from "@/lib/mapset/poiFilter";
-import { put, type Floor, type Poi, type SetObject, type Op } from "@/lib/mapset/content";
+import { duplicatePoi, put, type Floor, type Poi, type SetObject, type Op } from "@/lib/mapset/content";
 import { presetObject, validRoomName, type PresetKind } from "@/lib/navbake/editorLogic";
 import type { Vec3 } from "@/lib/mapset/pose";
 import type { MapSetSelection } from "./MapSetViewport";
@@ -28,13 +28,14 @@ export function PoiInspector({ poi, floors, pois, canEdit, save, cancel, remove 
       if (pois.some(p => p.id !== poi.id && p.floor_id === floor_id && p.name.toLowerCase() === name.toLowerCase())) {
         return setError(t("editor3d.roomNameTaken", { name }));
       }
-      save({ ...poi, name, aliases, category: value("category"), floor_id, x: Number(value("x")), y: Number(value("y")) });
+      save({ ...poi, name, aliases, category: value("category"), featured: form.has("featured"), floor_id, x: Number(value("x")), y: Number(value("y")) });
     }}>
       <fieldset className="grid gap-3" disabled={!canEdit}>
         <label>{t("editor3d.name")}<input className="editor-field" name="name" required autoFocus={!poi.name} defaultValue={poi.name} /></label>
         <label>{t("editor3d.mapset.category")}<select className="editor-field" name="category" defaultValue={poi.category}>
           {categories.map(c => <option value={c} key={c}>{t(`editor3d.mapset.cat.${c}`)}</option>)}
         </select></label>
+        <label className="flex items-center gap-2"><input type="checkbox" name="featured" defaultChecked={poi.featured === true} />{t("editor3d.mapset.featured")}</label>
         <label>{t("editor3d.mapset.aliases")}<textarea className="editor-field" rows={3} name="aliases" defaultValue={poi.aliases.join("\n")} /></label>
         <label>{t("editor3d.mapset.floor")}<select className="editor-field" name="floor" defaultValue={poi.floor_id}>
           {floors.map(f => <option key={f.id} value={f.id}>{f.name}</option>)}
@@ -81,7 +82,7 @@ export function useItems(floor: string, z: number, pois: Poi[], objects: SetObje
   function place([x, y]: Vec3, isPoi: boolean) {
     if (!canEdit) return;
     const common = { id: crypto.randomUUID(), floor_id: floor };
-    if (isPoi) setPending({ ...common, x, y, category: "other", name: "", aliases: [] });
+    if (isPoi) setPending({ ...common, x, y, category: "other", name: "", aliases: [], featured: false });
     else {
       const label = t(`editor3d.preset.${preset}`);
       const count = objects.filter(o => o.name.startsWith(label)).length;
@@ -99,7 +100,7 @@ export function useItems(floor: string, z: number, pois: Poi[], objects: SetObje
         const suffix = " " + n++;
         name = Array.from(item.name).slice(0, 80 - suffix.length).join("") + suffix;
       }
-      save({ ...item, ...common, name, x: item.x + delta, y: item.y + delta });
+      save(duplicatePoi(item, common.id, common.floor_id, name, delta));
     } else {
       const [x, y, height] = item.center;
       save({ ...item, ...common, center: [x + delta, y + delta, item.shape === "plane" ? z : z + (height - source.z)] });
